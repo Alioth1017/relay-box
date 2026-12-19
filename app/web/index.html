@@ -13,13 +13,24 @@
     <div class="login-card">
       <div class="login-head">
         <div class="brand-lockup">
-          <span class="brand-mark" aria-hidden="true">RB</span>
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="5" cy="12" r="2.2"/>
+              <circle cx="19" cy="6.5" r="2.2"/>
+              <circle cx="19" cy="17.5" r="2.2"/>
+              <path d="M7.2 11.2 16.8 7.3"/>
+              <path d="M7.2 12.8 16.8 16.7"/>
+            </svg>
+          </span>
           <div>
             <h1>relay-box</h1>
             <p class="muted" data-i18n="login.subtitle">中转控制台 · 独立管理端口</p>
           </div>
         </div>
-        <button type="button" id="btn-login-lang" class="btn btn-ghost btn-sm" title="Switch to English">EN</button>
+        <div class="segmented" role="group" aria-label="Language">
+          <button type="button" class="seg-btn" data-set-lang="zh-CN">中文</button>
+          <button type="button" class="seg-btn" data-set-lang="en">EN</button>
+        </div>
       </div>
 
       <div id="login-setup-banner" class="callout callout-warn" hidden>
@@ -62,8 +73,16 @@
     <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
     <aside id="sidebar" class="sidebar" aria-label="主导航" data-i18n-aria-label="nav.aria_main">
       <div class="sidebar-head">
-        <div class="brand-lockup compact">
-          <span class="brand-mark" aria-hidden="true">RB</span>
+        <div class="brand-lockup">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="5" cy="12" r="2.2"/>
+              <circle cx="19" cy="6.5" r="2.2"/>
+              <circle cx="19" cy="17.5" r="2.2"/>
+              <path d="M7.2 11.2 16.8 7.3"/>
+              <path d="M7.2 12.8 16.8 16.7"/>
+            </svg>
+          </span>
           <div>
             <div class="brand-title">relay-box</div>
             <div class="brand-sub mono">sing-box v1.14</div>
@@ -74,28 +93,35 @@
 
       <nav class="nav-list" aria-label="功能视图" data-i18n-aria-label="nav.aria_views">
         <button type="button" class="nav-item active" data-tab="dashboard">
-          <span class="nav-dot" aria-hidden="true"></span>
           <span data-i18n="nav.dashboard">概览仪表盘</span>
         </button>
         <button type="button" class="nav-item" data-tab="regions">
-          <span class="nav-dot" aria-hidden="true"></span>
           <span data-i18n="nav.regions">地区与订阅</span>
         </button>
         <button type="button" class="nav-item" data-tab="global">
-          <span class="nav-dot" aria-hidden="true"></span>
           <span data-i18n="nav.global">全局与账密</span>
         </button>
         <button type="button" class="nav-item" data-tab="export">
-          <span class="nav-dot" aria-hidden="true"></span>
           <span data-i18n="nav.export">客户端导出</span>
         </button>
         <button type="button" class="nav-item" data-tab="tls">
-          <span class="nav-dot" aria-hidden="true"></span>
           <span data-i18n="nav.tls">证书与日志</span>
         </button>
       </nav>
 
       <div class="sidebar-foot">
+        <div class="segmented block" role="group" aria-label="Theme" data-i18n-aria-label="topbar.theme_title">
+          <button type="button" class="seg-btn" data-set-theme="auto" data-i18n="theme.auto">自动</button>
+          <button type="button" class="seg-btn" data-set-theme="light" data-i18n="theme.light">浅色</button>
+          <button type="button" class="seg-btn" data-set-theme="dark" data-i18n="theme.dark">深色</button>
+        </div>
+        <div class="sidebar-foot-row">
+          <div id="btn-lang-toggle" class="segmented" role="group" aria-label="Language">
+            <button type="button" class="seg-btn" data-set-lang="zh-CN">中文</button>
+            <button type="button" class="seg-btn" data-set-lang="en">EN</button>
+          </div>
+          <button type="button" id="btn-logout" class="btn btn-quiet" data-i18n="topbar.logout">退出</button>
+        </div>
         <div class="sidebar-meta mono" id="sidebar-pids">supervisor: --</div>
       </div>
     </aside>
@@ -111,10 +137,7 @@
         </div>
         <div class="topbar-actions">
           <button type="button" id="btn-sync-now" class="btn btn-secondary btn-sm" data-i18n="topbar.sync_now">立即同步</button>
-          <button type="button" id="btn-doctor-now" class="btn btn-secondary btn-sm" data-i18n="topbar.doctor_now">一键体检</button>
-          <button type="button" id="btn-lang-toggle" class="btn btn-ghost btn-sm" title="Switch to English">EN</button>
-          <button type="button" id="btn-theme-toggle" class="btn btn-ghost btn-sm" title="切换主题" data-i18n-title="topbar.theme_title">主题：自动</button>
-          <button type="button" id="btn-logout" class="btn btn-ghost btn-sm" data-i18n="topbar.logout">退出</button>
+          <button type="button" id="btn-doctor-now" class="btn btn-primary btn-sm" data-i18n="topbar.doctor_now">一键体检</button>
         </div>
       </header>
 
@@ -131,71 +154,111 @@
         <section id="tab-dashboard" class="tab-panel active" aria-labelledby="heading-dashboard">
           <div class="section-head">
             <h1 id="heading-dashboard" data-i18n="dashboard.title">概览仪表盘</h1>
-            <button type="button" id="btn-refresh-status" class="btn btn-ghost btn-sm" data-i18n="dashboard.refresh">刷新状态</button>
+            <button type="button" id="btn-refresh-status" class="btn btn-secondary btn-sm" data-i18n="dashboard.refresh">刷新状态</button>
           </div>
 
-          <div class="kpi-grid">
-            <article class="kpi-card kpi-clickable" data-kpi-action="doctor" role="button" tabindex="0" title="点击查看或执行体检" data-i18n-title="dashboard.goto_doctor">
+          <div class="metric-strip">
+            <article class="metric-cell kpi-clickable" data-kpi-action="doctor" role="button" tabindex="0" title="点击查看或执行体检" data-i18n-title="dashboard.goto_doctor">
               <div class="kpi-label" data-i18n="dashboard.kpi_mode">运行状态</div>
               <div class="kpi-value" id="kpi-mode">--</div>
               <div class="kpi-meta mono" id="kpi-pids" data-i18n="dashboard.kpi_pids_init">sing-box / sub_server</div>
             </article>
-            <article class="kpi-card kpi-clickable" data-kpi-action="ports" role="button" tabindex="0" title="点击查看端口状态" data-i18n-title="dashboard.goto_ports">
+            <article class="metric-cell kpi-clickable" data-kpi-action="ports" role="button" tabindex="0" title="点击查看端口状态" data-i18n-title="dashboard.goto_ports">
               <div class="kpi-label" data-i18n="dashboard.kpi_ports">监听端口</div>
               <div class="kpi-value mono" id="kpi-ports">--</div>
               <div class="kpi-meta" id="kpi-ports-detail" data-i18n="dashboard.kpi_ports_init">地区 / 公网 / 订阅</div>
             </article>
-            <article class="kpi-card kpi-clickable" data-kpi-action="tls" role="button" tabindex="0" title="点击管理 TLS 证书" data-i18n-title="dashboard.goto_tls">
+            <article class="metric-cell kpi-clickable" data-kpi-action="tls" role="button" tabindex="0" title="点击管理 TLS 证书" data-i18n-title="dashboard.goto_tls">
               <div class="kpi-label" data-i18n="dashboard.kpi_cert">TLS 证书</div>
               <div class="kpi-value mono" id="kpi-cert">--</div>
               <div class="kpi-meta" id="kpi-cert-detail" data-i18n="dashboard.kpi_cert_init">HTTP / HTTPS 状态</div>
             </article>
-            <article class="kpi-card kpi-clickable" data-kpi-action="regions" role="button" tabindex="0" title="点击管理地区与订阅" data-i18n-title="dashboard.goto_regions">
+            <article class="metric-cell kpi-clickable" data-kpi-action="regions" role="button" tabindex="0" title="点击管理地区与订阅" data-i18n-title="dashboard.goto_regions">
               <div class="kpi-label" data-i18n="dashboard.kpi_sync">最近同步</div>
               <div class="kpi-value mono" id="kpi-sync">--</div>
               <div class="kpi-meta" id="kpi-sync-detail" data-i18n="dashboard.kpi_sync_init">尚未记录</div>
             </article>
           </div>
 
-          <div class="panel">
-            <div class="panel-head">
-              <h2 data-i18n="dashboard.upstreams_title">当前生效上游节点</h2>
-              <span class="muted mono" id="upstreams-count" data-i18n="dashboard.upstreams_count" data-i18n-vars='{"count":0}'>0 个地区</span>
-            </div>
-            <div tabindex="0" role="region" aria-labelledby="upstreams-caption" class="table-wrapper">
-              <table class="data-table">
-                <caption id="upstreams-caption" class="visually-hidden" data-i18n="dashboard.upstreams_caption">当前生效上游节点列表</caption>
-                <thead>
-                  <tr>
-                    <th data-i18n="dashboard.col_tag">Tag</th>
-                    <th data-i18n="dashboard.col_remark">备注</th>
-                    <th data-i18n="dashboard.col_lan_port">LAN 端口</th>
-                    <th data-i18n="dashboard.col_proto">命中协议</th>
-                    <th data-i18n="dashboard.col_upstream">上游地址</th>
-                  </tr>
-                </thead>
-                <tbody id="upstreams-tbody">
-                  <tr><td colspan="5" class="empty-cell" data-i18n="dashboard.upstreams_empty">暂无运行中的节点配置</td></tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
+          <div class="dashboard-grid">
+            <div class="dashboard-col">
+              <div class="panel">
+                <div class="panel-head">
+                  <h2 data-i18n="dashboard.upstreams_title">当前生效上游节点</h2>
+                  <span class="muted tabular" id="upstreams-count" data-i18n="dashboard.upstreams_count" data-i18n-vars='{"count":0}'>0 个地区</span>
+                </div>
+                <div tabindex="0" role="region" aria-labelledby="upstreams-caption" class="table-wrapper">
+                  <table class="data-table">
+                    <caption id="upstreams-caption" class="visually-hidden" data-i18n="dashboard.upstreams_caption">当前生效上游节点列表</caption>
+                    <thead>
+                      <tr>
+                        <th data-i18n="dashboard.col_tag">Tag</th>
+                        <th data-i18n="dashboard.col_remark">备注</th>
+                        <th data-i18n="dashboard.col_lan_port">LAN 端口</th>
+                        <th data-i18n="dashboard.col_proto">命中协议</th>
+                        <th data-i18n="dashboard.col_upstream">上游地址</th>
+                      </tr>
+                    </thead>
+                    <tbody id="upstreams-tbody">
+                      <tr><td colspan="5" class="empty-cell" data-i18n="dashboard.upstreams_empty">暂无运行中的节点配置</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
 
-          <div class="panel">
-            <div class="panel-head">
-              <h2 data-i18n="dashboard.ports_title">端口监听状态</h2>
-              <span class="muted" data-i18n="dashboard.ports_probe_hint">容器内本地探活</span>
+              <div class="panel">
+                <div class="panel-head">
+                  <h2 data-i18n="dashboard.doctor_title">6 项一键体检（Doctor）</h2>
+                  <button type="button" id="btn-run-doctor" class="btn btn-secondary btn-sm" data-i18n="dashboard.doctor_run">执行体检</button>
+                </div>
+                <div id="doctor-results" class="doctor-list">
+                  <p class="muted" data-i18n="dashboard.doctor_hint">点击「执行体检」以检查 sing-box 语法、端口、TLS 证书、订阅鉴权与出口连通性。</p>
+                </div>
+              </div>
             </div>
-            <div id="ports-grid" class="ports-grid"></div>
-          </div>
 
-          <div class="panel">
-            <div class="panel-head">
-              <h2 data-i18n="dashboard.doctor_title">6 项一键体检（Doctor）</h2>
-              <button type="button" id="btn-run-doctor" class="btn btn-primary btn-sm" data-i18n="dashboard.doctor_run">执行体检</button>
-            </div>
-            <div id="doctor-results" class="doctor-list">
-              <p class="muted" data-i18n="dashboard.doctor_hint">点击「执行体检」以检查 sing-box 语法、端口、TLS 证书、订阅鉴权与出口连通性。</p>
+            <div class="dashboard-col">
+              <div class="panel">
+                <div class="panel-head">
+                  <h2 data-i18n="topology.title">实时中转链路</h2>
+                </div>
+                <div class="topology-wrap">
+                  <svg class="topology-svg" viewBox="0 0 360 190" role="img" aria-label="Relay topology">
+                    <path class="topo-edge-accent" d="M 106 42 L 148 92"/>
+                    <path class="topo-edge-accent" d="M 106 144 L 148 98"/>
+                    <path class="topo-edge-accent" d="M 218 95 L 256 48"/>
+                    <path class="topo-edge" d="M 218 95 L 256 142"/>
+
+                    <rect class="topo-node" x="10" y="18" width="96" height="48" rx="8"/>
+                    <text class="topo-label" x="58" y="39" text-anchor="middle" data-i18n="topology.lan">局域网入口</text>
+                    <text class="topo-sub" id="topo-lan-port" x="58" y="55" text-anchor="middle">:20810+</text>
+
+                    <rect class="topo-node" x="10" y="120" width="96" height="48" rx="8"/>
+                    <text class="topo-label" x="58" y="141" text-anchor="middle" data-i18n="topology.public">公网 Reality</text>
+                    <text class="topo-sub" id="topo-pub-port" x="58" y="157" text-anchor="middle">:20820</text>
+
+                    <rect class="topo-hub" id="topo-hub" x="144" y="67" width="76" height="56" rx="10"/>
+                    <text class="topo-hub-text" x="182" y="92" text-anchor="middle">relay-box</text>
+                    <text class="topo-hub-text" id="topo-hub-state" x="182" y="109" text-anchor="middle" style="font-weight:500;font-size:10px;">--</text>
+
+                    <rect class="topo-node" x="254" y="24" width="96" height="48" rx="8"/>
+                    <text class="topo-label" x="302" y="45" text-anchor="middle" data-i18n="topology.upstreams">上游节点</text>
+                    <text class="topo-sub" id="topo-regions" x="302" y="61" text-anchor="middle">0</text>
+
+                    <rect class="topo-node" x="254" y="118" width="96" height="48" rx="8"/>
+                    <text class="topo-label" x="302" y="139" text-anchor="middle" data-i18n="topology.sub">订阅服务</text>
+                    <text class="topo-sub" id="topo-sub-mode" x="302" y="155" text-anchor="middle">HTTP</text>
+                  </svg>
+                </div>
+              </div>
+
+              <div class="panel">
+                <div class="panel-head">
+                  <h2 data-i18n="dashboard.ports_title">端口监听状态</h2>
+                  <span class="muted" data-i18n="dashboard.ports_probe_hint">容器内本地探活</span>
+                </div>
+                <div id="ports-grid" class="ports-grid"></div>
+              </div>
             </div>
           </div>
         </section>
@@ -220,8 +283,8 @@
 
           <div id="regions-save-error" class="callout callout-danger" role="alert" hidden></div>
 
-          <div id="regions-setup-host-panel" class="panel" hidden style="margin-bottom: 1rem;">
-            <div class="field">
+          <div id="regions-setup-host-panel" class="panel" hidden>
+            <div class="field" style="margin-bottom: 0;">
               <label for="setup-domain" data-i18n="regions.setup_host_title">中转机接入地址（域名或局域网 IP）</label>
               <span class="hint" data-i18n="regions.setup_host_hint">客户端订阅里的 VLESS 节点会连接此地址。同一 Wi-Fi 测试请填宿主机局域网 IP（如 192.168.1.50），公网访问请填已解析的域名。</span>
               <input id="setup-domain" type="text" class="mono" placeholder="例如 192.168.1.50 或 relay.yourdomain.com" data-i18n-placeholder="regions.setup_host_placeholder">
@@ -263,7 +326,7 @@
               <div class="field">
                 <label for="g-domain" data-i18n="global.domain">接入域名或局域网 IP (domain)</label>
                 <input id="g-domain" type="text" required placeholder="例如 192.168.1.50 或 relay.yourdomain.com" data-i18n-placeholder="global.domain_placeholder" data-error="g-domain-err">
-                <div id="g-domain-err" class="error-msg" data-i18n="global.domain_err">请填写有效域名。</div>
+                <div id="g-domain-err" class="error-msg" data-i18n="global.domain_err">请填写有效域名或 IP。</div>
               </div>
               <div class="field">
                 <label for="g-sni" data-i18n="global.sni">Reality 伪装 SNI</label>
@@ -350,7 +413,7 @@
               <h1 id="heading-export" data-i18n="export.title">客户端导出</h1>
               <p class="muted" data-i18n="export.subtitle">Reality 私钥严格保留在服务端，本页面永不下发私钥。</p>
             </div>
-            <button type="button" id="btn-refresh-export" class="btn btn-ghost btn-sm" data-i18n="export.refresh">刷新导出信息</button>
+            <button type="button" id="btn-refresh-export" class="btn btn-secondary btn-sm" data-i18n="export.refresh">刷新导出信息</button>
           </div>
 
           <div id="export-not-ready" class="callout callout-warn" hidden>
@@ -359,7 +422,7 @@
           </div>
 
           <div id="export-content">
-            <div id="export-domain-warn" class="callout callout-warn" hidden style="display:flex;align-items:center;justify-content:space-between;gap:1rem;">
+            <div id="export-domain-warn" class="callout callout-warn" hidden style="flex-direction:row;align-items:center;justify-content:space-between;gap:1rem;">
               <div>
                 <strong data-i18n="export.domain_warn_title">当前接入地址为占位或本机回环地址</strong>
                 <span id="export-domain-warn-body"></span>
@@ -368,15 +431,23 @@
             </div>
 
             <div class="panel">
-              <div class="panel-head">
-                <h2 data-i18n="export.sub_title">下游公网订阅地址</h2>
-                <div class="head-actions">
-                  <button type="button" id="btn-copy-sub-url" class="btn btn-secondary btn-sm" data-i18n="export.copy_link">复制链接</button>
-                  <button type="button" id="btn-qr-sub-url" class="btn btn-primary btn-sm" data-i18n="export.show_qr">显示二维码</button>
+              <div class="export-hero">
+                <div>
+                  <div class="panel-head" style="margin-bottom:0.65rem;">
+                    <h2 data-i18n="export.sub_title">下游公网订阅地址</h2>
+                  </div>
+                  <div class="code-box mono" id="export-sub-url">--</div>
+                  <div class="public-meta" id="export-public-meta"></div>
+                  <div class="head-actions" style="margin-top:0.9rem;">
+                    <button type="button" id="btn-copy-sub-url" class="btn btn-primary btn-sm" data-i18n="export.copy_link">复制链接</button>
+                    <button type="button" id="btn-qr-sub-url" class="btn btn-secondary btn-sm" data-i18n="export.show_qr">显示二维码</button>
+                  </div>
+                </div>
+                <div class="export-qr-col">
+                  <div id="export-inline-qr" class="qr-inline-frame"></div>
+                  <span class="muted" data-i18n="export.scan_hint">手机扫码直接导入</span>
                 </div>
               </div>
-              <div class="code-box mono" id="export-sub-url">--</div>
-              <div class="public-meta" id="export-public-meta"></div>
             </div>
 
             <div class="panel">
@@ -411,19 +482,17 @@
               <div id="export-links-list" class="share-links-list"></div>
             </div>
 
-            <div class="panel danger-panel">
-              <div class="panel-head">
-                <div>
-                  <h2 data-i18n="export.rotate_title">密钥与 Token 轮换（高危）</h2>
-                  <p class="muted" data-i18n="export.rotate_subtitle">轮换后旧的订阅链接或对应节点配置会立即失效，需要下游客户端重新导入。</p>
+            <details class="panel danger-disclosure">
+              <summary data-i18n="export.rotate_toggle">展开高危密钥与 Token 轮换选项</summary>
+              <div class="danger-disclosure-body">
+                <p class="muted" data-i18n="export.rotate_subtitle">轮换后旧的订阅链接或对应节点配置会立即失效，需要下游客户端重新导入。</p>
+                <div class="rotate-actions">
+                  <button type="button" class="btn btn-danger-outline btn-sm" data-rotate="sub_token" data-i18n="export.rotate_sub_token">轮换订阅 Token</button>
+                  <button type="button" class="btn btn-danger-outline btn-sm" data-rotate="reality_keypair" data-i18n="export.rotate_reality">轮换 Reality 密钥对与 ShortID</button>
+                  <div id="rotate-uuid-buttons" class="inline-buttons"></div>
                 </div>
               </div>
-              <div class="rotate-actions">
-                <button type="button" class="btn btn-danger-outline btn-sm" data-rotate="sub_token" data-i18n="export.rotate_sub_token">轮换订阅 Token</button>
-                <button type="button" class="btn btn-danger-outline btn-sm" data-rotate="reality_keypair" data-i18n="export.rotate_reality">轮换 Reality 密钥对与 ShortID</button>
-                <div id="rotate-uuid-buttons" class="inline-buttons"></div>
-              </div>
-            </div>
+            </details>
           </div>
         </section>
 
@@ -431,7 +500,7 @@
         <section id="tab-tls" class="tab-panel" aria-labelledby="heading-tls" hidden>
           <div class="section-head">
             <h1 id="heading-tls" data-i18n="tls.title">证书与实时日志</h1>
-            <button type="button" id="btn-refresh-tls" class="btn btn-ghost btn-sm" data-i18n="tls.refresh">刷新证书信息</button>
+            <button type="button" id="btn-refresh-tls" class="btn btn-secondary btn-sm" data-i18n="tls.refresh">刷新证书信息</button>
           </div>
 
           <div class="tls-grid">
@@ -440,7 +509,7 @@
                 <h2 data-i18n="tls.cert_status_title">当前 TLS 证书状态</h2>
               </div>
               <dl id="tls-cert-details" class="detail-list"></dl>
-              <div class="callout callout-info" style="margin-top: 1rem;">
+              <div class="callout callout-info" style="margin-top: 1rem; margin-bottom: 0;">
                 <strong data-i18n="tls.issue_cmd_title">宿主机签发命令（AliDNS + acme.sh）</strong>
                 <div class="cmd-row">
                   <code id="tls-issue-cmd" class="mono">./scripts/docker-issue-cert.sh</code>
@@ -455,11 +524,11 @@
                 <button type="submit" class="btn btn-primary btn-sm" data-i18n="tls.alidns_save">保存凭据</button>
               </div>
               <p class="muted" id="alidns-status" data-i18n="tls.alidns_checking">检测中...</p>
-              <div class="field">
+              <div class="field" style="margin-top: 0.75rem;">
                 <label for="ali-key">Ali_Key</label>
                 <input id="ali-key" type="text" class="mono" placeholder="留空则保持原有值" data-i18n-placeholder="tls.keep_existing" autocomplete="off">
               </div>
-              <div class="field">
+              <div class="field" style="margin-bottom: 0;">
                 <label for="ali-secret">Ali_Secret</label>
                 <input id="ali-secret" type="password" class="mono" placeholder="留空则保持原有值" data-i18n-placeholder="tls.keep_existing" autocomplete="off">
               </div>

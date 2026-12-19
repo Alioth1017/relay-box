@@ -34,6 +34,16 @@
       "topbar.theme_auto": "主题：自动",
       "topbar.theme_dark": "主题：深色",
       "topbar.theme_light": "主题：浅色",
+      "theme.auto": "自动",
+      "theme.light": "浅色",
+      "theme.dark": "深色",
+      "topology.title": "实时中转链路",
+      "topology.lan": "局域网入口",
+      "topology.public": "公网 Reality",
+      "topology.upstreams": "上游节点",
+      "topology.sub": "订阅服务",
+      "export.scan_hint": "手机扫码直接导入",
+      "export.rotate_toggle": "展开高危密钥与 Token 轮换选项",
       "topbar.logout": "退出",
 
       // Setup Banner
@@ -333,6 +343,16 @@
       "topbar.theme_auto": "Theme: Auto",
       "topbar.theme_dark": "Theme: Dark",
       "topbar.theme_light": "Theme: Light",
+      "theme.auto": "Auto",
+      "theme.light": "Light",
+      "theme.dark": "Dark",
+      "topology.title": "Live Relay Topology",
+      "topology.lan": "LAN mixed",
+      "topology.public": "Public Reality",
+      "topology.upstreams": "Upstreams",
+      "topology.sub": "Subscription",
+      "export.scan_hint": "Scan to import on mobile",
+      "export.rotate_toggle": "Show high-risk key & token rotation",
       "topbar.logout": "Sign Out",
 
       // Setup Banner

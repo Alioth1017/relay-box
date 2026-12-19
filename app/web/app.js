@@ -110,13 +110,10 @@
       el.setAttribute("title", t(el.dataset.i18nTitle));
     }
 
-    const switchLabel = t("lang.switch_label");
-    const switchTitle = t("lang.switch_title");
-    for (const btn of [$("#btn-login-lang"), $("#btn-lang-toggle")]) {
-      if (btn) {
-        btn.textContent = switchLabel;
-        btn.setAttribute("title", switchTitle);
-      }
+    for (const btn of $$("[data-set-lang]")) {
+      const active = btn.dataset.setLang === state.lang;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
     }
 
     applyTheme(state.themePref);
@@ -166,13 +163,15 @@
     const root = document.documentElement;
     if (pref === "auto") {
       root.removeAttribute("data-theme");
-      $("#btn-theme-toggle").textContent = t("topbar.theme_auto");
     } else if (pref === "dark") {
       root.setAttribute("data-theme", "dark");
-      $("#btn-theme-toggle").textContent = t("topbar.theme_dark");
     } else {
       root.setAttribute("data-theme", "light");
-      $("#btn-theme-toggle").textContent = t("topbar.theme_light");
+    }
+    for (const btn of $$("[data-set-theme]")) {
+      const active = btn.dataset.setTheme === pref;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
     }
   }
 
@@ -392,6 +391,26 @@
       $("#kpi-sync-detail").textContent = t("dashboard.kpi_sync_waiting");
     }
 
+    // Live Relay Topology SVG
+    const hub = $("#topo-hub");
+    const hubState = $("#topo-hub-state");
+    hub.classList.remove("is-warn", "is-danger");
+    if (data.setup_mode) {
+      hub.classList.add("is-warn");
+      hubState.textContent = "SETUP";
+    } else if (data.sing_box_pid && data.sub_server_pid) {
+      hubState.textContent = "ONLINE";
+    } else {
+      hub.classList.add("is-danger");
+      hubState.textContent = "DEGRADED";
+    }
+    const autoPortObj = (data.ports || []).find((p) => p.label === "in-auto");
+    const pubPortObj = (data.ports || []).find((p) => p.label === "in-vless-public");
+    $("#topo-lan-port").textContent = autoPortObj ? `:${autoPortObj.port}+` : ":20810+";
+    $("#topo-pub-port").textContent = pubPortObj ? `:${pubPortObj.port}` : ":20820";
+    $("#topo-regions").textContent = `${data.region_count || 0}`;
+    $("#topo-sub-mode").textContent = data.cert?.installed ? "HTTPS" : "HTTP";
+
     // Upstreams table
     const upstreams = data.upstreams || [];
     $("#upstreams-count").textContent = t("dashboard.upstreams_count", { count: upstreams.length });
@@ -564,6 +583,14 @@
             </div>
           </div>
 
+          <div class="field" style="margin-bottom:0.85rem;">
+            <label>${escapeHtml(t("regions.field_sub_url"))}</label>
+            <div class="input-group">
+              <input type="password" class="mono" data-field="sub_url" data-idx="${idx}" value="${escapeHtml(r.sub_url || "")}" placeholder="${escapeHtml(t("regions.field_sub_url_placeholder"))}">
+              <button type="button" class="btn btn-ghost btn-sm" data-action="toggle-secret" data-idx="${idx}">${escapeHtml(t("regions.show"))}</button>
+            </div>
+          </div>
+
           <div class="region-card-grid">
             <div class="field">
               <label>${escapeHtml(t("regions.field_tag"))}</label>
@@ -576,14 +603,6 @@
             <div class="field">
               <label>${escapeHtml(t("regions.field_lan_port"))}</label>
               <input type="number" min="1" max="65535" class="mono" data-field="lan_port" data-idx="${idx}" value="${escapeHtml(r.lan_port)}">
-            </div>
-          </div>
-
-          <div class="field" style="margin-top:0.65rem;">
-            <label>${escapeHtml(t("regions.field_sub_url"))}</label>
-            <div class="input-group">
-              <input type="password" class="mono" data-field="sub_url" data-idx="${idx}" value="${escapeHtml(r.sub_url || "")}" placeholder="${escapeHtml(t("regions.field_sub_url_placeholder"))}">
-              <button type="button" class="btn btn-ghost btn-sm" data-action="toggle-secret" data-idx="${idx}">${escapeHtml(t("regions.show"))}</button>
             </div>
           </div>
 
@@ -849,6 +868,12 @@
       <span>ShortID: <code class="mono">${escapeHtml(pi.short_id)}</code></span>
       <span>PublicKey: <code class="mono">${escapeHtml(String(pi.public_key || "").slice(0, 14))}…</code></span>
     `;
+    const inlineQr = $("#export-inline-qr");
+    if (inlineQr) {
+      inlineQr.innerHTML = data.public_sub_qr_svg
+        ? data.public_sub_qr_svg
+        : `<p class="muted" style="padding:0.75rem;max-width:132px;text-align:center;">${escapeHtml(t("export.qr_missing_segno"))}</p>`;
+    }
 
     if (!$("#export-lan-host").value) {
       $("#export-lan-host").value = location.hostname || "127.0.0.1";
@@ -1026,17 +1051,15 @@
     setupDialogFallbacks();
     setupAriaValidation();
 
-    // Language switch
-    const toggleLang = () => applyLanguage(state.lang === "zh-CN" ? "en" : "zh-CN");
-    $("#btn-login-lang").addEventListener("click", toggleLang);
-    $("#btn-lang-toggle").addEventListener("click", toggleLang);
+    // Language segmented controls
+    $$("[data-set-lang]").forEach((btn) =>
+      btn.addEventListener("click", () => applyLanguage(btn.dataset.setLang))
+    );
 
-    // Theme cycle
-    $("#btn-theme-toggle").addEventListener("click", () => {
-      const order = ["auto", "dark", "light"];
-      const next = order[(order.indexOf(state.themePref) + 1) % order.length];
-      applyTheme(next);
-    });
+    // Theme segmented controls
+    $$("[data-set-theme]").forEach((btn) =>
+      btn.addEventListener("click", () => applyTheme(btn.dataset.setTheme))
+    );
 
     // Mobile drawer + backdrop + Escape
     $("#menu-toggle").addEventListener("click", () => setSidebarOpen(true));
