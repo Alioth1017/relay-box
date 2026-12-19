@@ -59,6 +59,7 @@ from app.settings import (
     redact_sensitive_text,
     validate_settings_dict,
 )
+from app.version import check_latest_release
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 SESSION_COOKIE_NAME = "relay_session"
@@ -409,6 +410,8 @@ def make_admin_handler(state: AdminState):
                     self._handle_get_tls()
                 elif path == "/api/logs":
                     self._handle_get_logs(parse_qs(parsed.query))
+                elif path == "/api/version":
+                    self._handle_get_version(parse_qs(parsed.query))
                 else:
                     self._send_json(404, {"error": f"Unknown API endpoint: {path}"})
             except Exception as exc:
@@ -1236,6 +1239,12 @@ def make_admin_handler(state: AdminState):
                 lines = [ln for ln in lines if query in ln.lower()]
             sliced = [_redact(ln) for ln in lines[-tail:]]
             self._send_json(200, {"lines": sliced})
+
+        def _handle_get_version(self, qs: dict[str, list[str]]) -> None:
+            raw_force = str((qs.get("force") or [""])[0]).strip().lower()
+            force = raw_force in {"1", "true", "yes"}
+            info = check_latest_release(state.data_dir, state.sing_box_bin, force=force)
+            self._send_json(200, info)
 
         def log_message(self, fmt: str, *args: object) -> None:
             raw_path = urlsplit(getattr(self, "path", "")).path

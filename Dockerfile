@@ -5,7 +5,11 @@ FROM ghcr.io/sagernet/sing-box:v${SING_BOX_VERSION} AS sing-box
 
 FROM python:3.12-alpine
 
+ARG RELAY_VERSION=
+
 ENV RELAY_DATA_DIR=/data \
+    RELAY_VERSION=${RELAY_VERSION} \
+    UPDATE_CHECK_ENABLED=true \
     SING_BOX_BIN=/usr/local/bin/sing-box \
     ADMIN_ENABLED=true \
     ADMIN_HOST=0.0.0.0 \

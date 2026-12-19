@@ -83,9 +83,14 @@
               <path d="M7.2 12.8 16.8 16.7"/>
             </svg>
           </span>
-          <div>
-            <div class="brand-title">relay-box</div>
-            <div class="brand-sub mono">sing-box v1.14</div>
+          <div class="brand-meta">
+            <div class="brand-title-row">
+              <div class="brand-title">relay-box</div>
+              <button type="button" id="version-update-badge" class="version-pill mono" hidden></button>
+            </div>
+            <button type="button" id="btn-version-info" class="brand-sub-btn mono" data-i18n-title="version.open_hint" title="查看版本与更新">
+              <span id="sidebar-version-text">v0.1.0</span>
+            </button>
           </div>
         </div>
         <button type="button" id="sidebar-close" class="icon-btn mobile-only" aria-label="关闭导航菜单" data-i18n-aria-label="nav.close">✕</button>
@@ -616,6 +621,41 @@
       <button type="submit" value="cancel" class="btn btn-secondary" autofocus data-i18n="confirm.cancel">取消</button>
       <button type="submit" value="confirm" class="btn btn-danger" data-i18n="confirm.ok">确认执行</button>
     </form>
+  </dialog>
+
+  <!-- Native Modal: Version & Update -->
+  <dialog id="version-dialog" closedby="any" aria-labelledby="version-dialog-title" class="modal-dialog modal-md">
+    <div class="modal-head">
+      <h1 id="version-dialog-title" data-i18n="version.dialog_title">版本与更新</h1>
+      <form method="dialog">
+        <button type="submit" value="close" class="icon-btn" aria-label="关闭版本信息" data-i18n-aria-label="version.close">✕</button>
+      </form>
+    </div>
+    <div class="modal-body version-dialog-body">
+      <div id="version-status-banner" class="callout callout-info">
+        <span id="version-status-text" data-i18n="version.status_loading">正在检查版本信息...</span>
+      </div>
+
+      <dl id="version-meta-grid" class="version-meta-grid"></dl>
+
+      <div id="version-notes-wrap" hidden>
+        <h2 class="version-section-title" data-i18n="version.notes_title">更新日志</h2>
+        <pre id="version-notes-text" class="release-notes-box mono"></pre>
+      </div>
+
+      <div id="version-upgrade-wrap">
+        <h2 class="version-section-title" data-i18n="version.upgrade_title">升级命令</h2>
+        <div id="version-upgrade-list" class="upgrade-cmd-list"></div>
+      </div>
+
+      <div class="version-dialog-actions">
+        <div class="version-actions-left">
+          <button type="button" id="btn-version-recheck" class="btn btn-secondary btn-sm" data-i18n="version.recheck">重新检查</button>
+          <button type="button" id="btn-version-ignore" class="btn btn-ghost btn-sm" hidden></button>
+        </div>
+        <a id="version-release-link" class="btn btn-primary btn-sm" href="https://github.com/Alioth1017/relay-box/releases" target="_blank" rel="noopener noreferrer" data-i18n="version.open_release">查看 Release</a>
+      </div>
+    </div>
   </dialog>
 
   <!-- Toast Container -->

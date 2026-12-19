@@ -4,6 +4,7 @@ services:
       context: .
       args:
         SING_BOX_VERSION: ${SING_BOX_VERSION:-1.14.9}
+        RELAY_VERSION: ${RELAY_VERSION:-}
     image: relay-box:local
     container_name: relay-box
     restart: unless-stopped
@@ -11,6 +12,7 @@ services:
       - TZ=${TZ:-Asia/Shanghai}
       - RELAY_DATA_DIR=/data
       - SING_BOX_BIN=/usr/local/bin/sing-box
+      - UPDATE_CHECK_ENABLED=${UPDATE_CHECK_ENABLED:-true}
       - ADMIN_ENABLED=${ADMIN_ENABLED:-true}
       - ADMIN_PORT=${ADMIN_PORT:-20890}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}

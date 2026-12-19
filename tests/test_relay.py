@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 import app.fetcher as fetcher_mod
+import app.version as version_mod
 from app.builder import build_config, select_node_for_region, sync_once, validate_and_write_config
 from app.fetcher import fetch_region_nodes, fetch_text
 from app.parsers import parse_subscription
@@ -616,6 +617,83 @@ class TestSingBoxValidation(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, msg=f"{proc.stdout}\n{proc.stderr}")
+
+
+class TestVersionChecker(unittest.TestCase):
+    def setUp(self) -> None:
+        version_mod.clear_version_cache()
+
+    def tearDown(self) -> None:
+        version_mod.clear_version_cache()
+
+    def test_parse_semver_and_compare(self) -> None:
+        self.assertEqual(version_mod.parse_semver("v0.1.0"), (0, 1, 0, ""))
+        self.assertEqual(version_mod.parse_semver("1.2.3-beta.1+build.4"), (1, 2, 3, "beta.1"))
+        self.assertIsNone(version_mod.parse_semver("dev"))
+        self.assertIsNone(version_mod.parse_semver("main"))
+
+        self.assertTrue(version_mod.is_newer_version("v0.1.0", "v0.2.0"))
+        self.assertTrue(version_mod.is_newer_version("0.1.0", "v0.1.1"))
+        self.assertTrue(version_mod.is_newer_version("v1.0.0-alpha.1", "v1.0.0-alpha.2"))
+        self.assertTrue(version_mod.is_newer_version("v1.0.0-beta.1", "v1.0.0"))
+        self.assertTrue(version_mod.is_newer_version("v1.0.0-1", "v1.0.0-alpha"))
+
+        self.assertFalse(version_mod.is_newer_version("v0.2.0", "v0.2.0"))
+        self.assertFalse(version_mod.is_newer_version("v0.2.0", "v0.1.9"))
+        self.assertFalse(version_mod.is_newer_version("v1.0.0", "v1.0.0-rc.1"))
+        self.assertFalse(version_mod.is_newer_version("dev", "v0.2.0"))
+        self.assertFalse(version_mod.is_newer_version("v0.1.0", "invalid"))
+
+    def test_update_check_disabled_skips_network(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"UPDATE_CHECK_ENABLED": "false"}, clear=False):
+                with mock.patch.object(version_mod, "_fetch_latest_release_json") as m_fetch:
+                    info = version_mod.check_latest_release(Path(tmp), Path("/nonexistent/sing-box"))
+            m_fetch.assert_not_called()
+            self.assertFalse(info["update_check_enabled"])
+            self.assertFalse(info["has_update"])
+            self.assertEqual(info["latest_version"], "")
+            self.assertEqual(info["error"], "")
+
+    def test_update_check_cache_and_force(self) -> None:
+        long_notes = "Bug fixes\n" + ("x" * (version_mod.MAX_RELEASE_NOTES_CHARS + 50))
+        payload = {
+            "tag_name": "v0.2.0",
+            "html_url": "https://github.com/Alioth1017/relay-box/releases/tag/v0.2.0",
+            "body": long_notes,
+            "published_at": "2026-12-20T00:00:00Z",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(
+                os.environ,
+                {"RELAY_VERSION": "v0.1.0", "UPDATE_CHECK_ENABLED": "true"},
+                clear=False,
+            ):
+                with mock.patch.object(version_mod, "_fetch_latest_release_json", return_value=payload) as m_fetch:
+                    first = version_mod.check_latest_release(Path(tmp), Path("/nonexistent/sing-box"))
+                    second = version_mod.check_latest_release(Path(tmp), Path("/nonexistent/sing-box"))
+                    forced = version_mod.check_latest_release(Path(tmp), Path("/nonexistent/sing-box"), force=True)
+
+            self.assertEqual(m_fetch.call_count, 2)
+            self.assertTrue(first["has_update"])
+            self.assertFalse(first["cached"])
+            self.assertEqual(first["latest_version"], "v0.2.0")
+            self.assertTrue(first["release_notes"].endswith("\n..."))
+            self.assertTrue(second["cached"])
+            self.assertFalse(forced["cached"])
+
+    def test_update_check_no_release_404(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(
+                os.environ,
+                {"RELAY_VERSION": "v0.1.0", "UPDATE_CHECK_ENABLED": "true"},
+                clear=False,
+            ):
+                with mock.patch.object(version_mod, "_fetch_latest_release_json", return_value=None):
+                    info = version_mod.check_latest_release(Path(tmp), Path("/nonexistent/sing-box"))
+            self.assertTrue(info["no_release"])
+            self.assertFalse(info["has_update"])
+            self.assertEqual(info["error"], "")
 
 
 if __name__ == "__main__":

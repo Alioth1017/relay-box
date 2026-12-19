@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 import app.cli as cli_mod
+import app.version as version_mod
 from app.admin_auth import LoginRateLimiter, ensure_admin_credentials
 from app.admin_server import create_server
 from app.settings import get_sing_box_bin
@@ -431,6 +432,48 @@ class TestAdminServer(unittest.TestCase):
         )
         self.assertEqual(code, 400)
         self.assertIn("Invalid fullchain.pem", tls_err["error"])
+
+    def test_version_api_endpoint(self) -> None:
+        version_mod.clear_version_cache()
+        self.addCleanup(version_mod.clear_version_cache)
+
+        # Unauthenticated request rejected
+        code, _, _ = self.client.request("GET", "/api/version")
+        self.assertEqual(code, 401)
+
+        self._login()
+
+        payload = {
+            "tag_name": "v0.2.0",
+            "html_url": "https://github.com/Alioth1017/relay-box/releases/tag/v0.2.0",
+            "body": "Added update notifications.",
+            "published_at": "2026-12-20T01:00:00Z",
+        }
+        with mock.patch.dict(
+            os.environ,
+            {"RELAY_VERSION": "v0.1.0", "UPDATE_CHECK_ENABLED": "true"},
+            clear=False,
+        ):
+            with mock.patch.object(version_mod, "_fetch_latest_release_json", return_value=payload) as m_fetch:
+                code, v1, _ = self.client.request("GET", "/api/version")
+                self.assertEqual(code, 200, msg=v1)
+                self.assertEqual(v1["current_version"], "v0.1.0")
+                self.assertEqual(v1["latest_version"], "v0.2.0")
+                self.assertTrue(v1["has_update"])
+                self.assertTrue(v1["update_check_enabled"])
+                self.assertEqual(v1["release_notes"], "Added update notifications.")
+                self.assertIn(v1["deploy_mode"], {"docker", "baremetal"})
+                self.assertFalse(v1["cached"])
+
+                code, v2, _ = self.client.request("GET", "/api/version")
+                self.assertEqual(code, 200)
+                self.assertTrue(v2["cached"])
+
+                code, v3, _ = self.client.request("GET", "/api/version?force=1")
+                self.assertEqual(code, 200)
+                self.assertFalse(v3["cached"])
+
+            self.assertEqual(m_fetch.call_count, 2)
 
 
 if __name__ == "__main__":
