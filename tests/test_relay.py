@@ -19,7 +19,7 @@ from app.fetcher import fetch_region_nodes, fetch_text
 from app.parsers import parse_subscription
 from app.parsers.models import ParsedNode, decode_base64_flexible
 from app.parsers.uri import parse_uri_line
-from app.settings import get_sing_box_bin, load_settings
+from app.settings import get_sing_box_bin, load_settings, validate_settings_dict
 
 HAS_YAML = importlib.util.find_spec("yaml") is not None
 
@@ -302,7 +302,7 @@ class TestSelectionAndCache(unittest.TestCase):
     def test_cache_fallback_when_fetch_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            sub_file = tmp_path / "sub.txt"
+            sub_file = tmp_path / "upstream_us.txt"
             cache_dir = tmp_path / "cache"
             sub_file.write_text(_sample_uris()["anytls"] + "\n", encoding="utf-8")
 
@@ -334,6 +334,9 @@ class TestSelectionAndCache(unittest.TestCase):
             (root / "public_inbound.json").write_text("{}", encoding="utf-8")
             (root / "certs").mkdir()
             (root / "certs" / "privkey.pem").write_text("key", encoding="utf-8")
+            (root / "acme").mkdir()
+            (root / "acme" / "account.key").write_text("acme-key", encoding="utf-8")
+            (root / "config.json").write_text("{}", encoding="utf-8")
             good = root / "nodes.txt"
             good.write_text("hello", encoding="utf-8")
 
@@ -345,7 +348,13 @@ class TestSelectionAndCache(unittest.TestCase):
                 fetch_text(outside.as_uri(), allowed_file_root=root)
 
             # Sensitive internal files blocked
-            for rel in ("admin_password.txt", "public_inbound.json", "certs/privkey.pem"):
+            for rel in (
+                "admin_password.txt",
+                "public_inbound.json",
+                "certs/privkey.pem",
+                "acme/account.key",
+                "config.json",
+            ):
                 with self.assertRaises(ValueError, msg=f"Expected block for {rel}"):
                     fetch_text((root / rel).as_uri(), allowed_file_root=root)
 
@@ -353,6 +362,27 @@ class TestSelectionAndCache(unittest.TestCase):
             with mock.patch.object(fetcher_mod, "MAX_SUB_BYTES", 4):
                 with self.assertRaises(ValueError):
                     fetch_text(good.as_uri(), allowed_file_root=root)
+
+    def test_settings_rejects_admin_port_conflict(self) -> None:
+        raw = {
+            "domain": "relay.example.com",
+            "sni": "www.apple.com",
+            "public_vless_port": 20820,
+            "sub_port": 20890,
+            "lan_auto_port": 20810,
+            "lan_auto_remark": "relay-auto",
+            "regions": [
+                {
+                    "tag": "us",
+                    "remark": "relay-US",
+                    "lan_port": 20811,
+                    "sub_url": "https://example.com/sub/test",
+                }
+            ],
+        }
+        with mock.patch.dict(os.environ, {"ADMIN_ENABLED": "true", "ADMIN_PORT": "20890"}):
+            with self.assertRaises(ValueError):
+                validate_settings_dict(raw)
 
 
 class TestSingBoxValidation(unittest.TestCase):

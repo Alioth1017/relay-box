@@ -842,6 +842,8 @@ def make_admin_handler(state: AdminState):
                     except Exception as exc:
                         if had_old:
                             write_secure_file(auth_path, old_text)
+                        else:
+                            auth_path.unlink(missing_ok=True)
                         raise RuntimeError(f"应用新账号失败（已回滚）: {exc}") from exc
 
                 self._send_json(200, {"ok": True, "reloaded": reloaded, "users": cleaned})

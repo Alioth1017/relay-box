@@ -171,6 +171,8 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
 
     used_tags: set[str] = set()
     used_ports: dict[int, str] = {}
+    if get_admin_enabled():
+        used_ports[get_admin_port()] = "ADMIN_PORT"
     for p, name in (
         (public_vless_port, "public_vless_port"),
         (sub_port, "sub_port"),

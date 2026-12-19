@@ -22,8 +22,12 @@ SENSITIVE_DATA_FILES = {
     "auth.json",
     "public_inbound.json",
     "alidns.env",
+    "settings.json",
+    "config.json",
+    "sub.txt",
+    "share_links.txt",
 }
-SENSITIVE_DATA_DIRS = {"certs"}
+SENSITIVE_DATA_DIRS = {"certs", "acme", "cache"}
 
 
 def _write_secure_json(path: Path, payload: object) -> None:
