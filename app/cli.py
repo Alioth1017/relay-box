@@ -525,7 +525,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(prog="relay-cli", description="Manage the sing-box relay container.")
+    parser = argparse.ArgumentParser(prog="relay-cli", description="Manage the relay-box container.")
     parser.add_argument("--data-dir", type=Path, default=None, help="Override runtime data directory")
     sub = parser.add_subparsers(dest="command", required=True)
 

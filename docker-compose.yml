@@ -4,8 +4,8 @@ services:
       context: .
       args:
         SING_BOX_VERSION: ${SING_BOX_VERSION:-1.14.9}
-    image: sing-box-relay:local
-    container_name: sing-box-relay
+    image: relay-box:local
+    container_name: relay-box
     restart: unless-stopped
     environment:
       - TZ=${TZ:-Asia/Shanghai}
@@ -29,7 +29,7 @@ services:
 
   acme:
     image: neilpang/acme.sh:latest
-    container_name: sing-box-acme
+    container_name: relay-box-acme
     profiles: ["tls"]
     restart: unless-stopped
     command: daemon

@@ -108,7 +108,7 @@ class TestAdminServer(unittest.TestCase):
         # Static HTML served
         code, data, headers = self.client.request("GET", "/", include_cookie=False)
         self.assertEqual(code, 200)
-        self.assertIn("sing-box Relay", data["_raw"])
+        self.assertIn("relay-box", data["_raw"])
         self.assertEqual(headers.get("X-Frame-Options"), "DENY")
 
         # Setup mode reported on /api/me before login

@@ -11,15 +11,15 @@ ENV RELAY_DATA_DIR=/data \
     ADMIN_PORT=20890 \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONPATH=/opt/proxy-relay
+    PYTHONPATH=/opt/relay-box
 
 RUN apk add --no-cache ca-certificates curl openssl tzdata \
     && pip install --no-cache-dir PyYAML==6.0.2 segno==1.6.1
 
 COPY --from=sing-box /usr/local/bin/sing-box /usr/local/bin/sing-box
 
-WORKDIR /opt/proxy-relay
-COPY app/ /opt/proxy-relay/app/
+WORKDIR /opt/relay-box
+COPY app/ /opt/relay-box/app/
 
 RUN printf '#!/bin/sh\nexec python3 -m app.cli "$@"\n' > /usr/local/bin/relay-cli \
     && chmod +x /usr/local/bin/relay-cli /usr/local/bin/sing-box \

@@ -1,4 +1,6 @@
-# sing-box 多端口中转与订阅服务（Docker 订阅版 & macOS 原生版）
+# relay-box
+
+基于 `sing-box` 的 Docker 多地区中转与订阅汇聚服务：支持多协议订阅解析、单端口 VLESS-Reality 分流、AliDNS 自动 HTTPS 与独立 Web 配置控制台。
 
 将任意一台联网机器（**Linux / macOS Intel `x86_64` / Apple Silicon `arm64` / NAS**）配置为可复用的代理中转机：
 
@@ -107,7 +109,7 @@ chmod +x relay.sh issue_cert.sh reload_tls.sh sub_server.py sync_from_v2rayn.py
 python3 -m unittest discover -s tests -v
 
 # 容器内完整单元测试（含 Clash YAML、SVG 二维码与 Linux sing-box check）
-docker run --rm --entrypoint python3 -v "$PWD/tests:/opt/proxy-relay/tests:ro" sing-box-relay:local -m unittest discover -s tests -v
+docker run --rm --entrypoint python3 -v "$PWD/tests:/opt/relay-box/tests:ro" relay-box:local -m unittest discover -s tests -v
 ```
 
 ---
