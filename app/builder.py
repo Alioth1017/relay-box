@@ -209,12 +209,13 @@ def build_config(
 ) -> dict[str, Any]:
     """Build a sing-box 1.14 multi-port LAN + single-port VLESS-Reality relay configuration."""
     auto_port = int(settings["lan_auto_port"])
+    lan_listen = str(settings.get("lan_listen") or "0.0.0.0").strip() or "0.0.0.0"
     auto_inbound_tag = "in-auto"
     inbounds: list[dict[str, Any]] = [
         {
             "type": "mixed",
             "tag": auto_inbound_tag,
-            "listen": "0.0.0.0",
+            "listen": lan_listen,
             "listen_port": auto_port,
             "users": users,
         }
@@ -238,7 +239,7 @@ def build_config(
             {
                 "type": "mixed",
                 "tag": inbound_tag,
-                "listen": "0.0.0.0",
+                "listen": lan_listen,
                 "listen_port": int(region["lan_port"]),
                 "users": users,
             }

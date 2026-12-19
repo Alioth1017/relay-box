@@ -1,0 +1,40 @@
+services:
+  relay:
+    image: ghcr.io/${GHCR_OWNER:-alioth1017}/relay-box:${IMAGE_TAG:-latest}
+    container_name: relay-box
+    restart: unless-stopped
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - RELAY_DATA_DIR=/data
+      - SING_BOX_BIN=/usr/local/bin/sing-box
+      - ADMIN_ENABLED=${ADMIN_ENABLED:-true}
+      - ADMIN_PORT=${ADMIN_PORT:-20890}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+    volumes:
+      - ./data:/data
+    ports:
+      # Public VLESS-Reality single-port entry
+      - "${PUBLIC_VLESS_PORT:-20820}:${PUBLIC_VLESS_PORT:-20820}/tcp"
+      # Subscription HTTP/HTTPS endpoint
+      - "${SUB_PORT:-20880}:${SUB_PORT:-20880}/tcp"
+      # Web Admin console (defaults to 127.0.0.1 for safety; NEVER expose directly on public Internet without TLS/VPN)
+      - "${ADMIN_BIND_IP:-127.0.0.1}:${ADMIN_PORT:-20890}:${ADMIN_PORT:-20890}/tcp"
+      # LAN mixed HTTP/SOCKS5 ports (defaults to 127.0.0.1 for safety; set LAN_BIND_IP to LAN IP or 0.0.0.0 on trusted LAN)
+      - "${LAN_BIND_IP:-127.0.0.1}:${LAN_PORT_RANGE:-20810-20819}:${LAN_PORT_RANGE:-20810-20819}/tcp"
+      - "${LAN_BIND_IP:-127.0.0.1}:${LAN_PORT_RANGE:-20810-20819}:${LAN_PORT_RANGE:-20810-20819}/udp"
+
+  acme:
+    image: neilpang/acme.sh:latest
+    container_name: relay-box-acme
+    profiles: ["tls"]
+    restart: unless-stopped
+    command: daemon
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - AUTO_UPGRADE=0
+    env_file:
+      - path: ./data/alidns.env
+        required: false
+    volumes:
+      - ./data/acme:/acme.sh
+      - ./data/certs:/certs

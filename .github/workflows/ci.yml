@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Python syntax check
+        run: |
+          python3 -m py_compile \
+            $(find app tests -name '*.py' | sort) \
+            sub_server.py \
+            sync_from_v2rayn.py
+
+      - name: Shell syntax check
+        run: |
+          bash -n \
+            relay.sh \
+            issue_cert.sh \
+            reload_tls.sh \
+            scripts/docker-issue-cert.sh \
+            scripts/baremetal.sh
+
+      - name: JavaScript syntax check
+        run: node --check app/web/app.js
+
+      - name: Validate Compose files
+        run: |
+          docker compose config -q
+          docker compose --profile tls config -q
+          docker compose -f docker-compose.ghcr.yml config -q
+
+      - name: Build Docker image
+        run: docker build -t relay-box:ci .
+
+      - name: Run unit tests inside container
+        run: |
+          docker run --rm \
+            --entrypoint python3 \
+            -v "${GITHUB_WORKSPACE}/tests:/opt/relay-box/tests:ro" \
+            relay-box:ci \
+            -m unittest discover -s tests -v

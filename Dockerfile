@@ -8,13 +8,16 @@ FROM python:3.12-alpine
 ENV RELAY_DATA_DIR=/data \
     SING_BOX_BIN=/usr/local/bin/sing-box \
     ADMIN_ENABLED=true \
+    ADMIN_HOST=0.0.0.0 \
     ADMIN_PORT=20890 \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/opt/relay-box
 
+COPY requirements.txt /tmp/requirements.txt
 RUN apk add --no-cache ca-certificates curl openssl tzdata \
-    && pip install --no-cache-dir PyYAML==6.0.2 segno==1.6.1
+    && pip install --no-cache-dir -r /tmp/requirements.txt \
+    && rm -f /tmp/requirements.txt
 
 COPY --from=sing-box /usr/local/bin/sing-box /usr/local/bin/sing-box
 

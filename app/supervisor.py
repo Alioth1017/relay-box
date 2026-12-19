@@ -19,14 +19,15 @@ from app.admin_auth import ensure_admin_credentials
 from app.builder import print_summary, sync_once
 from app.settings import (
     get_admin_enabled,
+    get_admin_host,
     get_admin_port,
     get_data_dir,
+    get_log_file,
+    get_pid_file,
     get_sing_box_bin,
+    get_state_file,
 )
 
-PID_FILE = Path("/tmp/relay-supervisor.pid")
-STATE_FILE = Path("/tmp/relay-state.json")
-LOG_FILE = Path("/tmp/relay.log")
 LOG_MAX_BYTES = 512 * 1024
 LOG_KEEP_LINES = 1000
 SUB_TOKEN_RE = re.compile(r"/sub/[^/\s?#\"']+")
@@ -47,8 +48,8 @@ def redact_log_line(line: str) -> str:
 class LogTee:
     """Thread-safe logger writing to stdout (for docker logs) and a bounded ring file."""
 
-    def __init__(self, log_path: Path = LOG_FILE) -> None:
-        self.log_path = log_path
+    def __init__(self, log_path: Path | None = None) -> None:
+        self.log_path = log_path if log_path is not None else get_log_file()
         self._lock = threading.Lock()
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -86,15 +87,16 @@ class LogTee:
 
 
 def _write_state(state: dict[str, Any]) -> None:
-    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".relay-state.", dir=str(STATE_FILE.parent))
+    state_file = get_state_file()
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".relay-state.", dir=str(state_file.parent))
     tmp_path = Path(tmp_name)
     try:
         os.chmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(state, f, indent=2, ensure_ascii=False)
             f.write("\n")
-        os.replace(tmp_path, STATE_FILE)
+        os.replace(tmp_path, state_file)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
 
@@ -226,7 +228,11 @@ def main() -> int:
     data_dir = get_data_dir()
     sing_box_bin = get_sing_box_bin()
     admin_enabled = get_admin_enabled()
+    admin_host = get_admin_host()
     admin_port = get_admin_port()
+    pid_file = get_pid_file()
+    state_file = get_state_file()
+    pid_file.parent.mkdir(parents=True, exist_ok=True)
     _ensure_data_dirs(data_dir)
     logger = LogTee()
 
@@ -298,10 +304,10 @@ def main() -> int:
             )
             return 1
         logger.write(
-            f"[supervisor] {settings_path} not found; starting in Web Setup Mode on :{admin_port}"
+            f"[supervisor] {settings_path} not found; starting in Web Setup Mode on {admin_host}:{admin_port}"
         )
 
-    PID_FILE.write_text(f"{os.getpid()}\n", encoding="utf-8")
+    pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
 
     stop_event = threading.Event()
     restart_sb_event = threading.Event()
@@ -347,6 +353,8 @@ def main() -> int:
             "app.admin_server",
             "--data-dir",
             str(data_dir),
+            "--host",
+            admin_host,
             "--port",
             str(admin_port),
         ],
@@ -481,7 +489,7 @@ def main() -> int:
         admin_server_proc.stop()
         sub_server_proc.stop()
         sing_box_proc.stop()
-        for p in (PID_FILE, STATE_FILE):
+        for p in (pid_file, state_file):
             try:
                 p.unlink(missing_ok=True)
             except OSError:

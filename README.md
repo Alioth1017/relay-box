@@ -1,6 +1,6 @@
 # relay-box
 
-基于 `sing-box` 的 Docker 多地区中转与订阅汇聚服务：支持多协议订阅解析、单端口 VLESS-Reality 分流、AliDNS 自动 HTTPS 与独立 Web 配置控制台。
+基于 `sing-box` 的多地区中转与订阅汇聚服务：支持 Docker 容器（本地构建 / GHCR 多架构镜像）与跨平台裸金属部署（Linux `systemd` / macOS `launchd`），内置多协议订阅解析、单端口 VLESS-Reality 分流、AliDNS 自动 HTTPS 与独立 Web 配置控制台。
 
 将任意一台联网机器（**Linux / macOS Intel `x86_64` / Apple Silicon `arm64` / NAS**）配置为可复用的代理中转机：
 
@@ -35,7 +35,13 @@ cp .env.example .env
 # 可选：在 .env 中设置 ADMIN_PASSWORD=你的密码，或留空自动生成随机密码到 ./data/admin_password.txt
 # 若需在局域网其他设备访问代理/后台，按需将 LAN_BIND_IP / ADMIN_BIND_IP 设为宿主机局域网 IP
 
+# 选项 A：本地构建启动
 docker compose up -d --build
+
+# 选项 B：直接拉取 GHCR 多架构预构建镜像（amd64 / arm64）
+docker compose -f docker-compose.ghcr.yml up -d
+# 如使用 fork 仓库或指定版本，可在 .env 中设置 GHCR_OWNER 与 IMAGE_TAG
+
 # 查看自动生成的初始后台密码（若未在 .env 指定 ADMIN_PASSWORD）：
 cat data/admin_password.txt
 ```
@@ -74,7 +80,29 @@ cat data/admin_password.txt
 
 ---
 
-## 方式二：macOS 原生部署（保留原有 `v2rayN` SQLite 同步方案）
+## 方式二：跨平台裸金属部署（无需 Docker，Linux / macOS）
+
+复用同一套订阅解析引擎、Web 配置控制台与 `supervisor`，通过 [scripts/baremetal.sh](scripts/baremetal.sh) 在 **Linux（`systemd`）** 或 **macOS（`launchd` + `caffeinate`）** 上直接运行：
+
+```bash
+# 1. 创建 .venv、安装 requirements.txt、下载对应平台/架构的 sing-box 并初始化目录
+./scripts/baremetal.sh install
+
+# 2. 前台试运行（或直接安装为系统常驻服务）
+./scripts/baremetal.sh run
+./scripts/baremetal.sh install-service
+```
+
+裸金属默认安全策略：
+- Web 管理后台默认仅监听 `ADMIN_HOST=127.0.0.1`（`ADMIN_PORT=20890`），可在 `data/baremetal.env` 中按需调整。
+- 进程 PID、状态与滚动日志默认隔离在 `RELAY_RUNTIME_DIR`（默认 `data/.runtime`），避免污染 `/tmp`。
+- 如需限制局域网 `mixed` 端口监听地址，可在 `settings.json` 中设置可选字段 `lan_listen`（默认 `0.0.0.0`）。
+
+常用运维命令：`./scripts/baremetal.sh status`、`doctor`、`sync [--reload]`、`logs [行数]`、`start|stop|restart`、`uninstall-service`。
+
+---
+
+## 方式三：macOS 原生部署（保留原有 `v2rayN` SQLite 同步方案）
 
 原有脚本（`relay.sh`、`sync_from_v2rayn.py`、`sub_server.py`、`issue_cert.sh`、`reload_tls.sh`）保留在仓库根目录，行为不变：
 
@@ -116,8 +144,9 @@ docker run --rm --entrypoint python3 -v "$PWD/tests:/opt/relay-box/tests:ro" rel
 
 ## 安全与 Git 提交说明
 
-以下包含密钥或运行状态的文件/目录已被 `.gitignore` 排除，**切勿提交到远程仓库**：
-- `.env`、`data/*`（仅保留 `data/settings.example.json` 与 `data/alidns.env.example`）
+以下包含密钥、虚拟环境或运行状态的文件/目录已被 `.gitignore` 排除，**切勿提交到远程仓库**：
+- `.env`、`.venv/`、`data/*`（仅保留 `data/settings.example.json`、`data/alidns.env.example` 与 `data/baremetal.env.example`）
+- `data/baremetal.env`、`data/.runtime/`
 - `admin.json`、`admin_password.txt`、`alidns.env`、`auth.json`、`public_inbound.json`、`config.json`、`sub.txt`、`share_links.txt`、`settings.json`、`certs/`、`logs/`、`bin/`
 
 ---

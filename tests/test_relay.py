@@ -19,7 +19,16 @@ from app.fetcher import fetch_region_nodes, fetch_text
 from app.parsers import parse_subscription
 from app.parsers.models import ParsedNode, decode_base64_flexible
 from app.parsers.uri import parse_uri_line
-from app.settings import get_sing_box_bin, load_settings, validate_settings_dict
+from app.settings import (
+    get_admin_host,
+    get_log_file,
+    get_pid_file,
+    get_runtime_dir,
+    get_sing_box_bin,
+    get_state_file,
+    load_settings,
+    validate_settings_dict,
+)
 
 HAS_YAML = importlib.util.find_spec("yaml") is not None
 
@@ -383,6 +392,75 @@ class TestSelectionAndCache(unittest.TestCase):
         with mock.patch.dict(os.environ, {"ADMIN_ENABLED": "true", "ADMIN_PORT": "20890"}):
             with self.assertRaises(ValueError):
                 validate_settings_dict(raw)
+
+    def test_baremetal_runtime_helpers_and_lan_listen(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ADMIN_HOST", None)
+            os.environ.pop("RELAY_RUNTIME_DIR", None)
+            self.assertEqual(get_admin_host(), "127.0.0.1")
+            self.assertEqual(get_runtime_dir(), Path("/tmp"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rt = Path(tmp) / "rt"
+            with mock.patch.dict(
+                os.environ,
+                {"ADMIN_HOST": "192.168.1.20", "RELAY_RUNTIME_DIR": str(rt)},
+            ):
+                self.assertEqual(get_admin_host(), "192.168.1.20")
+                self.assertEqual(get_runtime_dir(), rt.resolve())
+                self.assertEqual(get_pid_file(), rt.resolve() / "relay-supervisor.pid")
+                self.assertEqual(get_state_file(), rt.resolve() / "relay-state.json")
+                self.assertEqual(get_log_file(), rt.resolve() / "relay.log")
+
+        raw = {
+            "domain": "relay.example.com",
+            "sni": "www.apple.com",
+            "public_vless_port": 20820,
+            "sub_port": 20880,
+            "lan_auto_port": 20810,
+            "lan_auto_remark": "relay-auto",
+            "lan_listen": "127.0.0.1",
+            "regions": [
+                {
+                    "tag": "us",
+                    "remark": "relay-US",
+                    "lan_port": 20811,
+                    "sub_url": "https://example.com/sub/test",
+                }
+            ],
+        }
+        validated = validate_settings_dict(raw)
+        self.assertEqual(validated["lan_listen"], "127.0.0.1")
+
+        bad = dict(raw, lan_listen="not-an-ip")
+        with self.assertRaises(ValueError):
+            validate_settings_dict(bad)
+
+        node = ParsedNode(
+            protocol="anytls",
+            remark="US-1",
+            outbound={"type": "anytls", "server": "us.example.com", "server_port": 443, "password": "pw"},
+        )
+        public_cfg = {
+            "sni": "www.apple.com",
+            "vless_port": 20820,
+            "short_id": "0123456789abcdef",
+            "private_key": "dummy-priv",
+            "public_key": "dummy-pub",
+            "users": {"auto": SAMPLE_UUID, "us": "22222222-2222-3333-4444-555555555555"},
+        }
+        cfg = build_config(
+            users=[{"username": "u", "password": "p"}],
+            selected_nodes={"us": node},
+            public_cfg=public_cfg,
+            regions=validated["regions"],
+            settings=validated,
+            user_order=["auto", "us"],
+        )
+        by_tag = {ib["tag"]: ib for ib in cfg["inbounds"]}
+        self.assertEqual(by_tag["in-auto"]["listen"], "127.0.0.1")
+        self.assertEqual(by_tag["in-us"]["listen"], "127.0.0.1")
+        self.assertEqual(by_tag["in-vless-public"]["listen"], "0.0.0.0")
 
 
 class TestSingBoxValidation(unittest.TestCase):

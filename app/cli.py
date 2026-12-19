@@ -21,19 +21,19 @@ from app.settings import (
     get_admin_enabled,
     get_admin_port,
     get_data_dir,
+    get_pid_file,
     get_sing_box_bin,
+    get_state_file,
     load_settings,
 )
 
-PID_FILE = Path("/tmp/relay-supervisor.pid")
-STATE_FILE = Path("/tmp/relay-state.json")
-
 
 def _read_supervisor_pid() -> int | None:
-    if not PID_FILE.is_file():
+    pid_file = get_pid_file()
+    if not pid_file.is_file():
         return None
     try:
-        pid = int(PID_FILE.read_text(encoding="utf-8").strip())
+        pid = int(pid_file.read_text(encoding="utf-8").strip())
         os.kill(pid, 0)
         return pid
     except (ValueError, OSError):
@@ -41,10 +41,11 @@ def _read_supervisor_pid() -> int | None:
 
 
 def _read_state() -> dict[str, Any]:
-    if not STATE_FILE.is_file():
+    state_file = get_state_file()
+    if not state_file.is_file():
         return {}
     try:
-        data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        data = json.loads(state_file.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}

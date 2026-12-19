@@ -38,7 +38,7 @@ from app.builder import (
     sync_once,
     write_secure_file,
 )
-from app.cli import PID_FILE, STATE_FILE, run_doctor_checks
+from app.cli import run_doctor_checks
 from app.fetcher import fetch_text
 from app.parsers import parse_subscription
 from app.parsers.models import decode_base64_flexible
@@ -47,16 +47,19 @@ from app.settings import (
     DEFAULT_EXCLUDE_REGEX,
     DEFAULT_PROTOCOLS,
     default_settings_template,
+    get_admin_host,
     get_admin_port,
     get_data_dir,
+    get_log_file,
+    get_pid_file,
     get_sing_box_bin,
+    get_state_file,
     load_settings,
     normalize_protocol_name,
     validate_settings_dict,
 )
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
-LOG_FILE = Path("/tmp/relay.log")
 SESSION_COOKIE_NAME = "relay_session"
 SUB_TOKEN_RE = re.compile(r"/sub/[^/\s?#\"']+")
 CLASH_PROXIES_RE = re.compile(r"(?m)^proxies\s*:")
@@ -90,10 +93,11 @@ def _has_tls_certs(data_dir: Path) -> bool:
 
 
 def _read_supervisor_pid() -> int | None:
-    if not PID_FILE.is_file():
+    pid_file = get_pid_file()
+    if not pid_file.is_file():
         return None
     try:
-        pid = int(PID_FILE.read_text(encoding="utf-8").strip())
+        pid = int(pid_file.read_text(encoding="utf-8").strip())
         os.kill(pid, 0)
         return pid
     except (ValueError, OSError):
@@ -491,9 +495,10 @@ def make_admin_handler(state: AdminState):
 
         def _handle_status(self) -> None:
             runtime: dict[str, Any] = {}
-            if STATE_FILE.is_file():
+            state_file = get_state_file()
+            if state_file.is_file():
                 try:
-                    runtime = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+                    runtime = json.loads(state_file.read_text(encoding="utf-8"))
                 except Exception:
                     runtime = {}
 
@@ -595,9 +600,10 @@ def make_admin_handler(state: AdminState):
                 had_pub = pub_path.is_file()
                 had_config = config_path.is_file()
                 runtime_setup = False
-                if STATE_FILE.is_file():
+                state_file = get_state_file()
+                if state_file.is_file():
                     try:
-                        runtime_setup = bool(json.loads(STATE_FILE.read_text(encoding="utf-8")).get("setup_mode"))
+                        runtime_setup = bool(json.loads(state_file.read_text(encoding="utf-8")).get("setup_mode"))
                     except Exception:
                         runtime_setup = False
 
@@ -1101,10 +1107,11 @@ def make_admin_handler(state: AdminState):
             tail = max(10, min(1000, tail))
             query = str((qs.get("q") or [""])[0]).strip().lower()
 
-            if not LOG_FILE.is_file():
+            log_file = get_log_file()
+            if not log_file.is_file():
                 self._send_json(200, {"lines": []})
                 return
-            lines = LOG_FILE.read_text(encoding="utf-8", errors="replace").splitlines()
+            lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
             if query:
                 lines = [ln for ln in lines if query in ln.lower()]
             sliced = [_redact(ln) for ln in lines[-tail:]]
@@ -1128,24 +1135,31 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
 
 
-def create_server(data_dir: Path, sing_box_bin: Path, host: str = "0.0.0.0", port: int = 20890) -> ReusableThreadingHTTPServer:
+def create_server(
+    data_dir: Path,
+    sing_box_bin: Path,
+    host: str | None = None,
+    port: int = 20890,
+) -> ReusableThreadingHTTPServer:
+    resolved_host = host if host is not None else get_admin_host()
     admin_state = AdminState(data_dir, sing_box_bin)
-    return ReusableThreadingHTTPServer((host, port), make_admin_handler(admin_state))
+    return ReusableThreadingHTTPServer((resolved_host, port), make_admin_handler(admin_state))
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run the embedded Web Admin console.")
     parser.add_argument("--data-dir", type=Path, default=None, help="Runtime data directory")
-    parser.add_argument("--host", type=str, default="0.0.0.0", help="Listen host")
+    parser.add_argument("--host", type=str, default=None, help="Listen host (default: ADMIN_HOST or 127.0.0.1)")
     parser.add_argument("--port", type=int, default=None, help="Listen port")
     args = parser.parse_args()
 
     data_dir = get_data_dir(args.data_dir)
     sing_box_bin = get_sing_box_bin()
+    host = args.host if args.host is not None else get_admin_host()
     port = args.port if args.port is not None else get_admin_port()
 
-    server = create_server(data_dir, sing_box_bin, host=args.host, port=port)
-    print(f"[admin] Listening on http://{args.host}:{port}", flush=True)
+    server = create_server(data_dir, sing_box_bin, host=host, port=port)
+    print(f"[admin] Listening on http://{host}:{port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

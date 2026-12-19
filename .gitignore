@@ -26,6 +26,8 @@ __pycache__/
 *.pyc
 *.pyo
 .pytest_cache/
+.venv/
+*.venv/
 .*.tmp
 
 # Docker env & runtime data volume
@@ -35,3 +37,6 @@ __pycache__/
 data/*
 !data/settings.example.json
 !data/alidns.env.example
+!data/baremetal.env.example
+data/baremetal.env
+data/.runtime/

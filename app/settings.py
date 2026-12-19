@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -81,6 +82,32 @@ def get_admin_port() -> int:
     return _parse_port(raw or 20890, "ADMIN_PORT")
 
 
+def get_admin_host() -> str:
+    """Resolve Web Admin listen host from environment (default 127.0.0.1 for safety)."""
+    val = os.environ.get("ADMIN_HOST", "127.0.0.1").strip()
+    return val or "127.0.0.1"
+
+
+def get_runtime_dir() -> Path:
+    """Resolve directory for ephemeral supervisor PID/state/log files."""
+    env_dir = os.environ.get("RELAY_RUNTIME_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser().resolve()
+    return Path("/tmp")
+
+
+def get_pid_file() -> Path:
+    return get_runtime_dir() / "relay-supervisor.pid"
+
+
+def get_state_file() -> Path:
+    return get_runtime_dir() / "relay-state.json"
+
+
+def get_log_file() -> Path:
+    return get_runtime_dir() / "relay.log"
+
+
 def _parse_port(value: Any, label: str) -> int:
     try:
         port = int(value)
@@ -109,6 +136,7 @@ def default_settings_template() -> dict[str, Any]:
         "sub_port": 20880,
         "lan_auto_port": 20810,
         "lan_auto_remark": "relay-自动测速",
+        "lan_listen": "0.0.0.0",
         "acme_email": "admin@example.com",
         "sync_interval_minutes": 60,
         "fetch_timeout_seconds": 15,
@@ -256,6 +284,11 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
 
     domain = str(raw["domain"]).strip()
     acme_email = str(raw.get("acme_email") or "").strip() or f"admin@{domain}"
+    lan_listen = str(raw.get("lan_listen") or "0.0.0.0").strip() or "0.0.0.0"
+    try:
+        ipaddress.ip_address(lan_listen)
+    except ValueError as exc:
+        raise ValueError(f"lan_listen must be a valid IP address, got {lan_listen!r}") from exc
 
     return {
         "domain": domain,
@@ -264,6 +297,7 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         "sub_port": sub_port,
         "lan_auto_port": lan_auto_port,
         "lan_auto_remark": str(raw["lan_auto_remark"]).strip(),
+        "lan_listen": lan_listen,
         "acme_email": acme_email,
         "sync_interval_minutes": sync_interval,
         "fetch_timeout_seconds": fetch_timeout,
