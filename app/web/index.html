@@ -27,9 +27,16 @@
             <p class="muted" data-i18n="login.subtitle">中转控制台 · 独立管理端口</p>
           </div>
         </div>
-        <div class="segmented" role="group" aria-label="Language">
-          <button type="button" class="seg-btn" data-set-lang="zh-CN">中文</button>
-          <button type="button" class="seg-btn" data-set-lang="en">EN</button>
+        <div class="login-head-actions">
+          <a class="github-icon-link" href="https://github.com/Alioth1017/relay-box" target="_blank" rel="noopener noreferrer" aria-label="GitHub" data-i18n-title="github.repo_title" title="GitHub · Alioth1017/relay-box">
+            <svg class="gh-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
+            </svg>
+          </a>
+          <div class="segmented" role="group" aria-label="Language">
+            <button type="button" class="seg-btn" data-set-lang="zh-CN">中文</button>
+            <button type="button" class="seg-btn" data-set-lang="en">EN</button>
+          </div>
         </div>
       </div>
 
@@ -65,16 +72,6 @@
 
         <button type="submit" id="login-submit" class="btn btn-primary btn-block" data-i18n="login.submit">登录控制台</button>
       </form>
-      <div class="login-foot">
-        <a class="login-repo-link" href="https://github.com/Alioth1017/relay-box" target="_blank" rel="noopener noreferrer" data-i18n-title="github.star_title" title="在 GitHub 查看源码与文档（欢迎 Star）">
-          <svg class="gh-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
-          </svg>
-          <span data-i18n="github.open_source">开源项目 ·</span>
-          <span class="mono">Alioth1017/relay-box</span>
-          <span class="ext-arrow" aria-hidden="true">↗</span>
-        </a>
-      </div>
     </div>
   </main>
 
@@ -131,21 +128,19 @@
           <button type="button" class="seg-btn" data-set-theme="dark" data-i18n="theme.dark">深色</button>
         </div>
         <div class="sidebar-foot-row">
-          <div id="btn-lang-toggle" class="segmented" role="group" aria-label="Language">
-            <button type="button" class="seg-btn" data-set-lang="zh-CN">中文</button>
-            <button type="button" class="seg-btn" data-set-lang="en">EN</button>
+          <div class="sidebar-foot-left">
+            <a id="sidebar-github-link" class="github-icon-link" href="https://github.com/Alioth1017/relay-box" target="_blank" rel="noopener noreferrer" aria-label="GitHub" data-i18n-title="github.repo_title" title="GitHub · Alioth1017/relay-box">
+              <svg class="gh-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
+              </svg>
+            </a>
+            <div id="btn-lang-toggle" class="segmented" role="group" aria-label="Language">
+              <button type="button" class="seg-btn" data-set-lang="zh-CN">中文</button>
+              <button type="button" class="seg-btn" data-set-lang="en">EN</button>
+            </div>
           </div>
           <button type="button" id="btn-logout" class="btn btn-quiet" data-i18n="topbar.logout">退出</button>
         </div>
-        <a id="sidebar-github-link" class="sidebar-repo-link" href="https://github.com/Alioth1017/relay-box" target="_blank" rel="noopener noreferrer" data-i18n-title="github.star_title" title="在 GitHub 查看源码与文档（欢迎 Star）">
-          <span class="sidebar-repo-label">
-            <svg class="gh-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-              <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
-            </svg>
-            <span class="mono">Alioth1017/relay-box</span>
-          </span>
-          <span class="ext-arrow" aria-hidden="true">↗</span>
-        </a>
         <div class="sidebar-meta mono" id="sidebar-pids">supervisor: --</div>
       </div>
     </aside>
@@ -160,13 +155,6 @@
           </span>
         </div>
         <div class="topbar-actions">
-          <a id="topbar-github-link" class="github-pill" href="https://github.com/Alioth1017/relay-box" target="_blank" rel="noopener noreferrer" data-i18n-title="github.repo_title" title="访问 GitHub 项目主页">
-            <svg class="gh-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-              <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
-            </svg>
-            <span>GitHub</span>
-            <span class="ext-arrow" aria-hidden="true">↗</span>
-          </a>
           <button type="button" id="btn-sync-now" class="btn btn-secondary btn-sm" data-i18n="topbar.sync_now">立即同步</button>
           <button type="button" id="btn-doctor-now" class="btn btn-primary btn-sm" data-i18n="topbar.doctor_now">一键体检</button>
         </div>

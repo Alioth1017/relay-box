@@ -455,111 +455,43 @@ p { margin: 0.25rem 0 0; }
   gap: 0.4rem;
 }
 
-.gh-icon {
-  width: 15px;
-  height: 15px;
-  flex-shrink: 0;
-}
-
-.ext-arrow {
-  color: var(--muted);
-  font-size: var(--text-sm);
-  line-height: 1;
-}
-
-.github-pill {
+.sidebar-foot-left,
+.login-head-actions {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
-  padding: 0.28rem 0.65rem;
-  border-radius: 999px;
+  gap: 0.4rem;
+}
+
+.github-icon-link {
+  width: 32px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--surface-2);
-  color: var(--text);
-  font-size: var(--text-sm);
-  font-weight: 500;
+  color: var(--muted);
   text-decoration: none;
-  white-space: nowrap;
+  flex-shrink: 0;
   transition: border-color 150ms var(--ease-out), color 150ms var(--ease-out), background 150ms var(--ease-out);
 }
 
-.github-pill:hover {
+.github-icon-link:hover {
   border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 8%, var(--surface-2));
 }
 
-.github-pill:hover .ext-arrow {
-  color: var(--accent);
-}
-
-.github-pill:focus-visible,
-.sidebar-repo-link:focus-visible,
-.login-repo-link:focus-visible {
+.github-icon-link:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
   outline-offset: 2px;
 }
 
-.sidebar-repo-link {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.4rem;
-  padding: 0.42rem 0.6rem;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  color: var(--muted);
-  font-size: var(--text-sm);
-  text-decoration: none;
-  min-width: 0;
-  transition: border-color 150ms var(--ease-out), color 150ms var(--ease-out);
-}
-
-.sidebar-repo-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.42rem;
-  min-width: 0;
-  overflow: hidden;
-}
-
-.sidebar-repo-label .mono {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sidebar-repo-link:hover {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-  color: var(--accent);
-}
-
-.sidebar-repo-link:hover .ext-arrow {
-  color: var(--accent);
-}
-
-.login-foot {
-  margin-top: 1.25rem;
-  padding-top: 0.9rem;
-  border-top: 1px solid var(--border);
-  display: flex;
-  justify-content: center;
-}
-
-.login-repo-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.38rem;
-  font-size: var(--text-sm);
-  color: var(--muted);
-  text-decoration: none;
-  transition: color 150ms var(--ease-out);
-}
-
-.login-repo-link:hover,
-.login-repo-link:hover .ext-arrow {
-  color: var(--accent);
+.gh-icon {
+  width: 16px;
+  height: 16px;
+  display: block;
 }
 
 .main-column {

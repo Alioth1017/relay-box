@@ -349,9 +349,7 @@
       "version.open_release": "查看 Release",
 
       // GitHub Links
-      "github.repo_title": "访问 GitHub 项目主页",
-      "github.star_title": "在 GitHub 查看源码与文档（欢迎 Star）",
-      "github.open_source": "开源项目 ·",
+      "github.repo_title": "GitHub · Alioth1017/relay-box",
     },
 
     en: {
@@ -701,9 +699,7 @@
       "version.open_release": "View Release",
 
       // GitHub Links
-      "github.repo_title": "Visit GitHub repository",
-      "github.star_title": "View source & docs on GitHub (Stars welcome)",
-      "github.open_source": "Open Source ·",
+      "github.repo_title": "GitHub · Alioth1017/relay-box",
     },
   };
 
