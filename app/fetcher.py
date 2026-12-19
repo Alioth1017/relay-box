@@ -13,6 +13,7 @@ from urllib.parse import unquote, urlsplit
 
 from app.parsers import parse_subscription
 from app.parsers.models import ParsedNode
+from app.settings import redact_sensitive_text
 
 
 MAX_SUB_BYTES = 10 * 1024 * 1024  # 10 MB
@@ -22,12 +23,23 @@ SENSITIVE_DATA_FILES = {
     "auth.json",
     "public_inbound.json",
     "alidns.env",
+    "baremetal.env",
     "settings.json",
     "config.json",
     "sub.txt",
     "share_links.txt",
 }
-SENSITIVE_DATA_DIRS = {"certs", "acme", "cache"}
+SENSITIVE_DATA_DIRS = {"certs", "acme", "cache", ".runtime"}
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Allow HTTP redirects only to http:// or https:// targets."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        scheme = urlsplit(newurl).scheme.lower()
+        if scheme not in {"http", "https"}:
+            raise ValueError(f"Blocked redirect to unsupported URL scheme: {scheme!r}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def _write_secure_json(path: Path, payload: object) -> None:
@@ -76,6 +88,8 @@ def fetch_text(
     url = sub_url.strip()
     if not url:
         raise ValueError("Empty subscription URL")
+    if "\r" in user_agent or "\n" in user_agent:
+        raise ValueError("Invalid user_agent: CR/LF characters are not allowed")
 
     if url.lower().startswith("file://"):
         parsed = urlsplit(url)
@@ -91,6 +105,10 @@ def fetch_text(
             [
                 "curl",
                 "-fsSL",
+                "--proto",
+                "=http,https",
+                "--proto-redir",
+                "=http,https",
                 "--max-time",
                 str(timeout),
                 "--max-filesize",
@@ -107,22 +125,28 @@ def fetch_text(
             check=False,
         )
         if proc.returncode != 0:
-            raise RuntimeError(f"curl fetch failed (exit {proc.returncode}): {proc.stderr.strip()}")
+            err_detail = redact_sensitive_text(proc.stderr.strip())
+            raise RuntimeError(f"curl fetch failed (exit {proc.returncode}): {err_detail}")
         if len(proc.stdout.encode("utf-8")) > MAX_SUB_BYTES:
             raise ValueError(f"Subscription response exceeds size limit ({MAX_SUB_BYTES} bytes)")
         return proc.stdout
 
-    handlers = []
+    handlers: list[urllib.request.BaseHandler] = [_SafeRedirectHandler()]
     if proxy_url:
         handlers.append(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
     opener = urllib.request.build_opener(*handlers)
     req = urllib.request.Request(url, headers={"User-Agent": user_agent, "Accept": "*/*"})
-    with opener.open(req, timeout=timeout) as resp:
-        data = resp.read(MAX_SUB_BYTES + 1)
-        if len(data) > MAX_SUB_BYTES:
-            raise ValueError(f"Subscription response exceeds size limit ({MAX_SUB_BYTES} bytes)")
-        charset = resp.headers.get_content_charset() or "utf-8"
-        return data.decode(charset, errors="replace")
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            data = resp.read(MAX_SUB_BYTES + 1)
+            if len(data) > MAX_SUB_BYTES:
+                raise ValueError(f"Subscription response exceeds size limit ({MAX_SUB_BYTES} bytes)")
+            charset = resp.headers.get_content_charset() or "utf-8"
+            return data.decode(charset, errors="replace")
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise RuntimeError(redact_sensitive_text(str(exc))) from None
 
 
 def save_region_cache(cache_dir: Path, tag: str, nodes: list[ParsedNode]) -> None:
@@ -175,16 +199,19 @@ def fetch_region_nodes(
         )
         nodes = parse_subscription(raw_text, source_url=memo_key)
     except Exception as exc:
+        safe_exc = redact_sensitive_text(str(exc))
         cached = load_region_cache(cache_dir, tag)
         if cached is not None:
             print(
-                f"[fetcher] Warning: failed to refresh region '{tag}' ({exc}); "
+                f"[fetcher] Warning: failed to refresh region '{tag}' ({safe_exc}); "
                 f"falling back to cached {len(cached)} node(s).",
                 file=sys.stderr,
                 flush=True,
             )
             return cached, True
-        raise RuntimeError(f"Failed to fetch/parse subscription for region '{tag}' and no cache exists: {exc}") from exc
+        raise RuntimeError(
+            f"Failed to fetch/parse subscription for region '{tag}' and no cache exists: {safe_exc}"
+        ) from None
 
     if url_memo is not None:
         url_memo[memo_key] = nodes

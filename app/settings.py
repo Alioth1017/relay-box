@@ -35,6 +35,44 @@ PROTOCOL_ALIASES = {
 
 TAG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 RESERVED_TAGS = {"auto", "direct", "block", "dns", "dns-out"}
+HOSTNAME_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+EMAIL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._%+-]*@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
+_SUB_TOKEN_RE = re.compile(r"/sub/[^/\s?#\"'&]+")
+_QUERY_SECRET_RE = re.compile(
+    r"([?&](?:token|key|secret|password|pass|auth|access_token|api_key)=)[^&\s\"'#]+",
+    re.IGNORECASE,
+)
+_URL_AUTH_RE = re.compile(r"((?:https?|socks5h?|socks4a?)://)[^\s/@\"']+:[^\s/@\"']+@")
+
+
+def redact_sensitive_text(text: str) -> str:
+    """Redact subscription path tokens, sensitive query parameters, and URL credentials."""
+    redacted = _SUB_TOKEN_RE.sub("/sub/<redacted>", text)
+    redacted = _QUERY_SECRET_RE.sub(r"\1<redacted>", redacted)
+    redacted = _URL_AUTH_RE.sub(r"\1<redacted>@", redacted)
+    return redacted
+
+
+def _validate_hostname(value: str, label: str) -> str:
+    val = value.strip()
+    if not val or len(val) > 253:
+        raise ValueError(f"{label} must be a valid hostname or IP address, got {value!r}")
+    try:
+        ipaddress.ip_address(val)
+        return val
+    except ValueError:
+        pass
+    labels = val.rstrip(".").split(".")
+    if not labels or not all(HOSTNAME_LABEL_RE.match(part) for part in labels):
+        raise ValueError(f"{label} must be a valid hostname or IP address, got {value!r}")
+    return val
+
+
+def _validate_email(value: str, label: str) -> str:
+    val = value.strip()
+    if not val or len(val) > 254 or not EMAIL_RE.match(val):
+        raise ValueError(f"{label} must be a valid email address, got {value!r}")
+    return val
 
 
 def normalize_protocol_name(name: str) -> str:
@@ -282,8 +320,15 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
     if fetch_timeout <= 0:
         raise ValueError("fetch_timeout_seconds must be > 0")
 
-    domain = str(raw["domain"]).strip()
-    acme_email = str(raw.get("acme_email") or "").strip() or f"admin@{domain}"
+    domain = _validate_hostname(str(raw["domain"]), "domain")
+    sni = _validate_hostname(str(raw["sni"]), "sni")
+    acme_email = _validate_email(
+        str(raw.get("acme_email") or "").strip() or f"admin@{domain}",
+        "acme_email",
+    )
+    fetch_user_agent = str(raw.get("fetch_user_agent") or "v2rayN/7.0").strip()
+    if "\r" in fetch_user_agent or "\n" in fetch_user_agent:
+        raise ValueError("fetch_user_agent must not contain CR/LF characters")
     lan_listen = str(raw.get("lan_listen") or "0.0.0.0").strip() or "0.0.0.0"
     try:
         ipaddress.ip_address(lan_listen)
@@ -292,7 +337,7 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
 
     return {
         "domain": domain,
-        "sni": str(raw["sni"]).strip(),
+        "sni": sni,
         "public_vless_port": public_vless_port,
         "sub_port": sub_port,
         "lan_auto_port": lan_auto_port,
@@ -301,7 +346,7 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         "acme_email": acme_email,
         "sync_interval_minutes": sync_interval,
         "fetch_timeout_seconds": fetch_timeout,
-        "fetch_user_agent": str(raw.get("fetch_user_agent") or "v2rayN/7.0").strip(),
+        "fetch_user_agent": fetch_user_agent,
         "fetch_proxy": str(raw.get("fetch_proxy") or "").strip(),
         "default_protocols": default_protocols,
         "default_sub_url": default_sub_url,

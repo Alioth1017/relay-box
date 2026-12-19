@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import signal
 import subprocess
 import sys
@@ -26,11 +25,11 @@ from app.settings import (
     get_pid_file,
     get_sing_box_bin,
     get_state_file,
+    redact_sensitive_text,
 )
 
 LOG_MAX_BYTES = 512 * 1024
 LOG_KEEP_LINES = 1000
-SUB_TOKEN_RE = re.compile(r"/sub/[^/\s?#\"']+")
 
 BACKOFF_STEPS = (1.0, 2.0, 5.0, 15.0)
 HEALTHY_RESET_SECONDS = 60.0
@@ -41,8 +40,8 @@ def _iso_now() -> str:
 
 
 def redact_log_line(line: str) -> str:
-    """Redact secret subscription tokens from log lines."""
-    return SUB_TOKEN_RE.sub("/sub/<redacted>", line)
+    """Redact secret subscription tokens, query credentials, and URL auth from log lines."""
+    return redact_sensitive_text(line)
 
 
 class LogTee:

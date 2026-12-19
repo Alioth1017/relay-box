@@ -56,12 +56,12 @@ from app.settings import (
     get_state_file,
     load_settings,
     normalize_protocol_name,
+    redact_sensitive_text,
     validate_settings_dict,
 )
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 SESSION_COOKIE_NAME = "relay_session"
-SUB_TOKEN_RE = re.compile(r"/sub/[^/\s?#\"']+")
 CLASH_PROXIES_RE = re.compile(r"(?m)^proxies\s*:")
 ALIDNS_CRED_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 MAX_BODY_BYTES = 1 * 1024 * 1024
@@ -76,7 +76,7 @@ STATIC_FILES: dict[str, tuple[str, str]] = {
 
 
 def _redact(text: str) -> str:
-    return SUB_TOKEN_RE.sub("/sub/<redacted>", text)
+    return redact_sensitive_text(text)
 
 
 def _tcp_open(host: str, port: int, timeout: float = 0.8) -> bool:
@@ -412,7 +412,7 @@ def make_admin_handler(state: AdminState):
                 else:
                     self._send_json(404, {"error": f"Unknown API endpoint: {path}"})
             except Exception as exc:
-                self._send_json(500, {"error": str(exc)})
+                self._send_json(500, {"error": _redact(str(exc))})
 
         def do_POST(self) -> None:
             path = urlsplit(self.path).path
@@ -444,9 +444,9 @@ def make_admin_handler(state: AdminState):
                 else:
                     self._send_json(404, {"error": f"Unknown API endpoint: {path}"})
             except ValueError as exc:
-                self._send_json(400, {"error": str(exc)})
+                self._send_json(400, {"error": _redact(str(exc))})
             except Exception as exc:
-                self._send_json(500, {"error": str(exc)})
+                self._send_json(500, {"error": _redact(str(exc))})
 
         def do_PUT(self) -> None:
             path = urlsplit(self.path).path
@@ -465,9 +465,9 @@ def make_admin_handler(state: AdminState):
                 else:
                     self._send_json(404, {"error": f"Unknown API endpoint: {path}"})
             except ValueError as exc:
-                self._send_json(400, {"error": str(exc)})
+                self._send_json(400, {"error": _redact(str(exc))})
             except Exception as exc:
-                self._send_json(500, {"error": str(exc)})
+                self._send_json(500, {"error": _redact(str(exc))})
 
         def _handle_login(self) -> None:
             client_ip = self.client_address[0]
@@ -686,8 +686,8 @@ def make_admin_handler(state: AdminState):
                         400,
                         {
                             "error": self._msg(
-                                f"校验或拉取订阅失败（已回滚，原配置未受影响）: {exc}",
-                                f"Validation or subscription fetch failed (rolled back; previous config unchanged): {exc}",
+                                f"校验或拉取订阅失败（已回滚，原配置未受影响）: {_redact(str(exc))}",
+                                f"Validation or subscription fetch failed (rolled back; previous config unchanged): {_redact(str(exc))}",
                             )
                         },
                     )
@@ -1253,6 +1253,10 @@ def make_admin_handler(state: AdminState):
 class ReusableThreadingHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
+
+    def finish_request(self, request, client_address) -> None:
+        request.settimeout(15)
+        super().finish_request(request, client_address)
 
 
 def create_server(

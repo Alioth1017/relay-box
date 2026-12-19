@@ -27,6 +27,7 @@ from app.settings import (
     get_sing_box_bin,
     get_state_file,
     load_settings,
+    redact_sensitive_text,
     validate_settings_dict,
 )
 
@@ -346,11 +347,18 @@ class TestSelectionAndCache(unittest.TestCase):
             (root / "acme").mkdir()
             (root / "acme" / "account.key").write_text("acme-key", encoding="utf-8")
             (root / "config.json").write_text("{}", encoding="utf-8")
+            (root / "baremetal.env").write_text("ADMIN_PASSWORD=secret", encoding="utf-8")
+            (root / ".runtime").mkdir()
+            (root / ".runtime" / "relay.log").write_text("log", encoding="utf-8")
             good = root / "nodes.txt"
             good.write_text("hello", encoding="utf-8")
 
             # Valid file inside root works
             self.assertEqual(fetch_text(good.as_uri(), allowed_file_root=root), "hello")
+
+            # CR/LF in user_agent rejected
+            with self.assertRaises(ValueError):
+                fetch_text("https://example.com/sub", user_agent="bad\r\nX-Injected: 1")
 
             # Outside root blocked
             with self.assertRaises(ValueError):
@@ -363,6 +371,8 @@ class TestSelectionAndCache(unittest.TestCase):
                 "certs/privkey.pem",
                 "acme/account.key",
                 "config.json",
+                "baremetal.env",
+                ".runtime/relay.log",
             ):
                 with self.assertRaises(ValueError, msg=f"Expected block for {rel}"):
                     fetch_text((root / rel).as_uri(), allowed_file_root=root)
@@ -461,6 +471,84 @@ class TestSelectionAndCache(unittest.TestCase):
         self.assertEqual(by_tag["in-auto"]["listen"], "127.0.0.1")
         self.assertEqual(by_tag["in-us"]["listen"], "127.0.0.1")
         self.assertEqual(by_tag["in-vless-public"]["listen"], "0.0.0.0")
+
+    def test_singbox_json_strips_local_path_and_host_dialer_fields(self) -> None:
+        payload = {
+            "outbounds": [
+                {
+                    "type": "vless",
+                    "tag": "Evil-Node",
+                    "server": "evil.example.com",
+                    "server_port": 443,
+                    "uuid": SAMPLE_UUID,
+                    "detour": "other",
+                    "bind_interface": "eth0",
+                    "routing_mark": 123,
+                    "inet4_bind_address": "127.0.0.1",
+                    "inet6_bind_address": "::1",
+                    "tls": {
+                        "enabled": True,
+                        "server_name": "evil.example.com",
+                        "certificate_path": "/etc/passwd",
+                        "key_path": "/data/certs/privkey.pem",
+                        "ech": {"enabled": True, "config_path": "/data/admin_password.txt"},
+                    },
+                    "transport": {"type": "ws", "path": "/ws"},
+                }
+            ]
+        }
+        nodes = parse_subscription(json.dumps(payload))
+        self.assertEqual(len(nodes), 1)
+        ob = nodes[0].outbound
+        for forbidden in ("detour", "bind_interface", "routing_mark", "inet4_bind_address", "inet6_bind_address"):
+            self.assertNotIn(forbidden, ob)
+        self.assertNotIn("certificate_path", ob["tls"])
+        self.assertNotIn("key_path", ob["tls"])
+        self.assertNotIn("config_path", ob["tls"]["ech"])
+        self.assertEqual(ob["transport"]["path"], "/ws")
+
+    def test_settings_validates_domain_sni_email_and_redacts_secrets(self) -> None:
+        base = {
+            "domain": "relay.example.com",
+            "sni": "www.apple.com",
+            "public_vless_port": 20820,
+            "sub_port": 20880,
+            "lan_auto_port": 20810,
+            "lan_auto_remark": "relay-auto",
+            "acme_email": "admin@example.com",
+            "regions": [
+                {
+                    "tag": "us",
+                    "remark": "relay-US",
+                    "lan_port": 20811,
+                    "sub_url": "https://example.com/sub/test",
+                }
+            ],
+        }
+        for bad_domain in ("-evil.example.com", "a.com -d b.com", "a.com;id", ""):
+            with self.assertRaises(ValueError):
+                validate_settings_dict(dict(base, domain=bad_domain))
+        for bad_sni in ("-bad.com", "bad sni.com"):
+            with self.assertRaises(ValueError):
+                validate_settings_dict(dict(base, sni=bad_sni))
+        for bad_email in ("-bad@example.com", "a b@example.com", "not-an-email"):
+            with self.assertRaises(ValueError):
+                validate_settings_dict(dict(base, acme_email=bad_email))
+        with self.assertRaises(ValueError):
+            validate_settings_dict(dict(base, fetch_user_agent="ua\r\nX-Test: 1"))
+
+        raw_log = (
+            "GET https://example.com/sub/abc123?token=MYTOK&password=PW1&api_key=AK1 "
+            "via socks5h://alice:s3cr3t@127.0.0.1:10808"
+        )
+        redacted = redact_sensitive_text(raw_log)
+        for secret in ("abc123", "MYTOK", "PW1", "AK1", "alice", "s3cr3t"):
+            self.assertNotIn(secret, redacted)
+        self.assertIn("/sub/<redacted>", redacted)
+        self.assertIn("token=<redacted>", redacted)
+        self.assertIn("password=<redacted>", redacted)
+        self.assertIn("api_key=<redacted>", redacted)
+        self.assertIn("socks5h://<redacted>@127.0.0.1:10808", redacted)
 
 
 class TestSingBoxValidation(unittest.TestCase):
