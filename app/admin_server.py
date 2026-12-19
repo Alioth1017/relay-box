@@ -1,0 +1,1116 @@
+"""Embedded Web Admin HTTP server providing REST APIs and static SPA UI."""
+
+from __future__ import annotations
+
+import argparse
+import hmac
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import uuid
+from datetime import datetime, timezone
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+from app.admin_auth import (
+    SESSION_TTL_SECONDS,
+    LoginRateLimiter,
+    ensure_admin_credentials,
+    get_password_source,
+    issue_session,
+    verify_password,
+    verify_session,
+)
+from app.builder import (
+    generate_reality_keypair,
+    load_or_create_public_inbound,
+    select_node_for_region,
+    sync_once,
+    write_secure_file,
+)
+from app.cli import PID_FILE, STATE_FILE, run_doctor_checks
+from app.fetcher import fetch_text
+from app.parsers import parse_subscription
+from app.parsers.models import decode_base64_flexible
+from app.parsers.uri import SUPPORTED_URI_SCHEMES
+from app.settings import (
+    DEFAULT_EXCLUDE_REGEX,
+    DEFAULT_PROTOCOLS,
+    default_settings_template,
+    get_admin_port,
+    get_data_dir,
+    get_sing_box_bin,
+    load_settings,
+    normalize_protocol_name,
+    validate_settings_dict,
+)
+
+WEB_DIR = Path(__file__).resolve().parent / "web"
+LOG_FILE = Path("/tmp/relay.log")
+SESSION_COOKIE_NAME = "relay_session"
+SUB_TOKEN_RE = re.compile(r"/sub/[^/\s?#\"']+")
+CLASH_PROXIES_RE = re.compile(r"(?m)^proxies\s*:")
+MAX_BODY_BYTES = 1 * 1024 * 1024
+
+STATIC_FILES: dict[str, tuple[str, str]] = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/app.css": ("app.css", "text/css; charset=utf-8"),
+    "/app.js": ("app.js", "application/javascript; charset=utf-8"),
+}
+
+
+def _redact(text: str) -> str:
+    return SUB_TOKEN_RE.sub("/sub/<redacted>", text)
+
+
+def _tcp_open(host: str, port: int, timeout: float = 0.8) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _has_tls_certs(data_dir: Path) -> bool:
+    cert = data_dir / "certs" / "fullchain.pem"
+    key = data_dir / "certs" / "privkey.pem"
+    return cert.is_file() and key.is_file() and cert.stat().st_size > 0 and key.stat().st_size > 0
+
+
+def _read_supervisor_pid() -> int | None:
+    if not PID_FILE.is_file():
+        return None
+    try:
+        pid = int(PID_FILE.read_text(encoding="utf-8").strip())
+        os.kill(pid, 0)
+        return pid
+    except (ValueError, OSError):
+        return None
+
+
+def _signal_supervisor(signum: int) -> bool:
+    pid = _read_supervisor_pid()
+    if pid is None:
+        return False
+    try:
+        os.kill(pid, signum)
+        return True
+    except OSError:
+        return False
+
+
+def _parse_cert_info(data_dir: Path) -> dict[str, Any]:
+    cert_path = data_dir / "certs" / "fullchain.pem"
+    if not _has_tls_certs(data_dir):
+        return {
+            "installed": False,
+            "subject": "",
+            "issuer": "",
+            "not_before": "",
+            "not_after": "",
+            "days_left": None,
+        }
+
+    proc = subprocess.run(
+        [
+            "openssl",
+            "x509",
+            "-in",
+            str(cert_path),
+            "-noout",
+            "-subject",
+            "-issuer",
+            "-startdate",
+            "-enddate",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return {
+            "installed": True,
+            "error": proc.stderr.strip() or "Failed to read certificate",
+            "subject": "",
+            "issuer": "",
+            "not_before": "",
+            "not_after": "",
+            "days_left": None,
+        }
+
+    info: dict[str, Any] = {
+        "installed": True,
+        "subject": "",
+        "issuer": "",
+        "not_before": "",
+        "not_after": "",
+        "days_left": None,
+    }
+    for line in proc.stdout.splitlines():
+        if line.startswith("subject="):
+            info["subject"] = line.split("=", 1)[1].strip()
+        elif line.startswith("issuer="):
+            info["issuer"] = line.split("=", 1)[1].strip()
+        elif line.startswith("notBefore="):
+            info["not_before"] = line.split("=", 1)[1].strip()
+        elif line.startswith("notAfter="):
+            val = line.split("=", 1)[1].strip()
+            info["not_after"] = val
+            try:
+                dt = datetime.strptime(val, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc)
+                delta = (dt - datetime.now(timezone.utc)).total_seconds() / 86400.0
+                info["days_left"] = max(0, int(round(delta))) if delta >= 0 else int(delta)
+            except ValueError:
+                pass
+    return info
+
+
+def _parse_env_file(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    if not path.is_file():
+        return values
+    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k = k.strip()
+        v = v.strip().strip('"').strip("'")
+        values[k] = v
+    return values
+
+
+def _mask_secret(val: str) -> str:
+    if not val or val.startswith("PASTE_YOUR_"):
+        return ""
+    if len(val) <= 6:
+        return "*" * len(val)
+    return f"{val[:3]}***{val[-3:]}"
+
+
+def _make_qr_svg(content: str) -> str | None:
+    try:
+        import io
+        import segno  # type: ignore[import-untyped]
+
+        qr = segno.make(content, error="l")
+        buf = io.BytesIO()
+        qr.save(buf, kind="svg", xmldecl=False, scale=5, border=2, dark="#111827", light="#ffffff")
+        return buf.getvalue().decode("utf-8")
+    except Exception:
+        return None
+
+
+def _detect_sub_format(raw_text: str) -> str:
+    stripped = raw_text.lstrip("\ufeff").strip()
+    if stripped.startswith("{"):
+        try:
+            obj = json.loads(stripped)
+            if isinstance(obj, dict) and isinstance(obj.get("outbounds"), list):
+                return "sing-box-json"
+        except Exception:
+            pass
+    if CLASH_PROXIES_RE.search(stripped):
+        return "clash-yaml"
+    lines = [line.strip() for line in stripped.splitlines() if line.strip()]
+    if any(line.lower().startswith(SUPPORTED_URI_SCHEMES) for line in lines):
+        return "uri-plain"
+    try:
+        decoded = decode_base64_flexible(stripped).decode("utf-8", errors="replace").strip()
+        if decoded.startswith("{"):
+            return "base64(sing-box-json)"
+        if CLASH_PROXIES_RE.search(decoded):
+            return "base64(clash-yaml)"
+        return "uri-base64"
+    except Exception:
+        return "unknown"
+
+
+class AdminState:
+    def __init__(self, data_dir: Path, sing_box_bin: Path) -> None:
+        self.data_dir = data_dir
+        self.sing_box_bin = sing_box_bin
+        creds = ensure_admin_credentials(data_dir)
+        self.session_secret = str(creds["session_secret"])
+        self.rate_limiter = LoginRateLimiter()
+
+    def is_setup_mode(self) -> bool:
+        return not (self.data_dir / "settings.json").is_file()
+
+
+def make_admin_handler(state: AdminState):
+    class AdminHandler(BaseHTTPRequestHandler):
+        server_version = ""
+        sys_version = ""
+
+        def _security_headers(self) -> None:
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'",
+            )
+
+        def _send_json(
+            self,
+            status: int,
+            payload: dict[str, Any],
+            *,
+            extra_headers: list[tuple[str, str]] | None = None,
+        ) -> None:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self._security_headers()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            if extra_headers:
+                for k, v in extra_headers:
+                    self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _read_json_body(self) -> dict[str, Any]:
+            raw_len = self.headers.get("Content-Length", "0")
+            try:
+                length = int(raw_len)
+            except ValueError as exc:
+                raise ValueError("Invalid Content-Length") from exc
+            if length < 0 or length > MAX_BODY_BYTES:
+                raise ValueError("Request body too large")
+            if length == 0:
+                return {}
+            data = self.rfile.read(length)
+            parsed = json.loads(data.decode("utf-8"))
+            if not isinstance(parsed, dict):
+                raise ValueError("Request body must be a JSON object")
+            return parsed
+
+        def _get_session_csrf(self) -> str | None:
+            cookie_header = self.headers.get("Cookie", "")
+            if not cookie_header:
+                return None
+            jar = SimpleCookie()
+            try:
+                jar.load(cookie_header)
+            except Exception:
+                return None
+            morsel = jar.get(SESSION_COOKIE_NAME)
+            if morsel is None:
+                return None
+            return verify_session(state.session_secret, morsel.value)
+
+        def _require_auth(self, *, check_csrf: bool = False) -> str | None:
+            csrf = self._get_session_csrf()
+            if csrf is None:
+                self._send_json(401, {"error": "请先登录"})
+                return None
+            if check_csrf:
+                provided = self.headers.get("X-CSRF-Token", "")
+                if not provided or not hmac.compare_digest(provided, csrf):
+                    self._send_json(403, {"error": "CSRF 校验失败，请刷新页面重试"})
+                    return None
+            return csrf
+
+        def _serve_static(self, req_path: str) -> None:
+            entry = STATIC_FILES.get(req_path)
+            if entry is None:
+                self.send_response(404)
+                self._security_headers()
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            filename, content_type = entry
+            file_path = WEB_DIR / filename
+            if not file_path.is_file():
+                self.send_response(404)
+                self._security_headers()
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            data = file_path.read_bytes()
+            self.send_response(200)
+            self._security_headers()
+            self.send_header("Content-Type", content_type)
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self) -> None:
+            parsed = urlsplit(self.path)
+            path = parsed.path
+            if not path.startswith("/api/"):
+                self._serve_static(path)
+                return
+
+            if path == "/api/me":
+                csrf = self._get_session_csrf()
+                resp: dict[str, Any] = {
+                    "authenticated": csrf is not None,
+                    "setup_mode": state.is_setup_mode(),
+                    "password_source": get_password_source(),
+                }
+                if csrf is not None:
+                    resp["csrf_token"] = csrf
+                self._send_json(200, resp)
+                return
+
+            if self._require_auth(check_csrf=False) is None:
+                return
+
+            try:
+                if path == "/api/status":
+                    self._handle_status()
+                elif path == "/api/settings":
+                    self._handle_get_settings()
+                elif path == "/api/auth":
+                    self._handle_get_auth()
+                elif path == "/api/export":
+                    self._handle_export()
+                elif path == "/api/tls":
+                    self._handle_get_tls()
+                elif path == "/api/logs":
+                    self._handle_get_logs(parse_qs(parsed.query))
+                else:
+                    self._send_json(404, {"error": f"Unknown API endpoint: {path}"})
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc)})
+
+        def do_POST(self) -> None:
+            path = urlsplit(self.path).path
+            if path == "/api/login":
+                self._handle_login()
+                return
+            if path == "/api/logout":
+                self._handle_logout()
+                return
+
+            if self._require_auth(check_csrf=True) is None:
+                return
+
+            try:
+                if path == "/api/doctor":
+                    checks = run_doctor_checks(state.data_dir, state.sing_box_bin)
+                    passed = all(c["status"] != "fail" for c in checks)
+                    self._send_json(200, {"passed": passed, "checks": checks})
+                elif path == "/api/subscriptions/preview":
+                    self._handle_preview()
+                elif path == "/api/sync":
+                    self._handle_sync()
+                elif path == "/api/public-inbound/rotate":
+                    self._handle_rotate()
+                else:
+                    self._send_json(404, {"error": f"Unknown API endpoint: {path}"})
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc)})
+
+        def do_PUT(self) -> None:
+            path = urlsplit(self.path).path
+            if self._require_auth(check_csrf=True) is None:
+                return
+
+            try:
+                if path == "/api/settings":
+                    self._handle_put_settings()
+                elif path == "/api/auth":
+                    self._handle_put_auth()
+                elif path == "/api/tls/alidns":
+                    self._handle_put_alidns()
+                elif path == "/api/tls/upload":
+                    self._handle_upload_tls()
+                else:
+                    self._send_json(404, {"error": f"Unknown API endpoint: {path}"})
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+
+        def _handle_login(self) -> None:
+            client_ip = self.client_address[0]
+            if state.rate_limiter.is_blocked(client_ip):
+                self._send_json(429, {"error": "失败次数过多，请 5 分钟后再试"})
+                return
+            try:
+                body = self._read_json_body()
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
+            password = str(body.get("password") or "")
+            if not verify_password(state.data_dir, password):
+                state.rate_limiter.record_failure(client_ip)
+                self._send_json(401, {"error": "密码错误"})
+                return
+            state.rate_limiter.record_success(client_ip)
+            cookie_val, csrf_token = issue_session(state.session_secret, SESSION_TTL_SECONDS)
+            cookie_header = (
+                f"{SESSION_COOKIE_NAME}={cookie_val}; HttpOnly; SameSite=Strict; "
+                f"Path=/; Max-Age={SESSION_TTL_SECONDS}"
+            )
+            self._send_json(
+                200,
+                {
+                    "authenticated": True,
+                    "setup_mode": state.is_setup_mode(),
+                    "csrf_token": csrf_token,
+                },
+                extra_headers=[("Set-Cookie", cookie_header)],
+            )
+
+        def _handle_logout(self) -> None:
+            cookie_header = f"{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
+            self._send_json(
+                200,
+                {"authenticated": False},
+                extra_headers=[("Set-Cookie", cookie_header)],
+            )
+
+        def _handle_status(self) -> None:
+            runtime: dict[str, Any] = {}
+            if STATE_FILE.is_file():
+                try:
+                    runtime = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+                except Exception:
+                    runtime = {}
+
+            sup_pid = _read_supervisor_pid()
+            setup_mode = state.is_setup_mode() or bool(runtime.get("setup_mode"))
+            cert_info = _parse_cert_info(state.data_dir)
+            ports: list[dict[str, Any]] = []
+            upstreams: list[dict[str, Any]] = []
+            region_count = 0
+
+            settings_path = state.data_dir / "settings.json"
+            if settings_path.is_file():
+                try:
+                    settings = load_settings(settings_path)
+                    region_count = len(settings["regions"])
+                    port_defs = [("in-auto", int(settings["lan_auto_port"]), "lan")]
+                    for r in settings["regions"]:
+                        port_defs.append((str(r["inbound_tag"]), int(r["lan_port"]), "lan"))
+                    port_defs.append(("in-vless-public", int(settings["public_vless_port"]), "public"))
+                    port_defs.append(("sub_server", int(settings["sub_port"]), "subscription"))
+                    for label, port, kind in port_defs:
+                        ports.append(
+                            {
+                                "label": label,
+                                "port": port,
+                                "kind": kind,
+                                "open": _tcp_open("127.0.0.1", port),
+                            }
+                        )
+                except Exception:
+                    pass
+
+            config_path = state.data_dir / "config.json"
+            if config_path.is_file():
+                try:
+                    cfg = json.loads(config_path.read_text(encoding="utf-8"))
+                    remark_map: dict[str, str] = {}
+                    if settings_path.is_file():
+                        for r in load_settings(settings_path)["regions"]:
+                            remark_map[str(r["tag"])] = str(r["remark"])
+                    port_map = {
+                        str(r["tag"]): int(r["lan_port"])
+                        for r in (load_settings(settings_path)["regions"] if settings_path.is_file() else [])
+                    }
+                    for ob in cfg.get("outbounds", []):
+                        if ob.get("type") in {"urltest", "direct", "block"}:
+                            continue
+                        tag = str(ob.get("tag") or "")
+                        upstreams.append(
+                            {
+                                "tag": tag,
+                                "remark": remark_map.get(tag, tag),
+                                "lan_port": port_map.get(tag),
+                                "protocol": str(ob.get("type") or ""),
+                                "server": str(ob.get("server") or ""),
+                                "server_port": ob.get("server_port"),
+                            }
+                        )
+                except Exception:
+                    pass
+
+            self._send_json(
+                200,
+                {
+                    "setup_mode": setup_mode,
+                    "supervisor_pid": sup_pid,
+                    "sing_box_pid": runtime.get("sing_box_pid"),
+                    "sub_server_pid": runtime.get("sub_server_pid"),
+                    "admin_server_pid": os.getpid(),
+                    "last_sync_at": runtime.get("last_sync_at"),
+                    "last_sync_ok": runtime.get("last_sync_ok"),
+                    "last_sync_error": runtime.get("last_sync_error", ""),
+                    "cache_fallback_tags": runtime.get("cache_fallback_tags", []),
+                    "region_count": region_count,
+                    "ports": ports,
+                    "upstreams": upstreams,
+                    "cert": cert_info,
+                },
+            )
+
+        def _handle_get_settings(self) -> None:
+            settings_path = state.data_dir / "settings.json"
+            if not settings_path.is_file():
+                self._send_json(200, {"is_default": True, "settings": default_settings_template()})
+                return
+            settings = load_settings(settings_path)
+            self._send_json(200, {"is_default": False, "settings": settings})
+
+        def _handle_put_settings(self) -> None:
+            body = self._read_json_body()
+            raw_settings = body.get("settings") if isinstance(body.get("settings"), dict) else body
+            validated = validate_settings_dict(raw_settings, source_label="settings payload")
+
+            settings_path = state.data_dir / "settings.json"
+            had_old = settings_path.is_file()
+            old_bytes = settings_path.read_bytes() if had_old else None
+            old_sub_port: int | None = None
+            old_urls_by_tag: dict[str, str] = {}
+            if had_old:
+                try:
+                    old_raw = json.loads(old_bytes.decode("utf-8"))  # type: ignore[union-attr]
+                    old_sub_port = int(old_raw.get("sub_port"))
+                    for r in old_raw.get("regions", []):
+                        if isinstance(r, dict) and r.get("tag"):
+                            old_urls_by_tag[str(r["tag"]).strip().lower()] = str(r.get("sub_url") or "").strip()
+                except Exception:
+                    pass
+
+            strict_tags = {
+                str(r["tag"])
+                for r in validated["regions"]
+                if old_urls_by_tag.get(str(r["tag"])) != str(r["sub_url"]).strip()
+            }
+
+            write_secure_file(settings_path, json.dumps(validated, indent=2, ensure_ascii=False) + "\n")
+            try:
+                result = sync_once(state.data_dir, state.sing_box_bin, strict_tags=strict_tags)
+            except Exception as exc:
+                # Roll back settings.json atomically so the running relay remains untouched.
+                if had_old and old_bytes is not None:
+                    write_secure_file(settings_path, old_bytes.decode("utf-8"))
+                else:
+                    settings_path.unlink(missing_ok=True)
+                self._send_json(400, {"error": f"校验或拉取订阅失败（已回滚，原配置未受影响）: {exc}"})
+                return
+
+            exited_setup = not had_old
+            sub_port_changed = old_sub_port is not None and old_sub_port != int(validated["sub_port"])
+            if exited_setup or sub_port_changed:
+                _signal_supervisor(signal.SIGUSR2)
+            elif result.changed:
+                _signal_supervisor(signal.SIGUSR1)
+
+            regions_synced = [
+                {
+                    "tag": str(r["tag"]),
+                    "lan_port": int(r["lan_port"]),
+                    "protocol": result.selected_nodes[str(r["tag"])].protocol,
+                    "remark": result.selected_nodes[str(r["tag"])].remark,
+                    "server": str(result.selected_nodes[str(r["tag"])].outbound["server"]),
+                    "server_port": int(result.selected_nodes[str(r["tag"])].outbound["server_port"]),
+                    "cached": str(r["tag"]) in result.cache_fallback_tags,
+                }
+                for r in result.regions
+            ]
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "changed": result.changed,
+                    "exited_setup_mode": exited_setup,
+                    "cache_fallback_tags": result.cache_fallback_tags,
+                    "regions_synced": regions_synced,
+                },
+            )
+
+        def _handle_preview(self) -> None:
+            body = self._read_json_body()
+            sub_url = str(body.get("sub_url") or "").strip()
+            if not sub_url:
+                raise ValueError("请输入订阅链接 sub_url")
+
+            raw_protos = body.get("protocols")
+            if isinstance(raw_protos, list) and raw_protos:
+                protocols = [normalize_protocol_name(str(p)) for p in raw_protos if str(p).strip()]
+            else:
+                protocols = list(DEFAULT_PROTOCOLS)
+
+            node_regex = str(body.get("node_regex") or "")
+            if "exclude_regex" in body and body["exclude_regex"] is not None:
+                exclude_regex = str(body["exclude_regex"])
+            else:
+                exclude_regex = DEFAULT_EXCLUDE_REGEX
+
+            for label, pat in (("node_regex", node_regex), ("exclude_regex", exclude_regex)):
+                if pat:
+                    try:
+                        re.compile(pat)
+                    except re.error as exc:
+                        raise ValueError(f"{label} 正则无效: {exc}") from exc
+
+            timeout = int(body.get("fetch_timeout_seconds") or 15)
+            user_agent = str(body.get("fetch_user_agent") or "v2rayN/7.0").strip()
+            proxy_url = str(body.get("fetch_proxy") or "").strip()
+
+            raw_text = fetch_text(
+                sub_url, timeout=timeout, user_agent=user_agent, proxy_url=proxy_url
+            )
+            detected_format = _detect_sub_format(raw_text)
+            nodes = parse_subscription(raw_text, source_url=sub_url)
+
+            exclude_re = re.compile(exclude_regex) if exclude_regex else None
+            include_re = re.compile(node_regex) if node_regex else None
+
+            filtered_nodes = [
+                n
+                for n in nodes
+                if not (exclude_re and exclude_re.search(n.remark))
+                and (not include_re or include_re.search(n.remark))
+            ]
+
+            selected_node = None
+            selection_error = ""
+            try:
+                chosen = select_node_for_region(
+                    nodes,
+                    {
+                        "tag": "preview",
+                        "protocols": protocols,
+                        "node_regex": node_regex,
+                        "exclude_regex": exclude_regex,
+                    },
+                )
+                selected_node = {
+                    "protocol": chosen.protocol,
+                    "remark": chosen.remark,
+                    "server": chosen.outbound.get("server"),
+                    "server_port": chosen.outbound.get("server_port"),
+                }
+            except Exception as exc:
+                selection_error = str(exc)
+
+            candidates = []
+            for n in nodes[:100]:
+                excluded = bool(exclude_re and exclude_re.search(n.remark))
+                included = True if include_re is None else bool(include_re.search(n.remark))
+                is_selected = (
+                    selected_node is not None
+                    and n.remark == selected_node["remark"]
+                    and n.protocol == selected_node["protocol"]
+                    and n.outbound.get("server") == selected_node["server"]
+                    and n.outbound.get("server_port") == selected_node["server_port"]
+                )
+                candidates.append(
+                    {
+                        "protocol": n.protocol,
+                        "remark": n.remark,
+                        "server": n.outbound.get("server"),
+                        "server_port": n.outbound.get("server_port"),
+                        "matched": (not excluded) and included and (n.protocol in protocols),
+                        "excluded": excluded,
+                        "selected": is_selected,
+                    }
+                )
+
+            self._send_json(
+                200,
+                {
+                    "ok": selected_node is not None,
+                    "format": detected_format,
+                    "total_nodes": len(nodes),
+                    "filtered_count": len(filtered_nodes),
+                    "selected_node": selected_node,
+                    "selection_error": selection_error,
+                    "candidates": candidates,
+                },
+            )
+
+        def _handle_sync(self) -> None:
+            if state.is_setup_mode():
+                raise ValueError("尚未完成初始化配置，请先在「地区与订阅」保存配置")
+            body = self._read_json_body()
+            force = bool(body.get("force_reload", False))
+            result = sync_once(state.data_dir, state.sing_box_bin)
+            reloaded = False
+            if result.changed or force:
+                reloaded = _signal_supervisor(signal.SIGUSR1)
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "changed": result.changed,
+                    "reloaded": reloaded,
+                    "cache_fallback_tags": result.cache_fallback_tags,
+                    "regions_count": len(result.regions),
+                },
+            )
+
+        def _handle_get_auth(self) -> None:
+            auth_path = state.data_dir / "auth.json"
+            if not auth_path.is_file():
+                self._send_json(200, {"users": []})
+                return
+            payload = json.loads(auth_path.read_text(encoding="utf-8"))
+            self._send_json(200, {"users": payload.get("users", [])})
+
+        def _handle_put_auth(self) -> None:
+            body = self._read_json_body()
+            raw_users = body.get("users")
+            if not isinstance(raw_users, list) or not raw_users:
+                raise ValueError("至少需要保留 1 个局域网认证账号")
+            cleaned: list[dict[str, str]] = []
+            seen: set[str] = set()
+            for idx, entry in enumerate(raw_users):
+                if not isinstance(entry, dict):
+                    raise ValueError(f"users[{idx}] 格式无效")
+                u = str(entry.get("username") or "").strip()
+                p = str(entry.get("password") or "")
+                if not u or not p:
+                    raise ValueError(f"users[{idx}] 用户名和密码不能为空")
+                if u in seen:
+                    raise ValueError(f"重复的用户名: {u}")
+                seen.add(u)
+                cleaned.append({"username": u, "password": p})
+
+            auth_path = state.data_dir / "auth.json"
+            had_old = auth_path.is_file()
+            old_text = auth_path.read_text(encoding="utf-8") if had_old else ""
+            write_secure_file(auth_path, json.dumps({"users": cleaned}, indent=2, ensure_ascii=False) + "\n")
+
+            reloaded = False
+            if not state.is_setup_mode():
+                try:
+                    res = sync_once(state.data_dir, state.sing_box_bin)
+                    if res.changed:
+                        reloaded = _signal_supervisor(signal.SIGUSR1)
+                except Exception as exc:
+                    if had_old:
+                        write_secure_file(auth_path, old_text)
+                    raise RuntimeError(f"应用新账号失败（已回滚）: {exc}") from exc
+
+            self._send_json(200, {"ok": True, "reloaded": reloaded, "users": cleaned})
+
+        def _handle_export(self) -> None:
+            pub_path = state.data_dir / "public_inbound.json"
+            auth_path = state.data_dir / "auth.json"
+            settings_path = state.data_dir / "settings.json"
+            links_path = state.data_dir / "share_links.txt"
+
+            if not pub_path.is_file() or not settings_path.is_file():
+                self._send_json(
+                    200,
+                    {
+                        "ready": False,
+                        "public_sub_url": "",
+                        "public_sub_qr_svg": None,
+                        "lan_proxies": [],
+                        "share_links": [],
+                        "public_info": None,
+                    },
+                )
+                return
+
+            pub = json.loads(pub_path.read_text(encoding="utf-8"))
+            settings = load_settings(settings_path)
+            scheme = "https" if _has_tls_certs(state.data_dir) else "http"
+            public_sub_url = f"{scheme}://{pub['domain']}:{pub['sub_port']}/sub/{pub['sub_token']}"
+
+            auth_users = []
+            if auth_path.is_file():
+                auth_users = json.loads(auth_path.read_text(encoding="utf-8")).get("users", [])
+            u0 = auth_users[0] if auth_users else {"username": "", "password": ""}
+
+            lan_proxies = [
+                {
+                    "tag": "auto",
+                    "remark": str(settings["lan_auto_remark"]),
+                    "port": int(settings["lan_auto_port"]),
+                    "username": str(u0.get("username") or ""),
+                    "password": str(u0.get("password") or ""),
+                }
+            ]
+            for r in settings["regions"]:
+                lan_proxies.append(
+                    {
+                        "tag": str(r["tag"]),
+                        "remark": str(r["remark"]),
+                        "port": int(r["lan_port"]),
+                        "username": str(u0.get("username") or ""),
+                        "password": str(u0.get("password") or ""),
+                    }
+                )
+
+            user_order = ["auto", *(str(r["tag"]) for r in settings["regions"])]
+            remark_map = {"auto": str(settings["lan_auto_remark"])}
+            for r in settings["regions"]:
+                remark_map[str(r["tag"])] = str(r["remark"])
+
+            raw_links: list[str] = []
+            if links_path.is_file():
+                raw_links = [
+                    line.strip()
+                    for line in links_path.read_text(encoding="utf-8").splitlines()
+                    if line.strip()
+                ]
+            share_links = []
+            for idx, uri in enumerate(raw_links):
+                tag = user_order[idx] if idx < len(user_order) else f"node-{idx}"
+                share_links.append(
+                    {
+                        "tag": tag,
+                        "remark": remark_map.get(tag, tag),
+                        "uri": uri,
+                        "qr_svg": _make_qr_svg(uri),
+                    }
+                )
+
+            # NEVER expose private_key!
+            users_map = pub.get("users") if isinstance(pub.get("users"), dict) else {}
+            self._send_json(
+                200,
+                {
+                    "ready": True,
+                    "public_sub_url": public_sub_url,
+                    "public_sub_qr_svg": _make_qr_svg(public_sub_url),
+                    "lan_proxies": lan_proxies,
+                    "share_links": share_links,
+                    "public_info": {
+                        "domain": pub["domain"],
+                        "vless_port": pub["vless_port"],
+                        "sub_port": pub["sub_port"],
+                        "sni": pub["sni"],
+                        "short_id": pub["short_id"],
+                        "public_key": pub["public_key"],
+                        "users": list(users_map.keys()),
+                    },
+                },
+            )
+
+        def _handle_rotate(self) -> None:
+            if state.is_setup_mode():
+                raise ValueError("尚未完成初始化配置")
+            pub_path = state.data_dir / "public_inbound.json"
+            if not pub_path.is_file():
+                raise ValueError("public_inbound.json 尚未生成")
+            body = self._read_json_body()
+            target = str(body.get("target") or "").strip()
+            pub = json.loads(pub_path.read_text(encoding="utf-8"))
+            old_text = pub_path.read_text(encoding="utf-8")
+
+            if target == "sub_token":
+                alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+                pub["sub_token"] = "".join(secrets.choice(alphabet) for _ in range(32))
+            elif target == "reality_keypair":
+                priv, pub_key = generate_reality_keypair(state.sing_box_bin)
+                pub["private_key"] = priv
+                pub["public_key"] = pub_key
+                pub["short_id"] = secrets.token_hex(4)
+            elif target == "user_uuid":
+                user = str(body.get("user") or "").strip()
+                users_map = pub.get("users")
+                if not isinstance(users_map, dict) or user not in users_map:
+                    raise ValueError(f"未知的地区/用户标识: {user!r}")
+                users_map[user] = str(uuid.uuid4())
+            else:
+                raise ValueError("target 必须为 sub_token、reality_keypair 或 user_uuid")
+
+            write_secure_file(pub_path, json.dumps(pub, indent=2, ensure_ascii=False) + "\n")
+            try:
+                sync_once(state.data_dir, state.sing_box_bin)
+            except Exception as exc:
+                write_secure_file(pub_path, old_text)
+                raise RuntimeError(f"轮换失败（已回滚）: {exc}") from exc
+
+            # Full reload so sub_server refreshes sub_token and sing-box refreshes keys/UUIDs.
+            reloaded = _signal_supervisor(signal.SIGUSR2)
+            self._send_json(200, {"ok": True, "target": target, "reloaded": reloaded})
+
+        def _handle_get_tls(self) -> None:
+            env_path = state.data_dir / "alidns.env"
+            env_vals = _parse_env_file(env_path)
+            ali_key = env_vals.get("Ali_Key", "")
+            ali_secret = env_vals.get("Ali_Secret", "")
+            configured = bool(
+                ali_key
+                and ali_secret
+                and not ali_key.startswith("PASTE_YOUR_")
+                and not ali_secret.startswith("PASTE_YOUR_")
+            )
+            domain = ""
+            acme_email = ""
+            settings_path = state.data_dir / "settings.json"
+            if settings_path.is_file():
+                try:
+                    s = load_settings(settings_path)
+                    domain = str(s["domain"])
+                    acme_email = str(s["acme_email"])
+                except Exception:
+                    pass
+
+            self._send_json(
+                200,
+                {
+                    "cert": _parse_cert_info(state.data_dir),
+                    "domain": domain,
+                    "acme_email": acme_email,
+                    "alidns": {
+                        "configured": configured,
+                        "ali_key_masked": _mask_secret(ali_key),
+                        "ali_secret_masked": _mask_secret(ali_secret),
+                    },
+                    "issue_command": "./scripts/docker-issue-cert.sh",
+                    "issue_wildcard_command": "./scripts/docker-issue-cert.sh --wildcard",
+                },
+            )
+
+        def _handle_put_alidns(self) -> None:
+            body = self._read_json_body()
+            env_path = state.data_dir / "alidns.env"
+            existing = _parse_env_file(env_path)
+
+            ali_key = str(body.get("ali_key") or "").strip() or existing.get("Ali_Key", "")
+            ali_secret = str(body.get("ali_secret") or "").strip() or existing.get("Ali_Secret", "")
+            if not ali_key or not ali_secret:
+                raise ValueError("Ali_Key 与 Ali_Secret 不能为空")
+            if any(ch in ali_key + ali_secret for ch in ("\n", "\r", "'", '"')):
+                raise ValueError("Ali_Key 或 Ali_Secret 包含非法字符")
+
+            content = (
+                "# Alibaba Cloud RAM credentials (managed via Web Admin)\n"
+                f"Ali_Key={ali_key}\n"
+                f"Ali_Secret={ali_secret}\n"
+            )
+            write_secure_file(env_path, content)
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "configured": True,
+                    "ali_key_masked": _mask_secret(ali_key),
+                    "ali_secret_masked": _mask_secret(ali_secret),
+                },
+            )
+
+        def _handle_upload_tls(self) -> None:
+            body = self._read_json_body()
+            fullchain_pem = str(body.get("fullchain_pem") or "").strip()
+            privkey_pem = str(body.get("privkey_pem") or "").strip()
+            if "BEGIN CERTIFICATE" not in fullchain_pem:
+                raise ValueError("fullchain.pem 内容无效（缺少 BEGIN CERTIFICATE）")
+            if "PRIVATE KEY" not in privkey_pem:
+                raise ValueError("privkey.pem 内容无效（缺少 PRIVATE KEY）")
+
+            certs_dir = state.data_dir / "certs"
+            certs_dir.mkdir(parents=True, exist_ok=True)
+            os.chmod(certs_dir, 0o700)
+
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_cert = Path(tmp) / "fullchain.pem"
+                tmp_key = Path(tmp) / "privkey.pem"
+                tmp_cert.write_text(fullchain_pem + "\n", encoding="utf-8")
+                tmp_key.write_text(privkey_pem + "\n", encoding="utf-8")
+                try:
+                    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+                    ctx.load_cert_chain(certfile=str(tmp_cert), keyfile=str(tmp_key))
+                except Exception as exc:
+                    raise ValueError(f"证书与私钥校验失败（不匹配或格式错误）: {exc}") from exc
+
+                dest_cert = certs_dir / "fullchain.pem"
+                dest_key = certs_dir / "privkey.pem"
+                write_secure_file(dest_key, privkey_pem + "\n")
+                write_secure_file(dest_cert, fullchain_pem + "\n")
+                os.chmod(dest_cert, 0o644)
+                os.chmod(dest_key, 0o600)
+
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "cert": _parse_cert_info(state.data_dir),
+                    "message": "证书已校验并写入，订阅服务将在约 5 秒内自动热生效",
+                },
+            )
+
+        def _handle_get_logs(self, qs: dict[str, list[str]]) -> None:
+            try:
+                tail = int((qs.get("tail") or ["200"])[0])
+            except ValueError:
+                tail = 200
+            tail = max(10, min(1000, tail))
+            query = str((qs.get("q") or [""])[0]).strip().lower()
+
+            if not LOG_FILE.is_file():
+                self._send_json(200, {"lines": []})
+                return
+            lines = LOG_FILE.read_text(encoding="utf-8", errors="replace").splitlines()
+            if query:
+                lines = [ln for ln in lines if query in ln.lower()]
+            sliced = [_redact(ln) for ln in lines[-tail:]]
+            self._send_json(200, {"lines": sliced})
+
+        def log_message(self, fmt: str, *args: object) -> None:
+            raw_path = urlsplit(getattr(self, "path", "")).path
+            if raw_path in {"/api/me", "/api/logs"}:
+                return
+            addr = self.address_string()
+            cmd = getattr(self, "command", "-")
+            status = args[1] if len(args) > 1 else "-"
+            sys.stdout.write(f"[admin] {addr} {cmd} {_redact(raw_path)} -> {status}\n")
+            sys.stdout.flush()
+
+    return AdminHandler
+
+
+class ReusableThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+def create_server(data_dir: Path, sing_box_bin: Path, host: str = "0.0.0.0", port: int = 20890) -> ReusableThreadingHTTPServer:
+    admin_state = AdminState(data_dir, sing_box_bin)
+    return ReusableThreadingHTTPServer((host, port), make_admin_handler(admin_state))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Run the embedded Web Admin console.")
+    parser.add_argument("--data-dir", type=Path, default=None, help="Runtime data directory")
+    parser.add_argument("--host", type=str, default="0.0.0.0", help="Listen host")
+    parser.add_argument("--port", type=int, default=None, help="Listen port")
+    args = parser.parse_args()
+
+    data_dir = get_data_dir(args.data_dir)
+    sing_box_bin = get_sing_box_bin()
+    port = args.port if args.port is not None else get_admin_port()
+
+    server = create_server(data_dir, sing_box_bin, host=args.host, port=port)
+    print(f"[admin] Listening on http://{args.host}:{port}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

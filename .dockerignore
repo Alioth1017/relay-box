@@ -1,0 +1,22 @@
+.git
+.env
+.DS_Store
+__pycache__/
+*.pyc
+.*.tmp
+
+# Runtime & secrets (never bake into image)
+data/
+alidns.env
+auth.json
+admin.json
+admin_password.txt
+public_inbound.json
+config.json
+sub.txt
+share_links.txt
+settings.json
+certs/
+logs/
+bin/
+tests/

@@ -1,0 +1,534 @@
+"""Container CLI (`relay-cli`) for sync, status, doctor, and healthcheck operations."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import signal
+import socket
+import ssl
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+from app.builder import print_summary, sync_once
+from app.settings import (
+    get_admin_enabled,
+    get_admin_port,
+    get_data_dir,
+    get_sing_box_bin,
+    load_settings,
+)
+
+PID_FILE = Path("/tmp/relay-supervisor.pid")
+STATE_FILE = Path("/tmp/relay-state.json")
+
+
+def _read_supervisor_pid() -> int | None:
+    if not PID_FILE.is_file():
+        return None
+    try:
+        pid = int(PID_FILE.read_text(encoding="utf-8").strip())
+        os.kill(pid, 0)
+        return pid
+    except (ValueError, OSError):
+        return None
+
+
+def _read_state() -> dict[str, Any]:
+    if not STATE_FILE.is_file():
+        return {}
+    try:
+        data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _has_tls_certs(data_dir: Path) -> bool:
+    cert = data_dir / "certs" / "fullchain.pem"
+    key = data_dir / "certs" / "privkey.pem"
+    return cert.is_file() and key.is_file() and cert.stat().st_size > 0 and key.stat().st_size > 0
+
+
+def _tcp_open(host: str, port: int, timeout: float = 2.0) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _http_status(url: str, *, insecure: bool = False, timeout: float = 5.0) -> int:
+    ctx = None
+    if url.startswith("https://") and insecure:
+        ctx = ssl._create_unverified_context()
+    req = urllib.request.Request(url, method="GET")
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        *([] if ctx is None else [urllib.request.HTTPSHandler(context=ctx)]),
+    )
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            return int(resp.status)
+    except urllib.error.HTTPError as exc:
+        return int(exc.code)
+    except Exception:
+        return 0
+
+
+def run_doctor_checks(data_dir: Path, sing_box_bin: Path) -> list[dict[str, Any]]:
+    """Execute the 6-step relay health check and return structured results."""
+    config_path = data_dir / "config.json"
+    pub_path = data_dir / "public_inbound.json"
+    auth_path = data_dir / "auth.json"
+    settings_path = data_dir / "settings.json"
+    checks: list[dict[str, Any]] = []
+
+    if not settings_path.is_file():
+        return [
+            {
+                "step": 1,
+                "name": "settings.json 配置",
+                "status": "warn",
+                "detail": "当前处于 Web 初始化引导模式（尚未创建 settings.json），请先在「地区与订阅」完成配置。",
+            }
+        ]
+
+    try:
+        settings = load_settings(settings_path)
+    except Exception as exc:
+        return [
+            {
+                "step": 1,
+                "name": "settings.json 配置",
+                "status": "fail",
+                "detail": f"配置校验失败: {exc}",
+            }
+        ]
+
+    # Step 1: sing-box config check
+    if sing_box_bin.exists() and config_path.is_file():
+        proc = subprocess.run(
+            [str(sing_box_bin), "check", "-c", str(config_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            checks.append(
+                {
+                    "step": 1,
+                    "name": "sing-box 配置语法校验",
+                    "status": "ok",
+                    "detail": f"{config_path} passed sing-box check",
+                }
+            )
+        else:
+            checks.append(
+                {
+                    "step": 1,
+                    "name": "sing-box 配置语法校验",
+                    "status": "fail",
+                    "detail": (proc.stderr or proc.stdout).strip() or f"exit {proc.returncode}",
+                }
+            )
+    else:
+        checks.append(
+            {
+                "step": 1,
+                "name": "sing-box 配置语法校验",
+                "status": "fail",
+                "detail": "sing-box 二进制或 config.json 缺失",
+            }
+        )
+
+    # Step 2: Process & local ports
+    pid = _read_supervisor_pid()
+    auto_port = int(settings["lan_auto_port"])
+    vless_port = int(settings["public_vless_port"])
+    sub_port = int(settings["sub_port"])
+    step2_errors: list[str] = []
+    step2_notes: list[str] = []
+    if pid is not None:
+        step2_notes.append(f"supervisor pid={pid}")
+    else:
+        step2_errors.append("supervisor 未运行")
+    for label, port in (
+        ("in-auto", auto_port),
+        ("in-vless-public", vless_port),
+        ("sub_server", sub_port),
+    ):
+        if _tcp_open("127.0.0.1", port, timeout=2.0):
+            step2_notes.append(f"{label} :{port} OK")
+        else:
+            step2_errors.append(f"{label} :{port} 未监听")
+    checks.append(
+        {
+            "step": 2,
+            "name": "进程与本地端口",
+            "status": "fail" if step2_errors else "ok",
+            "detail": "; ".join(step2_errors + step2_notes),
+        }
+    )
+
+    # Step 3: TLS cert check
+    has_certs = _has_tls_certs(data_dir)
+    scheme = "https" if has_certs else "http"
+    if has_certs:
+        cert_path = data_dir / "certs" / "fullchain.pem"
+        proc = subprocess.run(
+            ["openssl", "x509", "-in", str(cert_path), "-noout", "-checkend", "86400"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            end_proc = subprocess.run(
+                ["openssl", "x509", "-in", str(cert_path), "-noout", "-enddate"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            checks.append(
+                {
+                    "step": 3,
+                    "name": "TLS 证书有效期",
+                    "status": "ok",
+                    "detail": f"有效期超过 24 小时 ({end_proc.stdout.strip()})",
+                }
+            )
+        else:
+            checks.append(
+                {
+                    "step": 3,
+                    "name": "TLS 证书有效期",
+                    "status": "fail",
+                    "detail": "证书将在 24 小时内过期或文件无效",
+                }
+            )
+    else:
+        checks.append(
+            {
+                "step": 3,
+                "name": "TLS 证书有效期",
+                "status": "warn",
+                "detail": "尚未安装证书，订阅服务当前以 HTTP 模式运行",
+            }
+        )
+
+    # Step 4: Subscription endpoint check
+    if pub_path.is_file():
+        pub = json.loads(pub_path.read_text(encoding="utf-8"))
+        root_code = _http_status(f"{scheme}://127.0.0.1:{sub_port}/", insecure=True)
+        sub_code = _http_status(
+            f"{scheme}://127.0.0.1:{sub_port}/sub/{pub['sub_token']}", insecure=True
+        )
+        if root_code == 404 and sub_code == 200:
+            checks.append(
+                {
+                    "step": 4,
+                    "name": "订阅端点鉴权",
+                    "status": "ok",
+                    "detail": f"{scheme.upper()} / 返回 404，/sub/<token> 返回 200",
+                }
+            )
+        else:
+            checks.append(
+                {
+                    "step": 4,
+                    "name": "订阅端点鉴权",
+                    "status": "fail",
+                    "detail": f"异常状态码: /={root_code}, /sub/<token>={sub_code}",
+                }
+            )
+    else:
+        checks.append(
+            {
+                "step": 4,
+                "name": "订阅端点鉴权",
+                "status": "fail",
+                "detail": f"{pub_path} 缺失",
+            }
+        )
+
+    # Step 5: Unauthenticated SOCKS5 rejection
+    unauth = subprocess.run(
+        [
+            "curl",
+            "-4",
+            "-sS",
+            "--max-time",
+            "5",
+            "-x",
+            f"socks5h://127.0.0.1:{auto_port}",
+            "https://ifconfig.me",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if unauth.returncode == 0:
+        checks.append(
+            {
+                "step": 5,
+                "name": "局域网未鉴权拦截",
+                "status": "fail",
+                "detail": f"端口 :{auto_port} 意外接受了未认证 SOCKS5 连接",
+            }
+        )
+    else:
+        checks.append(
+            {
+                "step": 5,
+                "name": "局域网未鉴权拦截",
+                "status": "ok",
+                "detail": f"端口 :{auto_port} 已拒绝未认证 SOCKS5 连接",
+            }
+        )
+
+    # Step 6: Authenticated proxy egress
+    if auth_path.is_file():
+        user = json.loads(auth_path.read_text(encoding="utf-8"))["users"][0]
+        egress_ip = ""
+        used_ep = ""
+        for ep in ("https://ifconfig.me", "https://api.ipify.org"):
+            proc = subprocess.run(
+                [
+                    "curl",
+                    "-4",
+                    "-sS",
+                    "--max-time",
+                    "15",
+                    "-x",
+                    f"socks5h://{user['username']}:{user['password']}@127.0.0.1:{auto_port}",
+                    ep,
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                egress_ip = proc.stdout.strip()
+                used_ep = ep
+                break
+        if egress_ip:
+            checks.append(
+                {
+                    "step": 6,
+                    "name": "认证代理出口连通性",
+                    "status": "ok",
+                    "detail": f"SOCKS5 经 {used_ep} 返回出口 IP: {egress_ip}",
+                }
+            )
+        else:
+            checks.append(
+                {
+                    "step": 6,
+                    "name": "认证代理出口连通性",
+                    "status": "fail",
+                    "detail": f"端口 :{auto_port} 认证 SOCKS5 无法访问出口测试地址",
+                }
+            )
+    else:
+        checks.append(
+            {
+                "step": 6,
+                "name": "认证代理出口连通性",
+                "status": "fail",
+                "detail": f"{auth_path} 缺失",
+            }
+        )
+
+    return checks
+
+
+def cmd_sync(args: argparse.Namespace) -> int:
+    data_dir = get_data_dir(args.data_dir)
+    sing_box_bin = get_sing_box_bin()
+    result = sync_once(data_dir, sing_box_bin)
+    print_summary(result)
+
+    if args.no_reload:
+        return 0
+
+    if result.changed or args.force_reload:
+        pid = _read_supervisor_pid()
+        if pid is not None:
+            os.kill(pid, signal.SIGUSR1)
+            print(f"Signaled supervisor (pid={pid}) to restart sing-box.")
+        else:
+            print("Supervisor is not running; skipping reload signal.")
+    return 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    data_dir = get_data_dir(args.data_dir)
+    state = _read_state()
+    pid = _read_supervisor_pid()
+    settings_path = data_dir / "settings.json"
+    admin_enabled = get_admin_enabled()
+    admin_port = get_admin_port()
+
+    print("=== Supervisor ===")
+    mode_label = "setup" if state.get("setup_mode") or not settings_path.is_file() else "active"
+    print(f"  status: {'running (pid=' + str(pid) + ', mode=' + mode_label + ')' if pid else 'not running'}")
+
+    print("=== Web Admin Console ===")
+    if admin_enabled:
+        a_state = "open" if _tcp_open("127.0.0.1", admin_port, timeout=1.0) else "closed"
+        print(f"  admin_server       :{admin_port:<6} {a_state}")
+        pw_file = data_dir / "admin_password.txt"
+        if os.environ.get("ADMIN_PASSWORD", "").strip():
+            print("  password source    : ADMIN_PASSWORD env var")
+        elif pw_file.is_file():
+            print(f"  password source    : {pw_file}")
+    else:
+        print("  disabled (ADMIN_ENABLED=false)")
+
+    if not settings_path.is_file():
+        print("=== Setup Mode ===")
+        print(f"  {settings_path} not found yet. Complete setup in the Web Admin console.")
+        return 0
+
+    settings = load_settings(settings_path)
+    print("=== Ports ===")
+    ports = [("in-auto", int(settings["lan_auto_port"]))]
+    for r in settings["regions"]:
+        ports.append((str(r["inbound_tag"]), int(r["lan_port"])))
+    ports.append(("in-vless-public", int(settings["public_vless_port"])))
+    ports.append(("sub_server", int(settings["sub_port"])))
+    for label, port in ports:
+        state_str = "open" if _tcp_open("127.0.0.1", port, timeout=1.0) else "closed"
+        print(f"  {label:<18} :{port:<6} {state_str}")
+
+    config_path = data_dir / "config.json"
+    if config_path.is_file():
+        print("=== Active Upstreams (from config.json) ===")
+        cfg = json.loads(config_path.read_text(encoding="utf-8"))
+        for ob in cfg.get("outbounds", []):
+            if ob.get("type") in {"urltest", "direct", "block"}:
+                continue
+            print(
+                f"  {ob.get('tag', '-'):<14} {ob.get('type', '-'):<12} "
+                f"{ob.get('server', '-')}:{ob.get('server_port', '-')}"
+            )
+
+    print("=== TLS Certificate ===")
+    cert_path = data_dir / "certs" / "fullchain.pem"
+    if _has_tls_certs(data_dir):
+        proc = subprocess.run(
+            ["openssl", "x509", "-in", str(cert_path), "-noout", "-subject", "-dates"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            for line in proc.stdout.splitlines():
+                print(f"  {line}")
+        else:
+            print(f"  Error reading cert: {proc.stderr.strip()}")
+    else:
+        print("  Not installed (subscription server running in HTTP mode)")
+
+    pub_path = data_dir / "public_inbound.json"
+    if pub_path.is_file():
+        pub = json.loads(pub_path.read_text(encoding="utf-8"))
+        scheme = "https" if _has_tls_certs(data_dir) else "http"
+        print("=== Subscription URL ===")
+        print(f"  Public: {scheme}://{pub['domain']}:{pub['sub_port']}/sub/{pub['sub_token']}")
+        auth_path = data_dir / "auth.json"
+        if auth_path.is_file():
+            users = json.loads(auth_path.read_text(encoding="utf-8")).get("users", [])
+            names = ", ".join(u["username"] for u in users)
+            print(f"  LAN mixed auth users: {names} (see {auth_path})")
+    return 0
+
+
+def cmd_healthcheck(args: argparse.Namespace) -> int:
+    data_dir = get_data_dir(args.data_dir)
+    settings_path = data_dir / "settings.json"
+    admin_enabled = get_admin_enabled()
+    admin_port = get_admin_port()
+
+    # In Setup Mode (no settings.json yet), container is healthy if supervisor & admin UI are up.
+    if not settings_path.is_file():
+        if not admin_enabled or _read_supervisor_pid() is None:
+            return 1
+        code = _http_status(f"http://127.0.0.1:{admin_port}/api/me", timeout=3.0)
+        return 0 if code == 200 else 1
+
+    if not (data_dir / "config.json").is_file():
+        return 1
+    try:
+        settings = load_settings(settings_path)
+    except Exception:
+        return 1
+
+    if not _tcp_open("127.0.0.1", int(settings["lan_auto_port"]), timeout=2.0):
+        return 1
+    if not _tcp_open("127.0.0.1", int(settings["public_vless_port"]), timeout=2.0):
+        return 1
+
+    scheme = "https" if _has_tls_certs(data_dir) else "http"
+    code = _http_status(f"{scheme}://127.0.0.1:{settings['sub_port']}/", insecure=True, timeout=3.0)
+    if code != 404:
+        return 1
+
+    if admin_enabled:
+        a_code = _http_status(f"http://127.0.0.1:{admin_port}/api/me", timeout=3.0)
+        if a_code != 200:
+            return 1
+
+    return 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    data_dir = get_data_dir(args.data_dir)
+    sing_box_bin = get_sing_box_bin()
+    checks = run_doctor_checks(data_dir, sing_box_bin)
+    failures = 0
+    for item in checks:
+        print(f"=== [{item['step']}/{len(checks)}] {item['name']} ===")
+        prefix = item["status"].upper()
+        stream = sys.stderr if item["status"] == "fail" else sys.stdout
+        print(f"{prefix}: {item['detail']}", file=stream)
+        if item["status"] == "fail":
+            failures += 1
+
+    if failures:
+        print(f"DOCTOR FAILED ({failures} check(s) failed)", file=sys.stderr)
+        return 1
+    print("DOCTOR PASSED: all checks healthy")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="relay-cli", description="Manage the sing-box relay container.")
+    parser.add_argument("--data-dir", type=Path, default=None, help="Override runtime data directory")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_sync = sub.add_parser("sync", help="Fetch subscriptions, validate config, and reload sing-box")
+    p_sync.add_argument("--no-reload", action="store_true", help="Do not signal supervisor to restart sing-box")
+    p_sync.add_argument("--force-reload", action="store_true", help="Restart sing-box even if config unchanged")
+    p_sync.set_defaults(func=cmd_sync)
+
+    p_status = sub.add_parser("status", help="Show supervisor, ports, active upstreams, and cert status")
+    p_status.set_defaults(func=cmd_status)
+
+    p_doctor = sub.add_parser("doctor", help="Run 6-step end-to-end health check")
+    p_doctor.set_defaults(func=cmd_doctor)
+
+    p_hc = sub.add_parser("healthcheck", help="Fast Docker HEALTHCHECK command")
+    p_hc.set_defaults(func=cmd_healthcheck)
+
+    args = parser.parse_args()
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

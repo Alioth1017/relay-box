@@ -1,0 +1,483 @@
+"""Container entrypoint supervisor managing sing-box, sub_server, admin_server, and periodic sync."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from app.admin_auth import ensure_admin_credentials
+from app.builder import print_summary, sync_once
+from app.settings import (
+    get_admin_enabled,
+    get_admin_port,
+    get_data_dir,
+    get_sing_box_bin,
+)
+
+PID_FILE = Path("/tmp/relay-supervisor.pid")
+STATE_FILE = Path("/tmp/relay-state.json")
+LOG_FILE = Path("/tmp/relay.log")
+LOG_MAX_BYTES = 512 * 1024
+LOG_KEEP_LINES = 1000
+SUB_TOKEN_RE = re.compile(r"/sub/[^/\s?#\"']+")
+
+BACKOFF_STEPS = (1.0, 2.0, 5.0, 15.0)
+HEALTHY_RESET_SECONDS = 60.0
+
+
+def _iso_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def redact_log_line(line: str) -> str:
+    """Redact secret subscription tokens from log lines."""
+    return SUB_TOKEN_RE.sub("/sub/<redacted>", line)
+
+
+class LogTee:
+    """Thread-safe logger writing to stdout (for docker logs) and a bounded ring file."""
+
+    def __init__(self, log_path: Path = LOG_FILE) -> None:
+        self.log_path = log_path
+        self._lock = threading.Lock()
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+
+    def write(self, text: str) -> None:
+        safe = redact_log_line(text.rstrip("\r\n"))
+        if not safe:
+            return
+        line = safe + "\n"
+        with self._lock:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            try:
+                with open(self.log_path, "a", encoding="utf-8") as f:
+                    f.write(line)
+                if self.log_path.stat().st_size > LOG_MAX_BYTES:
+                    self._truncate_unlocked()
+            except OSError:
+                pass
+
+    def _truncate_unlocked(self) -> None:
+        try:
+            lines = self.log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            trimmed = "\n".join(lines[-LOG_KEEP_LINES:]) + "\n"
+            fd, tmp_name = tempfile.mkstemp(prefix=".relay.log.", dir=str(self.log_path.parent))
+            tmp_path = Path(tmp_name)
+            try:
+                os.chmod(fd, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(trimmed)
+                os.replace(tmp_path, self.log_path)
+            except BaseException:
+                tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _write_state(state: dict[str, Any]) -> None:
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".relay-state.", dir=str(STATE_FILE.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        os.chmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        os.replace(tmp_path, STATE_FILE)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+
+
+class ManagedProcess:
+    """Supervises a single child process with stdout teeing and exponential restart backoff."""
+
+    def __init__(self, name: str, cmd: list[str], cwd: Path, logger: LogTee) -> None:
+        self.name = name
+        self.cmd = cmd
+        self.cwd = cwd
+        self.logger = logger
+        self.proc: subprocess.Popen[str] | None = None
+        self.started_at = 0.0
+        self.next_start_at = 0.0
+        self.backoff_idx = 0
+        self._reader: threading.Thread | None = None
+
+    @property
+    def pid(self) -> int | None:
+        if self.proc is not None and self.proc.poll() is None:
+            return int(self.proc.pid)
+        return None
+
+    def is_running(self) -> bool:
+        return self.pid is not None
+
+    def _stream_output(self, proc: subprocess.Popen[str]) -> None:
+        if proc.stdout is None:
+            return
+        try:
+            for raw in proc.stdout:
+                self.logger.write(raw)
+        except (ValueError, OSError):
+            pass
+        finally:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+
+    def start(self) -> None:
+        self.logger.write(f"[supervisor] Starting {self.name}: {' '.join(self.cmd)}")
+        proc = subprocess.Popen(
+            self.cmd,
+            cwd=str(self.cwd),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+        self.proc = proc
+        self.started_at = time.monotonic()
+        reader = threading.Thread(
+            target=self._stream_output,
+            args=(proc,),
+            name=f"log-{self.name}",
+            daemon=True,
+        )
+        reader.start()
+        self._reader = reader
+
+    def stop(self, timeout: float = 5.0) -> None:
+        proc = self.proc
+        if proc is None:
+            return
+        if proc.poll() is None:
+            self.logger.write(f"[supervisor] Stopping {self.name} (pid={proc.pid})")
+            try:
+                proc.terminate()
+                proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                self.logger.write(f"[supervisor] Force killing {self.name} (pid={proc.pid})")
+                proc.kill()
+                proc.wait(timeout=3.0)
+            except ProcessLookupError:
+                pass
+        if proc.stdout is not None:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+        self.proc = None
+
+    def restart(self) -> None:
+        self.stop()
+        self.backoff_idx = 0
+        self.next_start_at = 0.0
+        self.start()
+
+    def poll_and_recover(self) -> None:
+        now = time.monotonic()
+        if self.proc is None:
+            if now >= self.next_start_at:
+                self.start()
+            return
+
+        code = self.proc.poll()
+        if code is None:
+            return
+
+        uptime = now - self.started_at
+        if uptime >= HEALTHY_RESET_SECONDS:
+            self.backoff_idx = 0
+        delay = BACKOFF_STEPS[min(self.backoff_idx, len(BACKOFF_STEPS) - 1)]
+        self.backoff_idx = min(self.backoff_idx + 1, len(BACKOFF_STEPS) - 1)
+        self.logger.write(
+            f"[supervisor] {self.name} exited with code {code} after {uptime:.1f}s; "
+            f"restarting in {delay:.0f}s"
+        )
+        self.proc = None
+        self.next_start_at = now + delay
+
+
+def _ensure_data_dirs(data_dir: Path) -> None:
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "cache").mkdir(parents=True, exist_ok=True)
+    certs_dir = data_dir / "certs"
+    certs_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(certs_dir, 0o700)
+    except OSError:
+        pass
+
+
+def main() -> int:
+    data_dir = get_data_dir()
+    sing_box_bin = get_sing_box_bin()
+    admin_enabled = get_admin_enabled()
+    admin_port = get_admin_port()
+    _ensure_data_dirs(data_dir)
+    logger = LogTee()
+
+    # Initialize admin credentials whenever admin console is enabled.
+    if admin_enabled:
+        creds = ensure_admin_credentials(data_dir)
+        if creds["source"] == "generated":
+            logger.write(
+                f"[supervisor] Generated initial admin password -> {data_dir / 'admin_password.txt'} (0600)"
+            )
+        elif creds["source"] == "env":
+            logger.write("[supervisor] Admin console password loaded from ADMIN_PASSWORD env var")
+
+    settings_path = data_dir / "settings.json"
+    repo_root = Path(__file__).resolve().parent.parent
+
+    state: dict[str, Any] = {
+        "supervisor_pid": os.getpid(),
+        "setup_mode": not settings_path.is_file(),
+        "admin_enabled": admin_enabled,
+        "admin_port": admin_port,
+        "sing_box_pid": None,
+        "sub_server_pid": None,
+        "admin_server_pid": None,
+        "last_sync_at": None,
+        "last_sync_ok": None,
+        "last_sync_error": "",
+        "cache_fallback_tags": [],
+    }
+
+    sync_interval_min = 60
+
+    def _emit_sync_summary(res) -> None:
+        import io
+        from contextlib import redirect_stdout
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            print_summary(res)
+        for line in buf.getvalue().splitlines():
+            logger.write(line)
+
+    if not state["setup_mode"]:
+        logger.write(f"[supervisor] Initializing relay (data_dir={data_dir}, sing_box={sing_box_bin})")
+        try:
+            result = sync_once(data_dir, sing_box_bin)
+            _emit_sync_summary(result)
+            sync_interval_min = int(result.settings.get("sync_interval_minutes", 60))
+            state["last_sync_at"] = _iso_now()
+            state["last_sync_ok"] = True
+            state["last_sync_error"] = ""
+            state["cache_fallback_tags"] = list(result.cache_fallback_tags)
+        except Exception as exc:
+            logger.write(f"[supervisor] Initial sync failed: {exc}")
+            state["last_sync_at"] = _iso_now()
+            state["last_sync_ok"] = False
+            state["last_sync_error"] = str(exc)
+            # If no prior valid config exists, keep admin UI alive in setup mode so user can fix it.
+            if not (data_dir / "config.json").is_file() or not (data_dir / "public_inbound.json").is_file():
+                if admin_enabled:
+                    logger.write("[supervisor] Entering Setup Mode because no valid config.json exists yet")
+                    state["setup_mode"] = True
+                else:
+                    return 1
+    else:
+        if not admin_enabled:
+            logger.write(
+                f"[supervisor] Error: {settings_path} not found and ADMIN_ENABLED=false."
+            )
+            return 1
+        logger.write(
+            f"[supervisor] {settings_path} not found; starting in Web Setup Mode on :{admin_port}"
+        )
+
+    PID_FILE.write_text(f"{os.getpid()}\n", encoding="utf-8")
+
+    stop_event = threading.Event()
+    restart_sb_event = threading.Event()
+    full_reload_event = threading.Event()
+    resync_event = threading.Event()
+    state_lock = threading.Lock()
+
+    def _on_stop(_signum: int, _frame) -> None:
+        stop_event.set()
+
+    def _on_usr1(_signum: int, _frame) -> None:
+        restart_sb_event.set()
+
+    def _on_usr2(_signum: int, _frame) -> None:
+        full_reload_event.set()
+
+    def _on_hup(_signum: int, _frame) -> None:
+        resync_event.set()
+
+    signal.signal(signal.SIGTERM, _on_stop)
+    signal.signal(signal.SIGINT, _on_stop)
+    signal.signal(signal.SIGUSR1, _on_usr1)
+    signal.signal(signal.SIGUSR2, _on_usr2)
+    signal.signal(signal.SIGHUP, _on_hup)
+
+    sing_box_proc = ManagedProcess(
+        "sing-box",
+        [str(sing_box_bin), "run", "-c", str(data_dir / "config.json")],
+        cwd=data_dir,
+        logger=logger,
+    )
+    sub_server_proc = ManagedProcess(
+        "sub_server",
+        [sys.executable, "-m", "app.sub_server", "--data-dir", str(data_dir)],
+        cwd=repo_root,
+        logger=logger,
+    )
+    admin_server_proc = ManagedProcess(
+        "admin_server",
+        [
+            sys.executable,
+            "-m",
+            "app.admin_server",
+            "--data-dir",
+            str(data_dir),
+            "--port",
+            str(admin_port),
+        ],
+        cwd=repo_root,
+        logger=logger,
+    )
+
+    def _flush_state() -> None:
+        with state_lock:
+            state["sing_box_pid"] = sing_box_proc.pid
+            state["sub_server_pid"] = sub_server_proc.pid
+            state["admin_server_pid"] = admin_server_proc.pid if admin_enabled else None
+            _write_state(dict(state))
+
+    def _run_sync_and_maybe_reload() -> None:
+        nonlocal sync_interval_min
+        with state_lock:
+            if state["setup_mode"]:
+                return
+        try:
+            res = sync_once(data_dir, sing_box_bin)
+            _emit_sync_summary(res)
+            with state_lock:
+                sync_interval_min = int(res.settings.get("sync_interval_minutes", 60))
+                state["last_sync_at"] = _iso_now()
+                state["last_sync_ok"] = True
+                state["last_sync_error"] = ""
+                state["cache_fallback_tags"] = list(res.cache_fallback_tags)
+            if res.changed:
+                logger.write("[supervisor] config.json changed; scheduling sing-box restart")
+                restart_sb_event.set()
+        except Exception as exc:
+            logger.write(f"[supervisor] Sync failed: {exc}")
+            with state_lock:
+                state["last_sync_at"] = _iso_now()
+                state["last_sync_ok"] = False
+                state["last_sync_error"] = str(exc)
+
+    def _sync_loop() -> None:
+        while not stop_event.is_set():
+            with state_lock:
+                interval = sync_interval_min
+                in_setup = bool(state["setup_mode"])
+            if in_setup or interval <= 0:
+                if resync_event.wait(timeout=1.0):
+                    resync_event.clear()
+                    if not stop_event.is_set():
+                        _run_sync_and_maybe_reload()
+                continue
+
+            deadline = time.monotonic() + (interval * 60.0)
+            while not stop_event.is_set() and time.monotonic() < deadline:
+                if resync_event.wait(timeout=1.0):
+                    resync_event.clear()
+                    break
+            if stop_event.is_set():
+                break
+            _run_sync_and_maybe_reload()
+
+    if admin_enabled:
+        admin_server_proc.start()
+    if not state["setup_mode"]:
+        sing_box_proc.start()
+        sub_server_proc.start()
+    _flush_state()
+
+    sync_thread = threading.Thread(target=_sync_loop, name="sync-loop", daemon=True)
+    sync_thread.start()
+
+    try:
+        while not stop_event.is_set():
+            if full_reload_event.is_set():
+                full_reload_event.clear()
+                if (
+                    (data_dir / "settings.json").is_file()
+                    and (data_dir / "config.json").is_file()
+                    and (data_dir / "public_inbound.json").is_file()
+                ):
+                    with state_lock:
+                        was_setup = bool(state["setup_mode"])
+                        state["setup_mode"] = False
+                        state["last_sync_at"] = _iso_now()
+                        state["last_sync_ok"] = True
+                        state["last_sync_error"] = ""
+                    try:
+                        from app.settings import load_settings
+
+                        s = load_settings(data_dir / "settings.json")
+                        with state_lock:
+                            sync_interval_min = int(s.get("sync_interval_minutes", 60))
+                    except Exception:
+                        pass
+                    if was_setup:
+                        logger.write("[supervisor] Exiting Setup Mode; starting sing-box and sub_server")
+                    else:
+                        logger.write("[supervisor] Full reload requested; restarting sing-box and sub_server")
+                    sing_box_proc.restart()
+                    sub_server_proc.restart()
+                    _flush_state()
+
+            if restart_sb_event.is_set():
+                restart_sb_event.clear()
+                with state_lock:
+                    in_setup = bool(state["setup_mode"])
+                if not in_setup:
+                    sing_box_proc.restart()
+                    _flush_state()
+
+            if admin_enabled:
+                admin_server_proc.poll_and_recover()
+            with state_lock:
+                in_setup = bool(state["setup_mode"])
+            if not in_setup:
+                sing_box_proc.poll_and_recover()
+                sub_server_proc.poll_and_recover()
+
+            _flush_state()
+            stop_event.wait(timeout=0.5)
+    finally:
+        admin_server_proc.stop()
+        sub_server_proc.stop()
+        sing_box_proc.stop()
+        for p in (PID_FILE, STATE_FILE):
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
+        logger.write("[supervisor] Shutdown complete")
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

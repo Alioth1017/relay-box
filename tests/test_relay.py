@@ -1,0 +1,384 @@
+"""Unit and integration tests for subscription parsing, caching, config generation, and sing-box check."""
+
+from __future__ import annotations
+
+import base64
+import importlib.util
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from app.builder import build_config, select_node_for_region, sync_once, validate_and_write_config
+from app.fetcher import fetch_region_nodes
+from app.parsers import parse_subscription
+from app.parsers.models import ParsedNode, decode_base64_flexible
+from app.parsers.uri import parse_uri_line
+from app.settings import get_sing_box_bin, load_settings
+
+HAS_YAML = importlib.util.find_spec("yaml") is not None
+
+SAMPLE_UUID = "11111111-2222-3333-4444-555555555555"
+SAMPLE_PBK = "xV1234567890abcdefghijklmnopqrstuvwxyzABCDE"
+SAMPLE_SS_2022_KEY = base64.b64encode(b"1234567890abcdef").decode("ascii")
+
+
+def _sample_uris() -> dict[str, str]:
+    vmess_obj = {
+        "v": "2",
+        "ps": "VMess-WS-TLS",
+        "add": "vmess.example.com",
+        "port": "443",
+        "id": SAMPLE_UUID,
+        "aid": "0",
+        "scy": "auto",
+        "net": "ws",
+        "type": "none",
+        "host": "cdn.example.com",
+        "path": "/ws?ed=2048",
+        "tls": "tls",
+        "sni": "cdn.example.com",
+        "fp": "chrome",
+        "alpn": "http/1.1",
+    }
+    vmess_b64 = base64.b64encode(json.dumps(vmess_obj).encode("utf-8")).decode("ascii")
+
+    ss_sip002_user = base64.urlsafe_b64encode(
+        f"2022-blake3-aes-128-gcm:{SAMPLE_SS_2022_KEY}".encode("utf-8")
+    ).decode("ascii").rstrip("=")
+    ss_legacy_body = base64.b64encode(
+        f"aes-256-gcm:my-secret-pw@ss-legacy.example.com:8388".encode("utf-8")
+    ).decode("ascii")
+
+    return {
+        "anytls": f"anytls://pa%3Assword@anytls.example.com:8443?sni=anytls.example.com&insecure=1&alpn=h2,http/1.1#AnyTLS-US",
+        "vless_reality": f"vless://{SAMPLE_UUID}@reality.example.com:443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.apple.com&pbk={SAMPLE_PBK}&sid=01020304&type=tcp#VLESS-Reality",
+        "vless_ws": f"vless://{SAMPLE_UUID}@ws.example.com:443?security=tls&sni=ws.example.com&type=ws&host=ws.example.com&path=%2Fvless%3Fed%3D1024#VLESS-WS",
+        "vless_grpc": f"vless://{SAMPLE_UUID}@grpc.example.com:443?security=tls&sni=grpc.example.com&type=grpc&serviceName=mygrpc#VLESS-gRPC",
+        "vless_httpupgrade": f"vless://{SAMPLE_UUID}@hu.example.com:443?security=tls&sni=hu.example.com&type=httpupgrade&host=hu.example.com&path=/up#VLESS-HU",
+        "hy2": f"hy2://hy2pass@hy2.example.com:443?sni=www.bing.com&insecure=1&obfs=salamander&obfs-password=obfspw&upmbps=100&downmbps=300#Hy2-JP",
+        "tuic": f"tuic://{SAMPLE_UUID}:tuicpw@tuic.example.com:443?sni=tuic.example.com&congestion_control=bbr&udp_relay_mode=native&alpn=h3&allow_insecure=1#TUIC-JP",
+        "trojan": f"trojan://trpw@trojan.example.com:443?sni=trojan.example.com&type=ws&host=trojan.example.com&path=/tj&fp=chrome#Trojan-WS",
+        "vmess": f"vmess://{vmess_b64}",
+        "ss_sip002": f"ss://{ss_sip002_user}@ss.example.com:8388?plugin=obfs-local%3Bobfs%3Dtls%3Bobfs-host%3Dexample.com#SS-2022",
+        "ss_legacy": f"ss://{ss_legacy_body}#SS-Legacy",
+        "ipv6_vless": f"vless://{SAMPLE_UUID}@[2001:db8::1]:443?security=tls&sni=v6.example.com&type=tcp#IPv6-Node",
+    }
+
+
+class TestParsers(unittest.TestCase):
+    def test_decode_base64_flexible(self) -> None:
+        raw = "hello world! 123"
+        b64 = base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+        spaced = f"  {b64[:6]}\n{b64[6:]}  "
+        self.assertEqual(decode_base64_flexible(spaced).decode(), raw)
+
+    def test_uri_protocols(self) -> None:
+        uris = _sample_uris()
+
+        anytls = parse_uri_line(uris["anytls"])
+        assert anytls is not None
+        self.assertEqual(anytls.protocol, "anytls")
+        self.assertEqual(anytls.outbound["password"], "pa:ssword")
+        self.assertTrue(anytls.outbound["tls"]["insecure"])
+        self.assertEqual(anytls.outbound["tls"]["alpn"], ["h2", "http/1.1"])
+
+        vr = parse_uri_line(uris["vless_reality"])
+        assert vr is not None
+        self.assertEqual(vr.protocol, "vless")
+        self.assertEqual(vr.outbound["flow"], "xtls-rprx-vision")
+        # uTLS must be auto-enabled with chrome fallback when Reality is set
+        self.assertEqual(vr.outbound["tls"]["utls"], {"enabled": True, "fingerprint": "chrome"})
+        self.assertEqual(vr.outbound["tls"]["reality"]["short_id"], "01020304")
+
+        vws = parse_uri_line(uris["vless_ws"])
+        assert vws is not None
+        self.assertEqual(vws.outbound["transport"]["type"], "ws")
+        self.assertEqual(vws.outbound["transport"]["path"], "/vless")
+        self.assertEqual(vws.outbound["transport"]["max_early_data"], 1024)
+        self.assertEqual(vws.outbound["transport"]["early_data_header_name"], "Sec-WebSocket-Protocol")
+
+        vgrpc = parse_uri_line(uris["vless_grpc"])
+        assert vgrpc is not None
+        self.assertEqual(vgrpc.outbound["transport"], {"type": "grpc", "service_name": "mygrpc"})
+
+        vhu = parse_uri_line(uris["vless_httpupgrade"])
+        assert vhu is not None
+        self.assertEqual(
+            vhu.outbound["transport"],
+            {"type": "httpupgrade", "host": "hu.example.com", "path": "/up"},
+        )
+
+        hy2 = parse_uri_line(uris["hy2"])
+        assert hy2 is not None
+        self.assertEqual(hy2.protocol, "hysteria2")
+        self.assertEqual(hy2.outbound["obfs"], {"type": "salamander", "password": "obfspw"})
+        self.assertEqual(hy2.outbound["up_mbps"], 100)
+        self.assertEqual(hy2.outbound["down_mbps"], 300)
+
+        tuic = parse_uri_line(uris["tuic"])
+        assert tuic is not None
+        self.assertEqual(tuic.protocol, "tuic")
+        self.assertEqual(tuic.outbound["uuid"], SAMPLE_UUID)
+        self.assertEqual(tuic.outbound["password"], "tuicpw")
+        self.assertEqual(tuic.outbound["congestion_control"], "bbr")
+        self.assertEqual(tuic.outbound["udp_relay_mode"], "native")
+        self.assertTrue(tuic.outbound["tls"]["insecure"])
+
+        trojan = parse_uri_line(uris["trojan"])
+        assert trojan is not None
+        self.assertEqual(trojan.protocol, "trojan")
+        self.assertEqual(trojan.outbound["transport"]["headers"], {"Host": "trojan.example.com"})
+
+        vmess = parse_uri_line(uris["vmess"])
+        assert vmess is not None
+        self.assertEqual(vmess.protocol, "vmess")
+        self.assertEqual(vmess.outbound["transport"]["max_early_data"], 2048)
+        self.assertEqual(vmess.outbound["transport"]["path"], "/ws")
+
+        ss2 = parse_uri_line(uris["ss_sip002"])
+        assert ss2 is not None
+        self.assertEqual(ss2.protocol, "shadowsocks")
+        self.assertEqual(ss2.outbound["method"], "2022-blake3-aes-128-gcm")
+        self.assertEqual(ss2.outbound["plugin"], "obfs-local")
+        self.assertEqual(ss2.outbound["plugin_opts"], "obfs=tls;obfs-host=example.com")
+
+        ssl_old = parse_uri_line(uris["ss_legacy"])
+        assert ssl_old is not None
+        self.assertEqual(ssl_old.outbound["server"], "ss-legacy.example.com")
+        self.assertEqual(ssl_old.outbound["server_port"], 8388)
+        self.assertEqual(ssl_old.outbound["method"], "aes-256-gcm")
+
+        v6 = parse_uri_line(uris["ipv6_vless"])
+        assert v6 is not None
+        self.assertEqual(v6.outbound["server"], "2001:db8::1")
+        self.assertEqual(v6.outbound["server_port"], 443)
+
+    def test_base64_and_plain_subscription(self) -> None:
+        uris = _sample_uris()
+        plain = "\n".join(uris.values())
+        parsed_plain = parse_subscription(plain)
+        self.assertEqual(len(parsed_plain), len(uris))
+
+        b64 = base64.urlsafe_b64encode(plain.encode("utf-8")).decode("ascii").rstrip("=")
+        parsed_b64 = parse_subscription(b64)
+        self.assertEqual(len(parsed_b64), len(uris))
+
+    def test_singbox_json_subscription(self) -> None:
+        payload = {
+            "outbounds": [
+                {"type": "direct", "tag": "direct"},
+                {
+                    "type": "anytls",
+                    "tag": "SG-AnyTLS",
+                    "server": "sg.example.com",
+                    "server_port": 443,
+                    "password": "pw",
+                    "detour": "upstream-missing",
+                    "tls": {"enabled": True, "server_name": "sg.example.com"},
+                },
+            ]
+        }
+        nodes = parse_subscription(json.dumps(payload))
+        self.assertEqual(len(nodes), 1)
+        self.assertEqual(nodes[0].protocol, "anytls")
+        self.assertEqual(nodes[0].remark, "SG-AnyTLS")
+        self.assertNotIn("tag", nodes[0].outbound)
+        self.assertNotIn("detour", nodes[0].outbound)
+
+    @unittest.skipUnless(HAS_YAML, "PyYAML not installed in host environment")
+    def test_clash_yaml_subscription(self) -> None:
+        clash_yaml = f"""
+proxies:
+  - name: "US-VLESS-Reality"
+    type: vless
+    server: reality.example.com
+    port: 443
+    uuid: {SAMPLE_UUID}
+    tls: true
+    servername: www.apple.com
+    flow: xtls-rprx-vision
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: {SAMPLE_PBK}
+      short-id: aabbccdd
+  - name: "JP-Hy2"
+    type: hysteria2
+    server: jp.example.com
+    port: 443
+    password: secret
+    sni: www.bing.com
+    skip-cert-verify: true
+    obfs: salamander
+    obfs-password: obfs
+  - name: "HK-AnyTLS"
+    type: anytls
+    server: hk.example.com
+    port: 8443
+    password: secret
+    sni: hk.example.com
+  - name: "SG-TUIC"
+    type: tuic
+    server: sg.example.com
+    port: 443
+    uuid: {SAMPLE_UUID}
+    password: secret
+    congestion-controller: bbr
+    udp-relay-mode: native
+  - name: "TW-Trojan"
+    type: trojan
+    server: tw.example.com
+    port: 443
+    password: secret
+    network: ws
+    ws-opts:
+      path: /ws
+      headers:
+        Host: tw.example.com
+  - name: "DE-VMess"
+    type: vmess
+    server: de.example.com
+    port: 443
+    uuid: {SAMPLE_UUID}
+    alterId: 0
+    cipher: auto
+    tls: true
+    network: grpc
+    grpc-opts:
+      grpc-service-name: gun
+  - name: "UK-SS"
+    type: ss
+    server: uk.example.com
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+    plugin: obfs
+    plugin-opts:
+      mode: tls
+      host: bing.com
+"""
+        nodes = parse_subscription(clash_yaml)
+        self.assertEqual(len(nodes), 7)
+        by_proto = {n.protocol: n for n in nodes}
+        self.assertEqual(by_proto["vless"].outbound["tls"]["reality"]["short_id"], "aabbccdd")
+        self.assertEqual(by_proto["hysteria2"].outbound["obfs"]["type"], "salamander")
+        self.assertEqual(by_proto["tuic"].outbound["congestion_control"], "bbr")
+        self.assertEqual(by_proto["trojan"].outbound["transport"]["type"], "ws")
+        self.assertEqual(by_proto["vmess"].outbound["transport"]["service_name"], "gun")
+        self.assertEqual(by_proto["shadowsocks"].outbound["plugin_opts"], "obfs=tls;obfs-host=bing.com")
+
+
+class TestSelectionAndCache(unittest.TestCase):
+    def test_select_filters_and_priority(self) -> None:
+        nodes = [
+            ParsedNode(protocol="anytls", remark="剩余流量：50GB", outbound={"type": "anytls", "server": "x", "server_port": 1}),
+            ParsedNode(protocol="vmess", remark="US-VMess", outbound={"type": "vmess", "server": "x", "server_port": 2}),
+            ParsedNode(protocol="vless", remark="US-VLESS", outbound={"type": "vless", "server": "x", "server_port": 3}),
+            ParsedNode(protocol="vless", remark="JP-VLESS", outbound={"type": "vless", "server": "x", "server_port": 4}),
+        ]
+        region = {
+            "tag": "jp",
+            "protocols": ["anytls", "vless", "vmess"],
+            "node_regex": r"^JP-",
+            "exclude_regex": r"(?i)(剩余流量|expire)",
+        }
+        chosen = select_node_for_region(nodes, region)
+        self.assertEqual(chosen.remark, "JP-VLESS")
+
+    def test_cache_fallback_when_fetch_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            sub_file = tmp_path / "sub.txt"
+            cache_dir = tmp_path / "cache"
+            sub_file.write_text(_sample_uris()["anytls"] + "\n", encoding="utf-8")
+
+            nodes, used_cache = fetch_region_nodes(
+                tag="us",
+                sub_url=sub_file.as_uri(),
+                cache_dir=cache_dir,
+            )
+            self.assertFalse(used_cache)
+            self.assertEqual(len(nodes), 1)
+
+            # Remove source file and verify fallback succeeds from cache
+            sub_file.unlink()
+            nodes2, used_cache2 = fetch_region_nodes(
+                tag="us",
+                sub_url=sub_file.as_uri(),
+                cache_dir=cache_dir,
+            )
+            self.assertTrue(used_cache2)
+            self.assertEqual(nodes2[0].remark, nodes[0].remark)
+
+
+class TestSingBoxValidation(unittest.TestCase):
+    def test_all_protocols_pass_sing_box_check(self) -> None:
+        sb_bin = get_sing_box_bin()
+        if not sb_bin.exists():
+            self.skipTest(f"sing-box binary not found at {sb_bin}")
+
+        uris = _sample_uris()
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            sub_path = data_dir / "all.txt"
+            # Strip plugin from ss URI for sing-box check compatibility (obfs-local requires external binary/built-in check varies)
+            lines = [
+                uris["anytls"],
+                uris["vless_reality"],
+                uris["hy2"],
+                uris["tuic"],
+                uris["trojan"],
+                uris["vmess"],
+                uris["ss_legacy"],
+            ]
+            sub_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            proto_order = ["anytls", "vless", "hysteria2", "tuic", "trojan", "vmess", "shadowsocks"]
+            regions = []
+            for idx, proto in enumerate(proto_order, start=1):
+                regions.append(
+                    {
+                        "tag": f"r{idx}",
+                        "remark": f"relay-{proto}",
+                        "lan_port": 20810 + idx,
+                        "sub_url": sub_path.as_uri(),
+                        "protocols": [proto],
+                    }
+                )
+
+            settings = {
+                "domain": "relay.example.com",
+                "sni": "www.apple.com",
+                "public_vless_port": 20820,
+                "sub_port": 20880,
+                "lan_auto_port": 20810,
+                "lan_auto_remark": "relay-auto",
+                "regions": regions,
+            }
+            (data_dir / "settings.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
+
+            res = sync_once(data_dir, sb_bin)
+            self.assertTrue(res.changed)
+            self.assertTrue((data_dir / "config.json").is_file())
+            self.assertTrue((data_dir / "sub.txt").is_file())
+            self.assertTrue((data_dir / "share_links.txt").is_file())
+            self.assertEqual(oct((data_dir / "config.json").stat().st_mode & 0o777), "0o600")
+
+            # Re-sync without change must report changed=False
+            res2 = sync_once(data_dir, sb_bin)
+            self.assertFalse(res2.changed)
+
+            # Verify sing-box check explicitly exits 0
+            proc = subprocess.run(
+                [str(sb_bin), "check", "-c", str(data_dir / "config.json")],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"{proc.stdout}\n{proc.stderr}")
+
+
+if __name__ == "__main__":
+    unittest.main()

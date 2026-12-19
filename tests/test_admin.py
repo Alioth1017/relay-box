@@ -1,0 +1,282 @@
+"""Unit and HTTP integration tests for the Web Admin authentication and REST API."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import subprocess
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from app.admin_auth import ensure_admin_credentials
+from app.admin_server import create_server
+from app.settings import get_sing_box_bin
+
+HAS_SEGNO = importlib.util.find_spec("segno") is not None
+
+
+class _AdminClient:
+    def __init__(self, base_url: str) -> None:
+        self.base_url = base_url
+        self.cookie = ""
+        self.csrf = ""
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        body: dict | None = None,
+        *,
+        csrf_override: str | None = None,
+        include_cookie: bool = True,
+    ) -> tuple[int, dict, dict[str, str]]:
+        headers: dict[str, str] = {}
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        if include_cookie and self.cookie:
+            headers["Cookie"] = self.cookie
+        if method != "GET":
+            token = self.csrf if csrf_override is None else csrf_override
+            if token:
+                headers["X-CSRF-Token"] = token
+        req = urllib.request.Request(
+            f"{self.base_url}{path}", data=data, headers=headers, method=method
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(req, timeout=10) as resp:
+                raw = resp.read().decode("utf-8")
+                set_cookie = resp.headers.get("Set-Cookie", "")
+                if set_cookie:
+                    self.cookie = set_cookie.split(";", 1)[0]
+                return int(resp.status), (json.loads(raw) if raw.startswith("{") else {"_raw": raw}), dict(resp.headers)
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode("utf-8", errors="replace")
+            try:
+                parsed = json.loads(raw)
+            except Exception:
+                parsed = {"_raw": raw}
+            return int(exc.code), parsed, dict(exc.headers)
+
+
+class TestAdminServer(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data_dir = Path(self.tmp.name)
+        self.sb_bin = get_sing_box_bin()
+        self._old_pw = os.environ.pop("ADMIN_PASSWORD", None)
+        ensure_admin_credentials(self.data_dir)
+        self.initial_pw = (self.data_dir / "admin_password.txt").read_text(encoding="utf-8").strip()
+
+        self.server = create_server(self.data_dir, self.sb_bin, host="127.0.0.1", port=0)
+        port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.client = _AdminClient(f"http://127.0.0.1:{port}")
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=3)
+        if self._old_pw is not None:
+            os.environ["ADMIN_PASSWORD"] = self._old_pw
+        else:
+            os.environ.pop("ADMIN_PASSWORD", None)
+        self.tmp.cleanup()
+
+    def _login(self) -> None:
+        code, data, _ = self.client.request("POST", "/api/login", {"password": self.initial_pw})
+        self.assertEqual(code, 200, msg=data)
+        self.assertTrue(data["authenticated"])
+        self.client.csrf = data["csrf_token"]
+
+    def test_auth_csrf_and_static(self) -> None:
+        # Static HTML served
+        code, data, headers = self.client.request("GET", "/", include_cookie=False)
+        self.assertEqual(code, 200)
+        self.assertIn("sing-box Relay", data["_raw"])
+        self.assertEqual(headers.get("X-Frame-Options"), "DENY")
+
+        # Setup mode reported on /api/me before login
+        code, me, _ = self.client.request("GET", "/api/me")
+        self.assertEqual(code, 200)
+        self.assertFalse(me["authenticated"])
+        self.assertTrue(me["setup_mode"])
+
+        # Unauthenticated API denied
+        code, _, _ = self.client.request("GET", "/api/settings")
+        self.assertEqual(code, 401)
+
+        # Wrong password denied
+        code, _, _ = self.client.request("POST", "/api/login", {"password": "wrong"})
+        self.assertEqual(code, 401)
+
+        # Login succeeds with generated password
+        self._login()
+        self.assertIn("relay_session=", self.client.cookie)
+
+        # Missing CSRF rejected on mutating request
+        code, _, _ = self.client.request("POST", "/api/sync", {}, csrf_override="")
+        self.assertEqual(code, 403)
+
+        # Logout clears session
+        code, _, _ = self.client.request("POST", "/api/logout", {})
+        self.assertEqual(code, 200)
+        self.assertTrue(self.client.cookie.endswith("="))
+
+    def test_env_password_override(self) -> None:
+        os.environ["ADMIN_PASSWORD"] = "EnvSecret123!"
+        code, _, _ = self.client.request("POST", "/api/login", {"password": self.initial_pw})
+        self.assertEqual(code, 401)
+        code, data, _ = self.client.request("POST", "/api/login", {"password": "EnvSecret123!"})
+        self.assertEqual(code, 200, msg=data)
+
+    def test_rate_limit(self) -> None:
+        for _ in range(10):
+            code, _, _ = self.client.request("POST", "/api/login", {"password": "bad"})
+            self.assertEqual(code, 401)
+        code, _, _ = self.client.request("POST", "/api/login", {"password": self.initial_pw})
+        self.assertEqual(code, 429)
+
+    def test_preview_settings_rollback_export_rotate_and_tls(self) -> None:
+        if not self.sb_bin.exists():
+            self.skipTest(f"sing-box binary not found at {self.sb_bin}")
+
+        self._login()
+        sub_file = self.data_dir / "us.txt"
+        sub_file.write_text(
+            "anytls://testpw@192.0.2.20:8443?sni=us.example.com&insecure=1#剩余流量：10GB\n"
+            "anytls://realpw@192.0.2.21:8443?sni=us.example.com&insecure=1#US-Main\n",
+            encoding="utf-8",
+        )
+
+        # Preview selects US-Main and skips banner node without creating settings.json
+        code, prev, _ = self.client.request(
+            "POST",
+            "/api/subscriptions/preview",
+            {"sub_url": sub_file.as_uri(), "protocols": ["anytls"]},
+        )
+        self.assertEqual(code, 200, msg=prev)
+        self.assertEqual(prev["format"], "uri-plain")
+        self.assertEqual(prev["selected_node"]["remark"], "US-Main")
+        self.assertFalse((self.data_dir / "settings.json").exists())
+
+        # Valid initial save exits setup mode
+        good_settings = {
+            "domain": "relay.example.com",
+            "sni": "www.apple.com",
+            "public_vless_port": 20820,
+            "sub_port": 20880,
+            "lan_auto_port": 20810,
+            "lan_auto_remark": "relay-auto",
+            "regions": [
+                {
+                    "tag": "us",
+                    "remark": "relay-US",
+                    "lan_port": 20811,
+                    "sub_url": sub_file.as_uri(),
+                    "protocols": ["anytls"],
+                }
+            ],
+        }
+        code, saved, _ = self.client.request("PUT", "/api/settings", {"settings": good_settings})
+        self.assertEqual(code, 200, msg=saved)
+        self.assertTrue(saved["exited_setup_mode"])
+        self.assertTrue((self.data_dir / "config.json").is_file())
+
+        # Invalid update rolls back and leaves settings.json intact
+        bad_settings = json.loads(json.dumps(good_settings))
+        bad_settings["regions"][0]["sub_url"] = (self.data_dir / "missing.txt").as_uri()
+        bad_settings["domain"] = "broken.example.com"
+        code, err_resp, _ = self.client.request("PUT", "/api/settings", {"settings": bad_settings})
+        self.assertEqual(code, 400, msg=err_resp)
+        persisted = json.loads((self.data_dir / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(persisted["domain"], "relay.example.com")
+
+        # Update LAN auth
+        code, auth_res, _ = self.client.request(
+            "PUT", "/api/auth", {"users": [{"username": "alice", "password": "strongpassword123"}]}
+        )
+        self.assertEqual(code, 200, msg=auth_res)
+
+        # Export must NEVER expose private_key
+        code, export_data, _ = self.client.request("GET", "/api/export")
+        self.assertEqual(code, 200, msg=export_data)
+        self.assertTrue(export_data["ready"])
+        self.assertNotIn("private_key", json.dumps(export_data))
+        if HAS_SEGNO:
+            self.assertIn("<svg", export_data["public_sub_qr_svg"] or "")
+        old_sub_url = export_data["public_sub_url"]
+
+        # Rotate sub_token changes exported URL
+        code, rot, _ = self.client.request("POST", "/api/public-inbound/rotate", {"target": "sub_token"})
+        self.assertEqual(code, 200, msg=rot)
+        code, export_data2, _ = self.client.request("GET", "/api/export")
+        self.assertEqual(code, 200)
+        self.assertNotEqual(export_data2["public_sub_url"], old_sub_url)
+
+        # AliDNS creds saved 0600 and masked on GET
+        code, ali, _ = self.client.request(
+            "PUT", "/api/tls/alidns", {"ali_key": "DUMMY_ALI_KEY_001", "ali_secret": "DUMMY_ALI_SECRET_001"}
+        )
+        self.assertEqual(code, 200, msg=ali)
+        self.assertEqual(oct((self.data_dir / "alidns.env").stat().st_mode & 0o777), "0o600")
+        code, tls_info, _ = self.client.request("GET", "/api/tls")
+        self.assertEqual(code, 200)
+        self.assertTrue(tls_info["alidns"]["configured"])
+        self.assertNotIn("DUMMY_ALI_KEY_001", json.dumps(tls_info))
+
+        # Invalid TLS upload rejected
+        code, _, _ = self.client.request(
+            "PUT",
+            "/api/tls/upload",
+            {"fullchain_pem": "-----BEGIN CERTIFICATE-----\nbad\n", "privkey_pem": "-----BEGIN PRIVATE KEY-----\nbad\n"},
+        )
+        self.assertEqual(code, 400)
+
+        # Valid self-signed cert pair accepted with proper permissions
+        cert_file = self.data_dir / "tmp_fullchain.pem"
+        key_file = self.data_dir / "tmp_privkey.pem"
+        subprocess.run(
+            [
+                "openssl",
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-keyout",
+                str(key_file),
+                "-out",
+                str(cert_file),
+                "-days",
+                "1",
+                "-subj",
+                "/CN=relay.example.com",
+            ],
+            check=True,
+            capture_output=True,
+        )
+        code, up_res, _ = self.client.request(
+            "PUT",
+            "/api/tls/upload",
+            {
+                "fullchain_pem": cert_file.read_text(encoding="utf-8"),
+                "privkey_pem": key_file.read_text(encoding="utf-8"),
+            },
+        )
+        self.assertEqual(code, 200, msg=up_res)
+        self.assertTrue(up_res["cert"]["installed"])
+        self.assertEqual(oct((self.data_dir / "certs" / "fullchain.pem").stat().st_mode & 0o777), "0o644")
+        self.assertEqual(oct((self.data_dir / "certs" / "privkey.pem").stat().st_mode & 0o777), "0o600")
+
+
+if __name__ == "__main__":
+    unittest.main()

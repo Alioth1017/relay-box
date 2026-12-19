@@ -1,0 +1,503 @@
+"""Build and validate sing-box 1.14 relay configuration and client subscription files."""
+
+from __future__ import annotations
+
+import base64
+import copy
+import hashlib
+import json
+import os
+import re
+import secrets
+import string
+import subprocess
+import tempfile
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote, urlencode
+
+from app.fetcher import fetch_region_nodes
+from app.parsers.models import ParsedNode
+from app.settings import load_settings
+
+PUBLIC_INBOUND_TAG = "in-vless-public"
+
+
+@dataclass
+class SyncResult:
+    """Summary returned by sync_once()."""
+
+    changed: bool
+    config_path: Path
+    sub_path: Path
+    share_links_path: Path
+    users: list[dict[str, str]]
+    selected_nodes: dict[str, ParsedNode]
+    cache_fallback_tags: list[str]
+    public_cfg: dict[str, Any]
+    regions: list[dict[str, Any]]
+    settings: dict[str, Any]
+    user_order: list[str]
+
+
+def write_secure_file(path: Path, data: str) -> None:
+    """Write text atomically to path with 0600 permissions."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        os.chmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(data)
+        os.replace(tmp_path, path)
+        os.chmod(path, 0o600)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def load_or_create_auth(auth_path: Path) -> list[dict[str, str]]:
+    """Load inbound auth users from auth.json, or generate default credentials."""
+    if not auth_path.exists():
+        alphabet = string.ascii_letters + string.digits
+        password = "".join(secrets.choice(alphabet) for _ in range(20))
+        payload = {"users": [{"username": "relay", "password": password}]}
+        write_secure_file(auth_path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+    else:
+        os.chmod(auth_path, 0o600)
+        payload = json.loads(auth_path.read_text(encoding="utf-8"))
+
+    users = payload.get("users")
+    if not isinstance(users, list) or not users:
+        raise ValueError(f"{auth_path} must contain a non-empty 'users' list")
+
+    validated: list[dict[str, str]] = []
+    for idx, entry in enumerate(users):
+        if not isinstance(entry, dict):
+            raise ValueError(f"{auth_path} users[{idx}] must be an object")
+        username = entry.get("username")
+        password = entry.get("password")
+        if not isinstance(username, str) or not username or not isinstance(password, str) or not password:
+            raise ValueError(f"{auth_path} users[{idx}] must have non-empty string 'username' and 'password'")
+        validated.append({"username": username, "password": password})
+    return validated
+
+
+def generate_reality_keypair(sing_box_bin: Path) -> tuple[str, str]:
+    """Generate a Reality X25519 keypair via sing-box CLI."""
+    if not sing_box_bin.exists():
+        raise FileNotFoundError(f"sing-box binary not found: {sing_box_bin}")
+    proc = subprocess.run(
+        [str(sing_box_bin), "generate", "reality-keypair"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"sing-box generate reality-keypair failed: {proc.stderr}")
+
+    priv = ""
+    pub = ""
+    for line in proc.stdout.splitlines():
+        if line.startswith("PrivateKey:"):
+            priv = line.split(":", 1)[1].strip()
+        elif line.startswith("PublicKey:"):
+            pub = line.split(":", 1)[1].strip()
+    if not priv or not pub:
+        raise RuntimeError(f"Unexpected reality-keypair output: {proc.stdout!r}")
+    return priv, pub
+
+
+def load_or_create_public_inbound(
+    path: Path,
+    sing_box_bin: Path,
+    settings: dict[str, Any],
+    user_order: list[str],
+) -> dict[str, Any]:
+    """Load persistent VLESS-Reality settings while syncing non-secret settings and new region UUIDs."""
+    domain = str(settings["domain"])
+    vless_port = int(settings["public_vless_port"])
+    sub_port = int(settings["sub_port"])
+    sni = str(settings["sni"])
+
+    if not path.exists():
+        priv, pub = generate_reality_keypair(sing_box_bin)
+        alphabet = string.ascii_letters + string.digits
+        payload: dict[str, Any] = {
+            "domain": domain,
+            "vless_port": vless_port,
+            "sub_port": sub_port,
+            "sub_token": "".join(secrets.choice(alphabet) for _ in range(32)),
+            "sni": sni,
+            "private_key": priv,
+            "public_key": pub,
+            "short_id": secrets.token_hex(4),
+            "users": {name: str(uuid.uuid4()) for name in user_order},
+        }
+        write_secure_file(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+        return payload
+
+    os.chmod(path, 0o600)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    for key in ("sub_token", "private_key", "public_key", "short_id", "users"):
+        if key not in payload or not payload[key]:
+            raise ValueError(f"{path} missing required field: {key}")
+
+    users = payload["users"]
+    if not isinstance(users, dict):
+        raise ValueError(f"{path} 'users' must be an object")
+
+    changed = False
+    for key, val in (("domain", domain), ("vless_port", vless_port), ("sub_port", sub_port), ("sni", sni)):
+        if payload.get(key) != val:
+            payload[key] = val
+            changed = True
+
+    for name in user_order:
+        if not isinstance(users.get(name), str) or not users[name]:
+            users[name] = str(uuid.uuid4())
+            changed = True
+
+    if changed:
+        write_secure_file(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+    return payload
+
+
+def select_node_for_region(nodes: list[ParsedNode], region: dict[str, Any]) -> ParsedNode:
+    """Filter out unwanted/non-matching nodes and pick the first node matching protocol priority."""
+    exclude_pattern = str(region.get("exclude_regex") or "")
+    include_pattern = str(region.get("node_regex") or "")
+    exclude_re = re.compile(exclude_pattern) if exclude_pattern else None
+    include_re = re.compile(include_pattern) if include_pattern else None
+
+    filtered: list[ParsedNode] = []
+    for node in nodes:
+        if exclude_re and exclude_re.search(node.remark):
+            continue
+        if include_re and not include_re.search(node.remark):
+            continue
+        filtered.append(node)
+
+    if not filtered:
+        raise RuntimeError(
+            f"No nodes matched filters for region '{region['tag']}' "
+            f"(total={len(nodes)}, node_regex={include_pattern!r}, exclude_regex={exclude_pattern!r})"
+        )
+
+    protocols = [str(p).lower() for p in region.get("protocols", [])]
+    for proto in protocols:
+        for node in filtered:
+            if node.protocol.lower() == proto:
+                return node
+
+    available = sorted({n.protocol for n in filtered})
+    raise RuntimeError(
+        f"No node matched allowed protocols {protocols} for region '{region['tag']}' "
+        f"(available after filter: {available})"
+    )
+
+
+def build_config(
+    users: list[dict[str, str]],
+    selected_nodes: dict[str, ParsedNode],
+    public_cfg: dict[str, Any],
+    regions: list[dict[str, Any]],
+    settings: dict[str, Any],
+    user_order: list[str],
+) -> dict[str, Any]:
+    """Build a sing-box 1.14 multi-port LAN + single-port VLESS-Reality relay configuration."""
+    auto_port = int(settings["lan_auto_port"])
+    auto_inbound_tag = "in-auto"
+    inbounds: list[dict[str, Any]] = [
+        {
+            "type": "mixed",
+            "tag": auto_inbound_tag,
+            "listen": "0.0.0.0",
+            "listen_port": auto_port,
+            "users": users,
+        }
+    ]
+    outbounds: list[dict[str, Any]] = []
+    route_rules: list[dict[str, Any]] = [
+        {"action": "sniff"},
+        {"ip_is_private": True, "outbound": "direct"},
+    ]
+
+    for region in regions:
+        tag = str(region["tag"])
+        inbound_tag = str(region["inbound_tag"])
+        node = selected_nodes[tag]
+
+        outbound = copy.deepcopy(node.outbound)
+        outbound["tag"] = tag
+        outbound.pop("detour", None)
+
+        inbounds.append(
+            {
+                "type": "mixed",
+                "tag": inbound_tag,
+                "listen": "0.0.0.0",
+                "listen_port": int(region["lan_port"]),
+                "users": users,
+            }
+        )
+        outbounds.append(outbound)
+        route_rules.append({"inbound": [inbound_tag], "outbound": tag})
+
+    public_users_map = public_cfg["users"]
+    assert isinstance(public_users_map, dict)
+    public_sni = str(public_cfg["sni"])
+    inbounds.append(
+        {
+            "type": "vless",
+            "tag": PUBLIC_INBOUND_TAG,
+            "listen": "0.0.0.0",
+            "listen_port": int(public_cfg["vless_port"]),
+            "users": [
+                {
+                    "name": name,
+                    "uuid": str(public_users_map[name]),
+                    "flow": "xtls-rprx-vision",
+                }
+                for name in user_order
+            ],
+            "tls": {
+                "enabled": True,
+                "server_name": public_sni,
+                "reality": {
+                    "enabled": True,
+                    "handshake": {"server": public_sni, "server_port": 443},
+                    "private_key": str(public_cfg["private_key"]),
+                    "short_id": [str(public_cfg["short_id"])],
+                },
+            },
+        }
+    )
+
+    outbounds.extend(
+        [
+            {
+                "type": "urltest",
+                "tag": "auto",
+                "outbounds": [str(r["tag"]) for r in regions],
+                "url": "https://www.gstatic.com/generate_204",
+                "interval": "3m",
+                "tolerance": 50,
+            },
+            {"type": "direct", "tag": "direct"},
+        ]
+    )
+
+    route_rules.append({"inbound": [auto_inbound_tag], "outbound": "auto"})
+    for region in regions:
+        tag = str(region["tag"])
+        route_rules.append({"inbound": [PUBLIC_INBOUND_TAG], "auth_user": [tag], "outbound": tag})
+    route_rules.append({"inbound": [PUBLIC_INBOUND_TAG], "auth_user": ["auto"], "outbound": "auto"})
+
+    return {
+        "log": {"level": "info", "timestamp": True},
+        "dns": {
+            "servers": [{"type": "local", "tag": "local-dns"}],
+            "final": "local-dns",
+        },
+        "inbounds": inbounds,
+        "outbounds": outbounds,
+        "route": {
+            "default_domain_resolver": "local-dns",
+            "rules": route_rules,
+            "final": "auto",
+        },
+    }
+
+
+def generate_subscription_files(
+    data_dir: Path,
+    public_cfg: dict[str, Any],
+    regions: list[dict[str, Any]],
+    settings: dict[str, Any],
+    user_order: list[str],
+) -> tuple[Path, Path]:
+    """Write v2rayN VLESS-Reality share links and Base64 subscription file."""
+    domain = str(public_cfg["domain"])
+    port = int(public_cfg["vless_port"])
+    sni = str(public_cfg["sni"])
+    pbk = str(public_cfg["public_key"])
+    sid = str(public_cfg["short_id"])
+    users_map = public_cfg["users"]
+    assert isinstance(users_map, dict)
+
+    remark_map = {"auto": str(settings["lan_auto_remark"])}
+    for region in regions:
+        remark_map[str(region["tag"])] = str(region["remark"])
+
+    query = urlencode(
+        {
+            "encryption": "none",
+            "flow": "xtls-rprx-vision",
+            "security": "reality",
+            "sni": sni,
+            "fp": "chrome",
+            "pbk": pbk,
+            "sid": sid,
+            "type": "tcp",
+        }
+    )
+
+    links = [
+        f"vless://{users_map[name]}@{domain}:{port}?{query}#{quote(remark_map[name])}"
+        for name in user_order
+    ]
+    plain_text = "\n".join(links) + "\n"
+    b64_text = base64.b64encode(plain_text.encode("utf-8")).decode("ascii") + "\n"
+
+    sub_path = data_dir / "sub.txt"
+    share_links_path = data_dir / "share_links.txt"
+    write_secure_file(share_links_path, plain_text)
+    write_secure_file(sub_path, b64_text)
+    return sub_path, share_links_path
+
+
+def validate_and_write_config(
+    config: dict[str, Any],
+    config_path: Path,
+    sing_box_bin: Path,
+) -> bool:
+    """Validate config via `sing-box check`, compare SHA-256, and atomically write if changed."""
+    if not sing_box_bin.exists():
+        raise FileNotFoundError(f"sing-box binary not found: {sing_box_bin}")
+
+    serialized = json.dumps(config, indent=2, ensure_ascii=False) + "\n"
+    new_hash = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+    old_hash = (
+        hashlib.sha256(config_path.read_bytes()).hexdigest()
+        if config_path.is_file()
+        else ""
+    )
+
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".config.", suffix=".json", dir=str(config_path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        os.chmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(serialized)
+        proc = subprocess.run(
+            [str(sing_box_bin), "check", "-c", str(tmp_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"sing-box check failed (exit {proc.returncode}):\n{proc.stdout}{proc.stderr}"
+            )
+        if new_hash == old_hash:
+            tmp_path.unlink(missing_ok=True)
+            os.chmod(config_path, 0o600)
+            return False
+        os.replace(tmp_path, config_path)
+        os.chmod(config_path, 0o600)
+        return True
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def sync_once(
+    data_dir: Path,
+    sing_box_bin: Path,
+    *,
+    strict_tags: set[str] | None = None,
+) -> SyncResult:
+    """Fetch subscriptions for all configured regions, build/validate config.json, and write sub files.
+
+    If `strict_tags` is provided, falling back to cache for any tag in that set raises RuntimeError.
+    """
+    settings_path = data_dir / "settings.json"
+    auth_path = data_dir / "auth.json"
+    public_path = data_dir / "public_inbound.json"
+    config_path = data_dir / "config.json"
+    cache_dir = data_dir / "cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    settings = load_settings(settings_path)
+    regions: list[dict[str, Any]] = settings["regions"]
+    user_order = ["auto", *(str(r["tag"]) for r in regions)]
+
+    users = load_or_create_auth(auth_path)
+    public_cfg = load_or_create_public_inbound(public_path, sing_box_bin, settings, user_order)
+
+    selected_nodes: dict[str, ParsedNode] = {}
+    cache_fallback_tags: list[str] = []
+    url_memo: dict[str, list[ParsedNode]] = {}
+
+    for region in regions:
+        tag = str(region["tag"])
+        nodes, used_cache = fetch_region_nodes(
+            tag=tag,
+            sub_url=str(region["sub_url"]),
+            cache_dir=cache_dir,
+            timeout=int(settings["fetch_timeout_seconds"]),
+            user_agent=str(settings["fetch_user_agent"]),
+            proxy_url=str(settings["fetch_proxy"]),
+            url_memo=url_memo,
+        )
+        if used_cache:
+            if strict_tags and tag in strict_tags:
+                raise RuntimeError(
+                    f"无法拉取地区 '{tag}' 的新订阅链接，请先检查链接有效性后再保存"
+                )
+            cache_fallback_tags.append(tag)
+        selected_nodes[tag] = select_node_for_region(nodes, region)
+
+    config = build_config(users, selected_nodes, public_cfg, regions, settings, user_order)
+    changed = validate_and_write_config(config, config_path, sing_box_bin)
+    sub_path, share_links_path = generate_subscription_files(
+        data_dir, public_cfg, regions, settings, user_order
+    )
+
+    return SyncResult(
+        changed=changed,
+        config_path=config_path,
+        sub_path=sub_path,
+        share_links_path=share_links_path,
+        users=users,
+        selected_nodes=selected_nodes,
+        cache_fallback_tags=cache_fallback_tags,
+        public_cfg=public_cfg,
+        regions=regions,
+        settings=settings,
+        user_order=user_order,
+    )
+
+
+def print_summary(result: SyncResult) -> None:
+    """Print non-secret summary of generated inbound/outbound mapping."""
+    usernames = ", ".join(u["username"] for u in result.users)
+    auto_port = int(result.settings["lan_auto_port"])
+    state_label = "updated" if result.changed else "unchanged"
+    print(f"Synced {result.config_path} ({state_label}, LAN auth users: {len(result.users)} [{usernames}])")
+    print(f"{'Port':<8} {'Inbound':<15} {'Outbound':<12} {'Protocol':<12} {'Upstream':<26} {'Remarks'}")
+    print("-" * 96)
+    print(
+        f"{auto_port:<8} {'in-auto':<15} {'auto':<12} {'urltest':<12} "
+        f"{f'urltest({len(result.regions)} regions)':<26} Auto fastest"
+    )
+    for region in result.regions:
+        tag = str(region["tag"])
+        node = result.selected_nodes[tag]
+        upstream = f"{node.outbound['server']}:{node.outbound['server_port']}"
+        cache_mark = " [cached]" if tag in result.cache_fallback_tags else ""
+        print(
+            f"{region['lan_port']:<8} {region['inbound_tag']:<15} {tag:<12} "
+            f"{node.protocol:<12} {upstream:<26} {node.remark}{cache_mark}"
+        )
+    print("-" * 96)
+    pub = result.public_cfg
+    print(
+        f"Public VLESS-Reality inbound: 0.0.0.0:{pub['vless_port']} "
+        f"(domain={pub['domain']}, sni={pub['sni']}, users={','.join(result.user_order)})"
+    )
+    print(f"Generated subscription files: {result.sub_path}, {result.share_links_path}")

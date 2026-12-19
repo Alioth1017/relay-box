@@ -1,0 +1,284 @@
+"""Portable settings loading, validation, and runtime path resolution."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+DEFAULT_PROTOCOLS = [
+    "anytls",
+    "vless",
+    "hysteria2",
+    "tuic",
+    "trojan",
+    "vmess",
+    "shadowsocks",
+]
+
+DEFAULT_EXCLUDE_REGEX = (
+    r"(?i)(剩余流量|套餐到期|过期时间|官网|重置|流量重置|expire|traffic|notice)"
+)
+
+PROTOCOL_ALIASES = {
+    "hy2": "hysteria2",
+    "hysteria": "hysteria2",
+    "ss": "shadowsocks",
+    "shadowsocks2022": "shadowsocks",
+}
+
+TAG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+RESERVED_TAGS = {"auto", "direct", "block", "dns", "dns-out"}
+
+
+def normalize_protocol_name(name: str) -> str:
+    """Normalize protocol alias to canonical sing-box outbound type."""
+    lowered = name.strip().lower()
+    return PROTOCOL_ALIASES.get(lowered, lowered)
+
+
+def get_data_dir(cli_override: Path | None = None) -> Path:
+    """Resolve runtime data directory path."""
+    if cli_override is not None:
+        return cli_override.expanduser().resolve()
+    env_dir = os.environ.get("RELAY_DATA_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser().resolve()
+    docker_default = Path("/data")
+    if docker_default.exists():
+        return docker_default
+    return (REPO_ROOT / "data").resolve()
+
+
+def get_sing_box_bin() -> Path:
+    """Resolve sing-box binary path."""
+    env_bin = os.environ.get("SING_BOX_BIN", "").strip()
+    if env_bin:
+        return Path(env_bin).expanduser()
+    found = shutil.which("sing-box")
+    if found:
+        return Path(found)
+    usr_local = Path("/usr/local/bin/sing-box")
+    if usr_local.exists():
+        return usr_local
+    return REPO_ROOT / "bin" / "sing-box"
+
+
+def get_admin_enabled() -> bool:
+    """Return whether the embedded Web Admin console is enabled."""
+    val = os.environ.get("ADMIN_ENABLED", "true").strip().lower()
+    return val not in {"0", "false", "no", "off"}
+
+
+def get_admin_port() -> int:
+    """Resolve Web Admin listen port from environment (default 20890)."""
+    raw = os.environ.get("ADMIN_PORT", "20890").strip()
+    return _parse_port(raw or 20890, "ADMIN_PORT")
+
+
+def _parse_port(value: Any, label: str) -> int:
+    try:
+        port = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} must be a valid integer port, got {value!r}") from exc
+    if not (1 <= port <= 65535):
+        raise ValueError(f"{label} must be between 1 and 65535, got {port}")
+    return port
+
+
+def _validate_regex(pattern: str, label: str) -> str:
+    if pattern:
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            raise ValueError(f"{label} is not a valid regular expression: {exc}") from exc
+    return pattern
+
+
+def default_settings_template() -> dict[str, Any]:
+    """Return a clean starter settings dict for Web Setup Mode."""
+    return {
+        "domain": "relay.example.com",
+        "sni": "www.apple.com",
+        "public_vless_port": 20820,
+        "sub_port": 20880,
+        "lan_auto_port": 20810,
+        "lan_auto_remark": "relay-自动测速",
+        "acme_email": "admin@example.com",
+        "sync_interval_minutes": 60,
+        "fetch_timeout_seconds": 15,
+        "fetch_user_agent": "v2rayN/7.0",
+        "fetch_proxy": "",
+        "default_protocols": list(DEFAULT_PROTOCOLS),
+        "default_sub_url": "",
+        "default_exclude_regex": DEFAULT_EXCLUDE_REGEX,
+        "regions": [
+            {
+                "tag": "us",
+                "remark": "relay-US",
+                "lan_port": 20811,
+                "sub_url": "",
+                "protocols": list(DEFAULT_PROTOCOLS),
+                "node_regex": "",
+                "exclude_regex": DEFAULT_EXCLUDE_REGEX,
+            }
+        ],
+    }
+
+
+def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dict[str, Any]:
+    """Validate and normalize a settings dictionary."""
+    if not isinstance(raw, dict):
+        raise ValueError(f"{source_label} must contain a JSON object")
+
+    required_str = ("domain", "sni", "lan_auto_remark")
+    for key in required_str:
+        val = str(raw.get(key) or "").strip()
+        if not val:
+            raise ValueError(f"{source_label} missing required non-empty field: {key}")
+
+    public_vless_port = _parse_port(raw.get("public_vless_port"), "public_vless_port")
+    sub_port = _parse_port(raw.get("sub_port"), "sub_port")
+    lan_auto_port = _parse_port(raw.get("lan_auto_port"), "lan_auto_port")
+
+    raw_default_protocols = raw.get("default_protocols")
+    if raw_default_protocols is None:
+        default_protocols = list(DEFAULT_PROTOCOLS)
+    elif isinstance(raw_default_protocols, list) and len(raw_default_protocols) > 0:
+        default_protocols = [
+            normalize_protocol_name(str(p)) for p in raw_default_protocols if str(p).strip()
+        ]
+        if not default_protocols:
+            raise ValueError("default_protocols must contain at least one protocol")
+    else:
+        raise ValueError("default_protocols must be a non-empty list of strings")
+
+    default_sub_url = str(raw.get("default_sub_url") or "").strip()
+    if "default_exclude_regex" in raw and raw["default_exclude_regex"] is not None:
+        default_exclude_regex = str(raw["default_exclude_regex"])
+    else:
+        default_exclude_regex = DEFAULT_EXCLUDE_REGEX
+    _validate_regex(default_exclude_regex, "default_exclude_regex")
+
+    raw_regions = raw.get("regions")
+    if not isinstance(raw_regions, list) or len(raw_regions) == 0:
+        raise ValueError(f"{source_label} must define a non-empty 'regions' list")
+
+    used_tags: set[str] = set()
+    used_ports: dict[int, str] = {}
+    for p, name in (
+        (public_vless_port, "public_vless_port"),
+        (sub_port, "sub_port"),
+        (lan_auto_port, "lan_auto_port"),
+    ):
+        if p in used_ports:
+            raise ValueError(f"Port conflict: {name} ({p}) already used by {used_ports[p]}")
+        used_ports[p] = name
+
+    regions: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw_regions):
+        if not isinstance(item, dict):
+            raise ValueError(f"regions[{idx}] must be an object")
+
+        tag = str(item.get("tag") or "").strip().lower()
+        if not tag or not TAG_RE.match(tag):
+            raise ValueError(
+                f"regions[{idx}].tag must match {TAG_RE.pattern!r}, got {item.get('tag')!r}"
+            )
+        if tag in RESERVED_TAGS:
+            raise ValueError(f"regions[{idx}].tag {tag!r} is reserved")
+        if tag in used_tags:
+            raise ValueError(f"Duplicate region tag: {tag!r}")
+        used_tags.add(tag)
+
+        lan_port = _parse_port(item.get("lan_port"), f"regions[{idx}].lan_port")
+        if lan_port in used_ports:
+            raise ValueError(
+                f"Port conflict: regions[{idx}].lan_port ({lan_port}) already used by {used_ports[lan_port]}"
+            )
+        used_ports[lan_port] = f"regions[{idx}]({tag})"
+
+        sub_url = str(item.get("sub_url") or "").strip() or default_sub_url
+        if not sub_url:
+            raise ValueError(
+                f"regions[{idx}]({tag}) requires 'sub_url' (or set top-level 'default_sub_url')"
+            )
+
+        remark = str(item.get("remark") or f"relay-{tag}").strip()
+
+        raw_protocols = item.get("protocols")
+        if raw_protocols is None:
+            protocols = list(default_protocols)
+        elif isinstance(raw_protocols, list) and len(raw_protocols) > 0:
+            protocols = [
+                normalize_protocol_name(str(p)) for p in raw_protocols if str(p).strip()
+            ]
+            if not protocols:
+                raise ValueError(f"regions[{idx}]({tag}).protocols cannot be empty")
+        else:
+            raise ValueError(f"regions[{idx}]({tag}).protocols must be a non-empty list")
+
+        node_regex = _validate_regex(
+            str(item.get("node_regex") or ""), f"regions[{idx}]({tag}).node_regex"
+        )
+        if "exclude_regex" in item and item["exclude_regex"] is not None:
+            exclude_regex = str(item["exclude_regex"])
+        else:
+            exclude_regex = default_exclude_regex
+        _validate_regex(exclude_regex, f"regions[{idx}]({tag}).exclude_regex")
+
+        regions.append(
+            {
+                "tag": tag,
+                "inbound_tag": f"in-{tag}",
+                "lan_port": lan_port,
+                "remark": remark,
+                "sub_url": sub_url,
+                "protocols": protocols,
+                "node_regex": node_regex,
+                "exclude_regex": exclude_regex,
+            }
+        )
+
+    sync_interval = int(raw.get("sync_interval_minutes", 60))
+    if sync_interval < 0:
+        raise ValueError("sync_interval_minutes must be >= 0")
+    fetch_timeout = int(raw.get("fetch_timeout_seconds", 15))
+    if fetch_timeout <= 0:
+        raise ValueError("fetch_timeout_seconds must be > 0")
+
+    domain = str(raw["domain"]).strip()
+    acme_email = str(raw.get("acme_email") or "").strip() or f"admin@{domain}"
+
+    return {
+        "domain": domain,
+        "sni": str(raw["sni"]).strip(),
+        "public_vless_port": public_vless_port,
+        "sub_port": sub_port,
+        "lan_auto_port": lan_auto_port,
+        "lan_auto_remark": str(raw["lan_auto_remark"]).strip(),
+        "acme_email": acme_email,
+        "sync_interval_minutes": sync_interval,
+        "fetch_timeout_seconds": fetch_timeout,
+        "fetch_user_agent": str(raw.get("fetch_user_agent") or "v2rayN/7.0").strip(),
+        "fetch_proxy": str(raw.get("fetch_proxy") or "").strip(),
+        "default_protocols": default_protocols,
+        "default_sub_url": default_sub_url,
+        "default_exclude_regex": default_exclude_regex,
+        "regions": regions,
+    }
+
+
+def load_settings(settings_path: Path) -> dict[str, Any]:
+    """Load and validate settings.json for subscription-based relay."""
+    if not settings_path.exists():
+        raise FileNotFoundError(
+            f"{settings_path} not found. Open the Web Admin console or copy data/settings.example.json to {settings_path}."
+        )
+    raw = json.loads(settings_path.read_text(encoding="utf-8"))
+    return validate_settings_dict(raw, source_label=str(settings_path))

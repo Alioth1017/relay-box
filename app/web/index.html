@@ -1,0 +1,510 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>sing-box Relay · 配置控制台</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <!-- Login View -->
+  <main id="login-view" class="login-shell" hidden>
+    <div class="login-card">
+      <div class="brand-lockup">
+        <span class="brand-mark" aria-hidden="true">SB</span>
+        <div>
+          <h1>sing-box Relay</h1>
+          <p class="muted">中转控制台 · 独立管理端口</p>
+        </div>
+      </div>
+
+      <div id="login-setup-banner" class="callout callout-warn" hidden>
+        <strong>首次初始化引导模式</strong>
+        <span>检测到尚未创建 <code>settings.json</code>，登录后可直接在浏览器中完成订阅配置并启动中转。</span>
+      </div>
+
+      <form id="login-form" novalidate>
+        <div class="field">
+          <label for="login-password">管理密码</label>
+          <span id="login-password-hint" class="hint">
+            未在 <code>.env</code> 指定 <code>ADMIN_PASSWORD</code> 时，初始密码位于宿主机 <code>./data/admin_password.txt</code>。
+          </span>
+          <input
+            type="password"
+            id="login-password"
+            name="password"
+            required
+            autocomplete="current-password"
+            placeholder="输入控制台密码"
+            aria-describedby="login-password-hint"
+            data-error="login-password-error"
+          >
+          <div id="login-password-error" class="error-msg">请输入管理密码。</div>
+        </div>
+
+        <div id="login-api-error" class="callout callout-danger" role="alert" hidden></div>
+
+        <button type="submit" id="login-submit" class="btn btn-primary btn-block">登录控制台</button>
+      </form>
+    </div>
+  </main>
+
+  <!-- Authenticated App Shell -->
+  <div id="app-shell" class="app-shell" hidden>
+    <aside id="sidebar" class="sidebar" aria-label="主导航">
+      <div class="sidebar-head">
+        <div class="brand-lockup compact">
+          <span class="brand-mark" aria-hidden="true">SB</span>
+          <div>
+            <div class="brand-title">Relay Admin</div>
+            <div class="brand-sub mono">sing-box v1.14</div>
+          </div>
+        </div>
+        <button type="button" id="sidebar-close" class="icon-btn mobile-only" aria-label="关闭导航菜单">✕</button>
+      </div>
+
+      <nav class="nav-list" aria-label="功能视图">
+        <button type="button" class="nav-item active" data-tab="dashboard">
+          <span class="nav-dot" aria-hidden="true"></span>
+          <span>概览仪表盘</span>
+        </button>
+        <button type="button" class="nav-item" data-tab="regions">
+          <span class="nav-dot" aria-hidden="true"></span>
+          <span>地区与订阅</span>
+        </button>
+        <button type="button" class="nav-item" data-tab="global">
+          <span class="nav-dot" aria-hidden="true"></span>
+          <span>全局与账密</span>
+        </button>
+        <button type="button" class="nav-item" data-tab="export">
+          <span class="nav-dot" aria-hidden="true"></span>
+          <span>客户端导出</span>
+        </button>
+        <button type="button" class="nav-item" data-tab="tls">
+          <span class="nav-dot" aria-hidden="true"></span>
+          <span>证书与日志</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="sidebar-meta mono" id="sidebar-pids">supervisor: --</div>
+      </div>
+    </aside>
+
+    <div class="main-column">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" id="menu-toggle" class="icon-btn mobile-only" aria-label="打开导航菜单">☰</button>
+          <span id="status-pill" class="status-pill status-idle">
+            <span class="pulse-dot" aria-hidden="true"></span>
+            <span id="status-pill-text">加载中</span>
+          </span>
+        </div>
+        <div class="topbar-actions">
+          <button type="button" id="btn-sync-now" class="btn btn-secondary btn-sm">立即同步</button>
+          <button type="button" id="btn-doctor-now" class="btn btn-secondary btn-sm">一键体检</button>
+          <button type="button" id="btn-theme-toggle" class="btn btn-ghost btn-sm" title="切换主题">主题：自动</button>
+          <button type="button" id="btn-logout" class="btn btn-ghost btn-sm">退出</button>
+        </div>
+      </header>
+
+      <div id="setup-alert" class="setup-banner" hidden>
+        <div>
+          <strong>引导模式：尚未完成初始化配置</strong>
+          <span>请前往「地区与订阅」填入至少 1 个地区的订阅链接并点击「保存并应用」，中转服务将自动启动。</span>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" id="setup-goto-regions">去配置</button>
+      </div>
+
+      <main class="content-area">
+        <!-- Tab 1: Dashboard -->
+        <section id="tab-dashboard" class="tab-panel active" aria-labelledby="heading-dashboard">
+          <div class="section-head">
+            <h1 id="heading-dashboard">概览仪表盘</h1>
+            <button type="button" id="btn-refresh-status" class="btn btn-ghost btn-sm">刷新状态</button>
+          </div>
+
+          <div class="kpi-grid">
+            <article class="kpi-card">
+              <div class="kpi-label">运行状态</div>
+              <div class="kpi-value" id="kpi-mode">--</div>
+              <div class="kpi-meta mono" id="kpi-pids">sing-box / sub_server</div>
+            </article>
+            <article class="kpi-card">
+              <div class="kpi-label">监听端口</div>
+              <div class="kpi-value mono" id="kpi-ports">--</div>
+              <div class="kpi-meta" id="kpi-ports-detail">地区 / 公网 / 订阅</div>
+            </article>
+            <article class="kpi-card">
+              <div class="kpi-label">TLS 证书</div>
+              <div class="kpi-value mono" id="kpi-cert">--</div>
+              <div class="kpi-meta" id="kpi-cert-detail">HTTP / HTTPS 状态</div>
+            </article>
+            <article class="kpi-card">
+              <div class="kpi-label">最近同步</div>
+              <div class="kpi-value mono" id="kpi-sync">--</div>
+              <div class="kpi-meta" id="kpi-sync-detail">尚未记录</div>
+            </article>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <h2>当前生效上游节点</h2>
+              <span class="muted mono" id="upstreams-count">0 个地区</span>
+            </div>
+            <div tabindex="0" role="region" aria-labelledby="upstreams-caption" class="table-wrapper">
+              <table class="data-table">
+                <caption id="upstreams-caption" class="visually-hidden">当前生效上游节点列表</caption>
+                <thead>
+                  <tr>
+                    <th>Tag</th>
+                    <th>备注</th>
+                    <th>LAN 端口</th>
+                    <th>命中协议</th>
+                    <th>上游地址</th>
+                  </tr>
+                </thead>
+                <tbody id="upstreams-tbody">
+                  <tr><td colspan="5" class="empty-cell">暂无运行中的节点配置</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <h2>端口监听状态</h2>
+              <span class="muted">容器内本地探活</span>
+            </div>
+            <div id="ports-grid" class="ports-grid"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <h2>6 项一键体检（Doctor）</h2>
+              <button type="button" id="btn-run-doctor" class="btn btn-primary btn-sm">执行体检</button>
+            </div>
+            <div id="doctor-results" class="doctor-list">
+              <p class="muted">点击「执行体检」以检查 sing-box 语法、端口、TLS 证书、订阅鉴权与出口连通性。</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 2: Regions & Subscriptions -->
+        <section id="tab-regions" class="tab-panel" aria-labelledby="heading-regions" hidden>
+          <div class="section-head">
+            <div>
+              <h1 id="heading-regions">地区与订阅管理</h1>
+              <p class="muted">每个地区配置独立订阅 URL，保存前自动执行 <code>sing-box check</code> 事务校验，失败自动回滚。</p>
+            </div>
+            <div class="head-actions">
+              <button type="button" id="btn-add-region" class="btn btn-secondary">+ 新增地区</button>
+              <button type="button" id="btn-save-regions" class="btn btn-primary">保存并应用</button>
+            </div>
+          </div>
+
+          <div id="regions-dirty-bar" class="callout callout-warn" hidden>
+            <strong>有未保存的更改</strong>
+            <span>建议先点击各地区卡片的「测试解析预览」确认节点命中，再点击「保存并应用」。</span>
+          </div>
+
+          <div id="regions-save-error" class="callout callout-danger" role="alert" hidden></div>
+
+          <div id="regions-list" class="regions-stack"></div>
+        </section>
+
+        <!-- Tab 3: Global & Auth -->
+        <section id="tab-global" class="tab-panel" aria-labelledby="heading-global" hidden>
+          <div class="section-head">
+            <div>
+              <h1 id="heading-global">全局与局域网账密</h1>
+              <p class="muted">修改端口号后请同步确认宿主机 <code>.env</code> 与路由器端口映射。</p>
+            </div>
+          </div>
+
+          <form id="global-form" class="panel" novalidate>
+            <div class="panel-head">
+              <h2>基础与订阅拉取设置</h2>
+              <button type="submit" class="btn btn-primary btn-sm">保存全局设置</button>
+            </div>
+            <div id="global-port-warn" class="callout callout-warn" hidden>
+              <strong>端口已变更</strong>
+              <span>你修改了监听端口，请确保 <code>.env</code> 与 <code>docker-compose.yml</code> 中的端口映射同步更新。</span>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label for="g-domain">公网域名 (domain)</label>
+                <input id="g-domain" type="text" required placeholder="relay.example.com" data-error="g-domain-err">
+                <div id="g-domain-err" class="error-msg">请填写有效域名。</div>
+              </div>
+              <div class="field">
+                <label for="g-sni">Reality 伪装 SNI</label>
+                <input id="g-sni" type="text" required placeholder="www.apple.com" data-error="g-sni-err">
+                <div id="g-sni-err" class="error-msg">请填写 Reality SNI。</div>
+              </div>
+              <div class="field">
+                <label for="g-vless-port">公网 VLESS 端口</label>
+                <input id="g-vless-port" type="number" min="1" max="65535" required class="mono">
+              </div>
+              <div class="field">
+                <label for="g-sub-port">订阅服务端口</label>
+                <input id="g-sub-port" type="number" min="1" max="65535" required class="mono">
+              </div>
+              <div class="field">
+                <label for="g-auto-port">局域网 auto 端口</label>
+                <input id="g-auto-port" type="number" min="1" max="65535" required class="mono">
+              </div>
+              <div class="field">
+                <label for="g-auto-remark">auto 节点备注</label>
+                <input id="g-auto-remark" type="text" required placeholder="relay-自动测速">
+              </div>
+              <div class="field">
+                <label for="g-acme-email">ACME 邮箱</label>
+                <input id="g-acme-email" type="email" placeholder="admin@example.com">
+              </div>
+              <div class="field">
+                <label for="g-sync-interval">定时同步间隔（分钟）</label>
+                <span class="hint">设为 0 可关闭定时刷新。</span>
+                <input id="g-sync-interval" type="number" min="0" max="10080" required class="mono">
+              </div>
+              <div class="field">
+                <label for="g-fetch-timeout">拉取超时（秒）</label>
+                <input id="g-fetch-timeout" type="number" min="1" max="120" required class="mono">
+              </div>
+              <div class="field">
+                <label for="g-fetch-ua">拉取 User-Agent</label>
+                <input id="g-fetch-ua" type="text" placeholder="v2rayN/7.0">
+              </div>
+              <div class="field span-2">
+                <label for="g-fetch-proxy">拉取上游代理（可选）</label>
+                <span class="hint">留空直连；支持 <code>http://...</code> 或 <code>socks5h://...</code>。</span>
+                <input id="g-fetch-proxy" type="text" class="mono" placeholder="socks5h://127.0.0.1:10808">
+              </div>
+              <div class="field span-2">
+                <label for="g-default-sub-url">默认兜底订阅 URL（可选）</label>
+                <input id="g-default-sub-url" type="text" class="mono" placeholder="当地区未填独立 sub_url 时使用">
+              </div>
+              <div class="field span-2">
+                <label for="g-default-exclude">默认排除节点正则</label>
+                <input id="g-default-exclude" type="text" class="mono">
+              </div>
+            </div>
+          </form>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>局域网 mixed 认证账号（auth.json）</h2>
+                <p class="muted">用于保护 <code>20810–2081N</code> 局域网 HTTP/SOCKS5 代理端口。</p>
+              </div>
+              <div class="head-actions">
+                <button type="button" id="btn-add-auth-user" class="btn btn-secondary btn-sm">+ 新增账号</button>
+                <button type="button" id="btn-save-auth" class="btn btn-primary btn-sm">保存账号</button>
+              </div>
+            </div>
+            <div id="auth-users-list" class="auth-list"></div>
+          </div>
+        </section>
+
+        <!-- Tab 4: Client Export -->
+        <section id="tab-export" class="tab-panel" aria-labelledby="heading-export" hidden>
+          <div class="section-head">
+            <div>
+              <h1 id="heading-export">客户端导出</h1>
+              <p class="muted">Reality 私钥严格保留在服务端，本页面永不下发私钥。</p>
+            </div>
+            <button type="button" id="btn-refresh-export" class="btn btn-ghost btn-sm">刷新导出信息</button>
+          </div>
+
+          <div id="export-not-ready" class="callout callout-warn" hidden>
+            <strong>尚未生成订阅信息</strong>
+            <span>请先在「地区与订阅」完成首次保存并启动中转服务。</span>
+          </div>
+
+          <div id="export-content">
+            <div class="panel">
+              <div class="panel-head">
+                <h2>下游公网订阅地址</h2>
+                <div class="head-actions">
+                  <button type="button" id="btn-copy-sub-url" class="btn btn-secondary btn-sm">复制链接</button>
+                  <button type="button" id="btn-qr-sub-url" class="btn btn-primary btn-sm">显示二维码</button>
+                </div>
+              </div>
+              <div class="code-box mono" id="export-sub-url">--</div>
+              <div class="public-meta" id="export-public-meta"></div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <h2>局域网代理地址（SOCKS5 / HTTP）</h2>
+                <div class="field inline-field">
+                  <label for="export-lan-host">访问主机</label>
+                  <input id="export-lan-host" type="text" class="mono input-sm" placeholder="192.168.1.50">
+                </div>
+              </div>
+              <div tabindex="0" role="region" aria-labelledby="lan-export-caption" class="table-wrapper">
+                <table class="data-table">
+                  <caption id="lan-export-caption" class="visually-hidden">局域网代理端口导出表</caption>
+                  <thead>
+                    <tr>
+                      <th>备注</th>
+                      <th>端口</th>
+                      <th>SOCKS5H 地址</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="export-lan-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <h2>VLESS-Reality 分享链接</h2>
+                <span class="muted">支持 v2rayNG / Shadowrocket / SFI</span>
+              </div>
+              <div id="export-links-list" class="share-links-list"></div>
+            </div>
+
+            <div class="panel danger-panel">
+              <div class="panel-head">
+                <div>
+                  <h2>密钥与 Token 轮换（高危）</h2>
+                  <p class="muted">轮换后旧的订阅链接或对应节点配置会立即失效，需要下游客户端重新导入。</p>
+                </div>
+              </div>
+              <div class="rotate-actions">
+                <button type="button" class="btn btn-danger-outline btn-sm" data-rotate="sub_token">轮换订阅 Token</button>
+                <button type="button" class="btn btn-danger-outline btn-sm" data-rotate="reality_keypair">轮换 Reality 密钥对与 ShortID</button>
+                <div id="rotate-uuid-buttons" class="inline-buttons"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 5: TLS & Logs -->
+        <section id="tab-tls" class="tab-panel" aria-labelledby="heading-tls" hidden>
+          <div class="section-head">
+            <h1 id="heading-tls">证书与实时日志</h1>
+            <button type="button" id="btn-refresh-tls" class="btn btn-ghost btn-sm">刷新证书信息</button>
+          </div>
+
+          <div class="tls-grid">
+            <div class="panel">
+              <div class="panel-head">
+                <h2>当前 TLS 证书状态</h2>
+              </div>
+              <dl id="tls-cert-details" class="detail-list"></dl>
+              <div class="callout callout-info" style="margin-top: 1rem;">
+                <strong>宿主机签发命令（AliDNS + acme.sh）</strong>
+                <div class="cmd-row">
+                  <code id="tls-issue-cmd" class="mono">./scripts/docker-issue-cert.sh</code>
+                  <button type="button" id="btn-copy-issue-cmd" class="btn btn-ghost btn-sm">复制</button>
+                </div>
+              </div>
+            </div>
+
+            <form id="alidns-form" class="panel" novalidate>
+              <div class="panel-head">
+                <h2>阿里云 DNS 凭据（alidns.env）</h2>
+                <button type="submit" class="btn btn-primary btn-sm">保存凭据</button>
+              </div>
+              <p class="muted" id="alidns-status">检测中...</p>
+              <div class="field">
+                <label for="ali-key">Ali_Key</label>
+                <input id="ali-key" type="text" class="mono" placeholder="留空则保持原有值" autocomplete="off">
+              </div>
+              <div class="field">
+                <label for="ali-secret">Ali_Secret</label>
+                <input id="ali-secret" type="password" class="mono" placeholder="留空则保持原有值" autocomplete="off">
+              </div>
+            </form>
+          </div>
+
+          <form id="tls-upload-form" class="panel" novalidate>
+            <div class="panel-head">
+              <div>
+                <h2>手动上传 / 粘贴 PEM 证书</h2>
+                <p class="muted">提交前自动校验公私钥配对，写入后订阅服务约 5 秒自动热生效。</p>
+              </div>
+              <button type="submit" class="btn btn-primary btn-sm">校验并安装</button>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label for="tls-fullchain">fullchain.pem</label>
+                <textarea id="tls-fullchain" rows="6" class="mono" placeholder="-----BEGIN CERTIFICATE-----&#10;..."></textarea>
+              </div>
+              <div class="field">
+                <label for="tls-privkey">privkey.pem</label>
+                <textarea id="tls-privkey" rows="6" class="mono" placeholder="-----BEGIN PRIVATE KEY-----&#10;..."></textarea>
+              </div>
+            </div>
+          </form>
+
+          <div class="panel">
+            <div class="panel-head">
+              <h2>实时日志（已脱敏）</h2>
+              <div class="log-controls">
+                <input id="log-filter" type="search" class="input-sm mono" placeholder="按关键字过滤..." aria-label="过滤日志关键字">
+                <select id="log-tail" class="input-sm mono" aria-label="日志行数">
+                  <option value="100">100 行</option>
+                  <option value="200" selected>200 行</option>
+                  <option value="500">500 行</option>
+                </select>
+                <label class="checkbox-inline">
+                  <input id="log-auto" type="checkbox">
+                  <span>自动刷新</span>
+                </label>
+                <button type="button" id="btn-refresh-logs" class="btn btn-secondary btn-sm">刷新</button>
+              </div>
+            </div>
+            <pre id="log-output" class="log-console mono">暂无日志</pre>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Native Modal: Subscription Preview -->
+  <dialog id="preview-dialog" closedby="any" aria-labelledby="preview-dialog-title" class="modal-dialog modal-lg">
+    <div class="modal-head">
+      <h1 id="preview-dialog-title">订阅解析预览</h1>
+      <form method="dialog">
+        <button type="submit" value="close" class="icon-btn" aria-label="关闭预览">✕</button>
+      </form>
+    </div>
+    <div id="preview-dialog-body" class="modal-body"></div>
+  </dialog>
+
+  <!-- Native Modal: QR Code -->
+  <dialog id="qr-dialog" closedby="any" aria-labelledby="qr-dialog-title" class="modal-dialog modal-sm">
+    <div class="modal-head">
+      <h1 id="qr-dialog-title">扫码导入</h1>
+      <form method="dialog">
+        <button type="submit" value="close" class="icon-btn" aria-label="关闭二维码">✕</button>
+      </form>
+    </div>
+    <div class="modal-body qr-body">
+      <div id="qr-svg-container" class="qr-frame"></div>
+      <p id="qr-caption" class="mono muted qr-caption"></p>
+      <button type="button" id="qr-copy-btn" class="btn btn-secondary btn-sm">复制原始链接</button>
+    </div>
+  </dialog>
+
+  <!-- Native Modal: Confirm Destructive Action -->
+  <dialog id="confirm-dialog" aria-labelledby="confirm-dialog-title" class="modal-dialog modal-sm">
+    <h1 id="confirm-dialog-title">确认执行操作</h1>
+    <p id="confirm-dialog-message" class="muted" style="margin: 0.75rem 0 1.25rem;"></p>
+    <form method="dialog" class="modal-actions">
+      <button type="submit" value="cancel" class="btn btn-secondary" autofocus>取消</button>
+      <button type="submit" value="confirm" class="btn btn-danger">确认执行</button>
+    </form>
+  </dialog>
+
+  <!-- Toast Container -->
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,50 @@
+{
+  "domain": "relay.example.com",
+  "sni": "www.apple.com",
+  "public_vless_port": 20820,
+  "sub_port": 20880,
+  "lan_auto_port": 20810,
+  "lan_auto_remark": "relay-自动测速",
+  "acme_email": "admin@example.com",
+  "sync_interval_minutes": 60,
+  "fetch_timeout_seconds": 15,
+  "fetch_user_agent": "v2rayN/7.0",
+  "fetch_proxy": "",
+  "default_protocols": [
+    "anytls",
+    "vless",
+    "hysteria2",
+    "tuic",
+    "trojan",
+    "vmess",
+    "shadowsocks"
+  ],
+  "default_sub_url": "",
+  "default_exclude_regex": "(?i)(剩余流量|套餐到期|过期时间|官网|重置|流量重置|expire|traffic|notice)",
+  "regions": [
+    {
+      "tag": "seattle",
+      "remark": "relay-西雅图",
+      "lan_port": 20811,
+      "sub_url": "https://example.com/sub/seattle-token",
+      "protocols": ["anytls", "vless", "hysteria2", "tuic", "trojan", "vmess", "shadowsocks"],
+      "node_regex": ""
+    },
+    {
+      "tag": "losangeles",
+      "remark": "relay-洛杉矶",
+      "lan_port": 20812,
+      "sub_url": "https://example.com/sub/losangeles-token",
+      "protocols": ["anytls", "vless", "hysteria2", "tuic", "trojan", "vmess", "shadowsocks"],
+      "node_regex": ""
+    },
+    {
+      "tag": "japan",
+      "remark": "relay-Japan",
+      "lan_port": 20813,
+      "sub_url": "https://example.com/sub/japan-token",
+      "protocols": ["anytls", "vless", "hysteria2", "tuic", "trojan", "vmess", "shadowsocks"],
+      "node_regex": ""
+    }
+  ]
+}

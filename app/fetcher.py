@@ -1,0 +1,149 @@
+"""Subscription URL fetcher with optional proxy support and fail-safe region cache."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import urllib.request
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+from app.parsers import parse_subscription
+from app.parsers.models import ParsedNode
+
+
+def _write_secure_json(path: Path, payload: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        os.chmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        os.replace(tmp_path, path)
+        os.chmod(path, 0o600)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def fetch_text(
+    sub_url: str,
+    *,
+    timeout: int = 15,
+    user_agent: str = "v2rayN/7.0",
+    proxy_url: str = "",
+) -> str:
+    """Fetch raw subscription text from file://, local path, or HTTP(S) URL."""
+    url = sub_url.strip()
+    if not url:
+        raise ValueError("Empty subscription URL")
+
+    if url.lower().startswith("file://"):
+        parsed = urlsplit(url)
+        file_path = Path(unquote(parsed.path))
+        return file_path.read_text(encoding="utf-8")
+
+    if not url.lower().startswith(("http://", "https://")):
+        return Path(url).expanduser().read_text(encoding="utf-8")
+
+    if proxy_url and proxy_url.lower().startswith("socks"):
+        proc = subprocess.run(
+            [
+                "curl",
+                "-fsSL",
+                "--max-time",
+                str(timeout),
+                "-A",
+                user_agent,
+                "--proxy",
+                proxy_url,
+                url,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"curl fetch failed (exit {proc.returncode}): {proc.stderr.strip()}")
+        return proc.stdout
+
+    handlers = []
+    if proxy_url:
+        handlers.append(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
+    opener = urllib.request.build_opener(*handlers)
+    req = urllib.request.Request(url, headers={"User-Agent": user_agent, "Accept": "*/*"})
+    with opener.open(req, timeout=timeout) as resp:
+        data = resp.read()
+        charset = resp.headers.get_content_charset() or "utf-8"
+        return data.decode(charset, errors="replace")
+
+
+def save_region_cache(cache_dir: Path, tag: str, nodes: list[ParsedNode]) -> None:
+    """Atomically cache parsed nodes for a region with 0600 permissions."""
+    cache_path = cache_dir / f"{tag}.json"
+    _write_secure_json(cache_path, [n.to_dict() for n in nodes])
+
+
+def load_region_cache(cache_dir: Path, tag: str) -> list[ParsedNode] | None:
+    """Load previously cached nodes for a region, or return None if unavailable/invalid."""
+    cache_path = cache_dir / f"{tag}.json"
+    if not cache_path.is_file():
+        return None
+    try:
+        raw = json.loads(cache_path.read_text(encoding="utf-8"))
+        if not isinstance(raw, list) or not raw:
+            return None
+        return [ParsedNode.from_dict(item) for item in raw if isinstance(item, dict)]
+    except Exception:
+        return None
+
+
+def fetch_region_nodes(
+    *,
+    tag: str,
+    sub_url: str,
+    cache_dir: Path,
+    timeout: int = 15,
+    user_agent: str = "v2rayN/7.0",
+    proxy_url: str = "",
+    url_memo: dict[str, list[ParsedNode]] | None = None,
+) -> tuple[list[ParsedNode], bool]:
+    """Fetch and parse nodes for a region, falling back to cache on error.
+
+    Returns (nodes, used_cache).
+    """
+    memo_key = sub_url.strip()
+    if url_memo is not None and memo_key in url_memo:
+        nodes = url_memo[memo_key]
+        save_region_cache(cache_dir, tag, nodes)
+        return nodes, False
+
+    try:
+        raw_text = fetch_text(
+            memo_key,
+            timeout=timeout,
+            user_agent=user_agent,
+            proxy_url=proxy_url,
+        )
+        nodes = parse_subscription(raw_text, source_url=memo_key)
+    except Exception as exc:
+        cached = load_region_cache(cache_dir, tag)
+        if cached is not None:
+            print(
+                f"[fetcher] Warning: failed to refresh region '{tag}' ({exc}); "
+                f"falling back to cached {len(cached)} node(s).",
+                file=sys.stderr,
+                flush=True,
+            )
+            return cached, True
+        raise RuntimeError(f"Failed to fetch/parse subscription for region '{tag}' and no cache exists: {exc}") from exc
+
+    if url_memo is not None:
+        url_memo[memo_key] = nodes
+    save_region_cache(cache_dir, tag, nodes)
+    return nodes, False
