@@ -347,6 +347,11 @@
       "version.ignored_toast": "已忽略 {version} 的侧边栏提示",
       "version.unignored_toast": "已恢复 {version} 的侧边栏提示",
       "version.open_release": "查看 Release",
+
+      // GitHub Links
+      "github.repo_title": "访问 GitHub 项目主页",
+      "github.star_title": "在 GitHub 查看源码与文档（欢迎 Star）",
+      "github.open_source": "开源项目 ·",
     },
 
     en: {
@@ -694,6 +699,11 @@
       "version.ignored_toast": "Muted sidebar badge for {version}",
       "version.unignored_toast": "Restored sidebar badge for {version}",
       "version.open_release": "View Release",
+
+      // GitHub Links
+      "github.repo_title": "Visit GitHub repository",
+      "github.star_title": "View source & docs on GitHub (Stars welcome)",
+      "github.open_source": "Open Source ·",
     },
   };
 
