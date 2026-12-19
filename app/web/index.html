@@ -33,17 +33,20 @@
           <span id="login-password-hint" class="hint" data-i18n-html="login.password_hint_html">
             未在 <code>.env</code> 指定 <code>ADMIN_PASSWORD</code> 时，初始密码位于宿主机 <code>./data/admin_password.txt</code>。
           </span>
-          <input
-            type="password"
-            id="login-password"
-            name="password"
-            required
-            autocomplete="current-password"
-            placeholder="输入控制台密码"
-            data-i18n-placeholder="login.password_placeholder"
-            aria-describedby="login-password-hint"
-            data-error="login-password-error"
-          >
+          <div class="input-group">
+            <input
+              type="password"
+              id="login-password"
+              name="password"
+              required
+              autocomplete="current-password"
+              placeholder="输入控制台密码"
+              data-i18n-placeholder="login.password_placeholder"
+              aria-describedby="login-password-hint"
+              data-error="login-password-error"
+            >
+            <button type="button" id="btn-login-pw-toggle" class="btn btn-ghost btn-sm" data-i18n="regions.show">显示</button>
+          </div>
           <div id="login-password-error" class="error-msg" data-i18n="login.password_error">请输入管理密码。</div>
         </div>
 
@@ -56,6 +59,7 @@
 
   <!-- Authenticated App Shell -->
   <div id="app-shell" class="app-shell" hidden>
+    <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
     <aside id="sidebar" class="sidebar" aria-label="主导航" data-i18n-aria-label="nav.aria_main">
       <div class="sidebar-head">
         <div class="brand-lockup compact">
@@ -131,22 +135,22 @@
           </div>
 
           <div class="kpi-grid">
-            <article class="kpi-card">
+            <article class="kpi-card kpi-clickable" data-kpi-action="doctor" role="button" tabindex="0" title="点击查看或执行体检" data-i18n-title="dashboard.goto_doctor">
               <div class="kpi-label" data-i18n="dashboard.kpi_mode">运行状态</div>
               <div class="kpi-value" id="kpi-mode">--</div>
               <div class="kpi-meta mono" id="kpi-pids" data-i18n="dashboard.kpi_pids_init">sing-box / sub_server</div>
             </article>
-            <article class="kpi-card">
+            <article class="kpi-card kpi-clickable" data-kpi-action="ports" role="button" tabindex="0" title="点击查看端口状态" data-i18n-title="dashboard.goto_ports">
               <div class="kpi-label" data-i18n="dashboard.kpi_ports">监听端口</div>
               <div class="kpi-value mono" id="kpi-ports">--</div>
               <div class="kpi-meta" id="kpi-ports-detail" data-i18n="dashboard.kpi_ports_init">地区 / 公网 / 订阅</div>
             </article>
-            <article class="kpi-card">
+            <article class="kpi-card kpi-clickable" data-kpi-action="tls" role="button" tabindex="0" title="点击管理 TLS 证书" data-i18n-title="dashboard.goto_tls">
               <div class="kpi-label" data-i18n="dashboard.kpi_cert">TLS 证书</div>
               <div class="kpi-value mono" id="kpi-cert">--</div>
               <div class="kpi-meta" id="kpi-cert-detail" data-i18n="dashboard.kpi_cert_init">HTTP / HTTPS 状态</div>
             </article>
-            <article class="kpi-card">
+            <article class="kpi-card kpi-clickable" data-kpi-action="regions" role="button" tabindex="0" title="点击管理地区与订阅" data-i18n-title="dashboard.goto_regions">
               <div class="kpi-label" data-i18n="dashboard.kpi_sync">最近同步</div>
               <div class="kpi-value mono" id="kpi-sync">--</div>
               <div class="kpi-meta" id="kpi-sync-detail" data-i18n="dashboard.kpi_sync_init">尚未记录</div>
@@ -225,6 +229,14 @@
           </div>
 
           <div id="regions-list" class="regions-stack"></div>
+
+          <div id="regions-sticky-bar" class="sticky-save-bar" hidden>
+            <span data-i18n="regions.dirty_title">有未保存的更改</span>
+            <div class="head-actions">
+              <button type="button" id="btn-discard-regions" class="btn btn-secondary btn-sm" data-i18n="regions.discard">放弃更改</button>
+              <button type="button" id="regions-sticky-save" class="btn btn-primary btn-sm" data-i18n="regions.save">保存并应用</button>
+            </div>
+          </div>
         </section>
 
         <!-- Tab 3: Global & Auth -->
@@ -246,6 +258,7 @@
               <span data-i18n-html="global.port_warn_body_html">你修改了监听端口，请确保 <code>.env</code> 与 <code>docker-compose.yml</code> 中的端口映射同步更新。</span>
             </div>
             <div id="global-save-error" class="callout callout-danger" role="alert" hidden></div>
+            <h3 class="form-section-title" data-i18n="global.section_access">接入与端口</h3>
             <div class="form-grid">
               <div class="field">
                 <label for="g-domain" data-i18n="global.domain">接入域名或局域网 IP (domain)</label>
@@ -277,6 +290,15 @@
                 <label for="g-acme-email" data-i18n="global.acme_email">ACME 邮箱</label>
                 <input id="g-acme-email" type="email" placeholder="admin@example.com">
               </div>
+              <div class="field">
+                <label for="g-lan-listen" data-i18n="global.lan_listen">局域网代理监听地址 (lan_listen)</label>
+                <span class="hint" data-i18n="global.lan_listen_hint">容器内通常保持 0.0.0.0（由宿主机 LAN_BIND_IP 控制）；裸金属可设为 127.0.0.1 或内网 IP。</span>
+                <input id="g-lan-listen" type="text" class="mono" placeholder="0.0.0.0">
+              </div>
+            </div>
+
+            <h3 class="form-section-title" style="margin-top: 1.25rem;" data-i18n="global.section_fetch">订阅拉取策略</h3>
+            <div class="form-grid">
               <div class="field">
                 <label for="g-sync-interval" data-i18n="global.sync_interval">定时同步间隔（分钟）</label>
                 <span class="hint" data-i18n="global.sync_interval_hint">设为 0 可关闭定时刷新。</span>
@@ -478,6 +500,7 @@
                   <input id="log-auto" type="checkbox">
                   <span data-i18n="tls.logs_auto">自动刷新</span>
                 </label>
+                <button type="button" id="btn-copy-logs" class="btn btn-ghost btn-sm" data-i18n="tls.logs_copy">复制日志</button>
                 <button type="button" id="btn-refresh-logs" class="btn btn-secondary btn-sm" data-i18n="tls.logs_refresh">刷新</button>
               </div>
             </div>

@@ -13,6 +13,8 @@
   const DEFAULT_EXCLUDE_REGEX =
     "(?i)(剩余流量|套餐到期|过期时间|官网|重置|流量重置|expire|traffic|notice)";
 
+  const VALID_TABS = new Set(["dashboard", "regions", "global", "export", "tls"]);
+
   const state = {
     csrfToken: "",
     setupMode: false,
@@ -20,17 +22,46 @@
     settings: null,
     originalPorts: null,
     regionsDirty: false,
+    globalDirty: false,
     authUsers: [],
     exportData: null,
     lastStatus: null,
     lastDoctor: null,
     lastTls: null,
     lastLogsEmpty: null,
+    lastLogsText: "",
     logTimer: null,
     qrCopyValue: "",
     themePref: localStorage.getItem("relay-theme") || "auto",
     lang: window.RELAY_I18N.detectInitialLang(),
   };
+
+  function readTabFromHash() {
+    const raw = (location.hash || "").replace(/^#/, "").trim().toLowerCase();
+    return VALID_TABS.has(raw) ? raw : null;
+  }
+
+  function setBtnLoading(btn, loading, busyLabel) {
+    if (!btn) return;
+    if (loading) {
+      if (btn.dataset.origText === undefined) btn.dataset.origText = btn.textContent;
+      btn.disabled = true;
+      btn.classList.add("is-loading");
+      if (busyLabel) btn.textContent = busyLabel;
+    } else {
+      btn.disabled = false;
+      btn.classList.remove("is-loading");
+      if (btn.dataset.origText !== undefined) {
+        btn.textContent = btn.dataset.origText;
+        delete btn.dataset.origText;
+      }
+    }
+  }
+
+  function setSidebarOpen(open) {
+    $("#sidebar").classList.toggle("open", open);
+    $("#sidebar-backdrop").hidden = !open;
+  }
 
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -239,25 +270,30 @@
     if (state.setupMode) {
       switchTab("regions");
     } else {
-      switchTab(state.activeTab);
+      const hashTab = readTabFromHash();
+      switchTab(hashTab || state.activeTab);
     }
   }
 
-  function switchTab(tab) {
+  function switchTab(tab, { updateHash = true } = {}) {
+    if (!VALID_TABS.has(tab)) tab = "dashboard";
     state.activeTab = tab;
+    if (updateHash && location.hash !== `#${tab}`) {
+      history.replaceState(null, "", `#${tab}`);
+    }
     $$(".nav-item").forEach((btn) => btn.classList.toggle("active", btn.dataset.tab === tab));
     $$(".tab-panel").forEach((panel) => {
       const match = panel.id === `tab-${tab}`;
       panel.hidden = !match;
       panel.classList.toggle("active", match);
     });
-    $("#sidebar").classList.remove("open");
+    setSidebarOpen(false);
 
     if (tab === "dashboard") loadStatus();
     if (tab === "export") loadExport();
     if (tab === "tls") {
       loadTls();
-      loadLogs();
+      loadLogs({ scrollToBottom: true });
     } else {
       stopLogPolling();
     }
@@ -366,12 +402,12 @@
       tbody.innerHTML = upstreams
         .map(
           (u) => `
-        <tr>
-          <th class="mono">${escapeHtml(u.tag)}</th>
-          <td>${escapeHtml(u.remark)}</td>
-          <td class="mono">${u.lan_port ? `:${escapeHtml(u.lan_port)}` : "-"}</td>
-          <td><span class="badge">${escapeHtml(u.protocol)}</span></td>
-          <td class="mono">${escapeHtml(u.server)}:${escapeHtml(u.server_port)}</td>
+        <tr class="clickable-row" data-goto-regions="1">
+          <th class="mono" data-label="${escapeHtml(t("dashboard.col_tag"))}">${escapeHtml(u.tag)}</th>
+          <td data-label="${escapeHtml(t("dashboard.col_remark"))}">${escapeHtml(u.remark)}</td>
+          <td class="mono" data-label="${escapeHtml(t("dashboard.col_lan_port"))}">${u.lan_port ? `:${escapeHtml(u.lan_port)}` : "-"}</td>
+          <td data-label="${escapeHtml(t("dashboard.col_proto"))}"><span class="badge">${escapeHtml(u.protocol)}</span></td>
+          <td class="mono" data-label="${escapeHtml(t("dashboard.col_upstream"))}">${escapeHtml(u.server)}:${escapeHtml(u.server_port)}</td>
         </tr>`
         )
         .join("");
@@ -427,6 +463,10 @@
   async function runDoctor() {
     switchTab("dashboard");
     const box = $("#doctor-results");
+    const topBtn = $("#btn-doctor-now");
+    const runBtn = $("#btn-run-doctor");
+    setBtnLoading(topBtn, true, t("btn.checking"));
+    setBtnLoading(runBtn, true, t("btn.checking"));
     box.innerHTML = `<p class="muted">${escapeHtml(t("dashboard.doctor_running"))}</p>`;
     try {
       const data = await api("/api/doctor", { method: "POST", body: {} });
@@ -438,6 +478,9 @@
     } catch (err) {
       box.innerHTML = `<div class="callout callout-danger">${escapeHtml(err.message)}</div>`;
       showToast(err.message, "error");
+    } finally {
+      setBtnLoading(topBtn, false);
+      setBtnLoading(runBtn, false);
     }
   }
 
@@ -451,7 +494,9 @@
       lan_auto_port: state.settings.lan_auto_port,
     };
     state.regionsDirty = false;
+    state.globalDirty = false;
     $("#regions-dirty-bar").hidden = true;
+    $("#regions-sticky-bar").hidden = true;
     $("#regions-save-error").hidden = true;
     $("#global-save-error").hidden = true;
     renderRegions();
@@ -461,6 +506,7 @@
   function markRegionsDirty() {
     state.regionsDirty = true;
     $("#regions-dirty-bar").hidden = false;
+    $("#regions-sticky-bar").hidden = false;
   }
 
   function nextFreeLanPort() {
@@ -509,8 +555,8 @@
           <div class="region-card-head">
             <div style="display:flex;align-items:center;gap:0.5rem;">
               <span class="badge mono">#${idx + 1}</span>
-              <strong>${escapeHtml(r.remark || r.tag || t("regions.new_name"))}</strong>
-              <span class="muted mono">:${escapeHtml(r.lan_port)}</span>
+              <strong class="region-card-title">${escapeHtml(r.remark || r.tag || t("regions.new_name"))}</strong>
+              <span class="muted mono region-card-port">:${escapeHtml(r.lan_port)}</span>
             </div>
             <div class="head-actions">
               <button type="button" class="btn btn-secondary btn-sm" data-action="preview" data-idx="${idx}">${escapeHtml(t("regions.preview"))}</button>
@@ -582,6 +628,7 @@
     $("#g-auto-port").value = s.lan_auto_port;
     $("#g-auto-remark").value = s.lan_auto_remark || "";
     $("#g-acme-email").value = s.acme_email || "";
+    $("#g-lan-listen").value = s.lan_listen || "0.0.0.0";
     $("#g-sync-interval").value = s.sync_interval_minutes ?? 60;
     $("#g-fetch-timeout").value = s.fetch_timeout_seconds ?? 15;
     $("#g-fetch-ua").value = s.fetch_user_agent || "v2rayN/7.0";
@@ -609,6 +656,7 @@
     s.lan_auto_port = Number($("#g-auto-port").value);
     s.lan_auto_remark = $("#g-auto-remark").value.trim();
     s.acme_email = $("#g-acme-email").value.trim();
+    s.lan_listen = $("#g-lan-listen").value.trim() || "0.0.0.0";
     s.sync_interval_minutes = Number($("#g-sync-interval").value);
     s.fetch_timeout_seconds = Number($("#g-fetch-timeout").value);
     s.fetch_user_agent = $("#g-fetch-ua").value.trim() || "v2rayN/7.0";
@@ -621,12 +669,15 @@
   async function saveSettings(candidateSettings, errorBoxEl = $("#regions-save-error"), submitBtn = null) {
     errorBoxEl.hidden = true;
     const regionSaveBtn = $("#btn-save-regions");
+    const stickySaveBtn = $("#regions-sticky-save");
     const globalSaveBtn = $("#global-form button[type='submit']");
-    const prevRegionDisabled = regionSaveBtn.disabled;
-    const prevGlobalDisabled = globalSaveBtn.disabled;
-    regionSaveBtn.disabled = true;
-    globalSaveBtn.disabled = true;
-    if (submitBtn) submitBtn.disabled = true;
+    const busyText = t("btn.saving");
+    setBtnLoading(regionSaveBtn, true, busyText);
+    setBtnLoading(stickySaveBtn, true, busyText);
+    setBtnLoading(globalSaveBtn, true, busyText);
+    if (submitBtn && submitBtn !== regionSaveBtn && submitBtn !== stickySaveBtn && submitBtn !== globalSaveBtn) {
+      setBtnLoading(submitBtn, true, busyText);
+    }
     try {
       const res = await api("/api/settings", {
         method: "PUT",
@@ -634,7 +685,9 @@
       });
       state.settings = candidateSettings;
       state.regionsDirty = false;
+      state.globalDirty = false;
       $("#regions-dirty-bar").hidden = true;
+      $("#regions-sticky-bar").hidden = true;
       state.originalPorts = {
         public_vless_port: candidateSettings.public_vless_port,
         sub_port: candidateSettings.sub_port,
@@ -662,9 +715,12 @@
       errorBoxEl.hidden = false;
       showToast(t("save.failed"), "error");
     } finally {
-      regionSaveBtn.disabled = prevRegionDisabled;
-      globalSaveBtn.disabled = prevGlobalDisabled;
-      if (submitBtn) submitBtn.disabled = false;
+      setBtnLoading(regionSaveBtn, false);
+      setBtnLoading(stickySaveBtn, false);
+      setBtnLoading(globalSaveBtn, false);
+      if (submitBtn && submitBtn !== regionSaveBtn && submitBtn !== stickySaveBtn && submitBtn !== globalSaveBtn) {
+        setBtnLoading(submitBtn, false);
+      }
     }
   }
 
@@ -713,10 +769,10 @@
                 : `<span class="badge">${escapeHtml(t("preview.badge_unmatched"))}</span>`;
           return `
             <tr class="${rowCls}">
-              <td>${badge}</td>
-              <td><span class="badge">${escapeHtml(c.protocol)}</span></td>
-              <td>${escapeHtml(c.remark)}</td>
-              <td class="mono">${escapeHtml(c.server)}:${escapeHtml(c.server_port)}</td>
+              <td data-label="${escapeHtml(t("preview.col_status"))}">${badge}</td>
+              <td data-label="${escapeHtml(t("preview.col_proto"))}"><span class="badge">${escapeHtml(c.protocol)}</span></td>
+              <td data-label="${escapeHtml(t("preview.col_remark"))}">${escapeHtml(c.remark)}</td>
+              <td class="mono" data-label="${escapeHtml(t("preview.col_addr"))}">${escapeHtml(c.server)}:${escapeHtml(c.server_port)}</td>
             </tr>`;
         })
         .join("");
@@ -813,7 +869,7 @@
             <button type="button" class="btn btn-primary btn-sm" data-qr-link="${idx}">${escapeHtml(t("export.qr"))}</button>
           </div>
         </div>
-        <div class="share-link-uri mono">${escapeHtml(item.uri)}</div>
+        <div class="share-link-uri mono" title="${escapeHtml(item.uri)}">${escapeHtml(item.uri)}</div>
       </div>`
       )
       .join("");
@@ -844,10 +900,10 @@
         const socksUrl = `socks5h://${authPrefix}${host}:${p.port}`;
         return `
           <tr>
-            <td><strong>${escapeHtml(p.remark)}</strong> <span class="badge mono">${escapeHtml(p.tag)}</span></td>
-            <td class="mono">:${escapeHtml(p.port)}</td>
-            <td class="mono" style="word-break:break-all;font-size:0.78rem">${escapeHtml(socksUrl)}</td>
-            <td><button type="button" class="btn btn-secondary btn-sm" data-copy-text="${escapeHtml(socksUrl)}">${escapeHtml(t("export.copy"))}</button></td>
+            <td data-label="${escapeHtml(t("export.col_remark"))}"><strong>${escapeHtml(p.remark)}</strong> <span class="badge mono">${escapeHtml(p.tag)}</span></td>
+            <td class="mono" data-label="${escapeHtml(t("export.col_port"))}">:${escapeHtml(p.port)}</td>
+            <td class="mono" data-label="${escapeHtml(t("export.col_socks"))}" style="word-break:break-all;font-size:0.78rem">${escapeHtml(socksUrl)}</td>
+            <td data-label="${escapeHtml(t("export.col_action"))}"><button type="button" class="btn btn-secondary btn-sm" data-copy-text="${escapeHtml(socksUrl)}">${escapeHtml(t("export.copy"))}</button></td>
           </tr>`;
       })
       .join("");
@@ -905,20 +961,46 @@
     }
   }
 
-  async function loadLogs() {
+  function renderLogLines(el, lines) {
+    const frag = document.createDocumentFragment();
+    for (const line of lines) {
+      const span = document.createElement("span");
+      span.className = "log-line";
+      if (/\b(ERROR|FATAL|Traceback|Exception)\b/i.test(line)) {
+        span.classList.add("log-err");
+      } else if (/\b(WARN|Warning)\b/i.test(line)) {
+        span.classList.add("log-warn");
+      } else if (line.includes("[supervisor]")) {
+        span.classList.add("log-tag-sup");
+      } else if (line.includes("[sub_server]")) {
+        span.classList.add("log-tag-sub");
+      }
+      span.textContent = line;
+      frag.append(span);
+    }
+    el.replaceChildren(frag);
+  }
+
+  async function loadLogs({ scrollToBottom = false } = {}) {
     const q = encodeURIComponent($("#log-filter").value.trim());
     const tail = encodeURIComponent($("#log-tail").value || "200");
     try {
       const data = await api(`/api/logs?tail=${tail}&q=${q}`);
       const el = $("#log-output");
-      if ((data.lines || []).length) {
+      const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+      const lines = data.lines || [];
+      if (lines.length) {
         state.lastLogsEmpty = null;
-        el.textContent = data.lines.join("\n");
+        state.lastLogsText = lines.join("\n");
+        renderLogLines(el, lines);
       } else {
         state.lastLogsEmpty = "no_match";
+        state.lastLogsText = "";
         el.textContent = t("tls.logs_no_match");
       }
-      el.scrollTop = el.scrollHeight;
+      if (scrollToBottom || nearBottom) {
+        el.scrollTop = el.scrollHeight;
+      }
     } catch (err) {
       showToast(err.message, "error");
     }
@@ -956,15 +1038,84 @@
       applyTheme(next);
     });
 
-    // Mobile drawer
-    $("#menu-toggle").addEventListener("click", () => $("#sidebar").classList.add("open"));
-    $("#sidebar-close").addEventListener("click", () => $("#sidebar").classList.remove("open"));
+    // Mobile drawer + backdrop + Escape
+    $("#menu-toggle").addEventListener("click", () => setSidebarOpen(true));
+    $("#sidebar-close").addEventListener("click", () => setSidebarOpen(false));
+    $("#sidebar-backdrop").addEventListener("click", () => setSidebarOpen(false));
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && $("#sidebar").classList.contains("open")) {
+        setSidebarOpen(false);
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+        if (state.activeTab === "regions" && !$("#app-shell").hidden) {
+          e.preventDefault();
+          $("#btn-save-regions").click();
+        } else if (state.activeTab === "global" && !$("#app-shell").hidden) {
+          e.preventDefault();
+          $("#global-form").requestSubmit();
+        }
+      }
+    });
+
+    // Login password show/hide
+    $("#btn-login-pw-toggle").addEventListener("click", (e) => {
+      const pw = $("#login-password");
+      const show = pw.type === "password";
+      pw.type = show ? "text" : "password";
+      e.currentTarget.textContent = t(show ? "regions.hide" : "regions.show");
+    });
+
+    // Unsaved changes guard (beforeunload + tab switch)
+    window.addEventListener("beforeunload", (e) => {
+      if (state.regionsDirty || state.globalDirty) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    });
+    window.addEventListener("hashchange", () => {
+      const h = readTabFromHash();
+      if (h && h !== state.activeTab && !$("#app-shell").hidden) {
+        switchTab(h, { updateHash: false });
+      }
+    });
 
     // Navigation tabs
+    const requestTabSwitch = async (targetTab) => {
+      if (targetTab === state.activeTab) return;
+      if (state.activeTab === "regions" && state.regionsDirty) {
+        const ok = await confirmAction(t("regions.unsaved_leave_title"), t("regions.unsaved_leave_body"));
+        if (!ok) return;
+      } else if (state.activeTab === "global" && state.globalDirty) {
+        const ok = await confirmAction(t("regions.unsaved_leave_title"), t("global.unsaved_leave_body"));
+        if (!ok) return;
+      }
+      switchTab(targetTab);
+    };
     $$(".nav-item").forEach((btn) =>
-      btn.addEventListener("click", () => switchTab(btn.dataset.tab))
+      btn.addEventListener("click", () => requestTabSwitch(btn.dataset.tab))
     );
     $("#setup-goto-regions").addEventListener("click", () => switchTab("regions"));
+
+    // Interactive Dashboard KPI cards & upstream rows
+    $$("[data-kpi-action]").forEach((card) => {
+      const run = () => {
+        const act = card.dataset.kpiAction;
+        if (act === "doctor") runDoctor();
+        else if (act === "ports") $("#ports-grid").scrollIntoView({ behavior: "smooth", block: "center" });
+        else if (act === "tls") switchTab("tls");
+        else if (act === "regions") switchTab("regions");
+      };
+      card.addEventListener("click", run);
+      card.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          run();
+        }
+      });
+    });
+    $("#upstreams-tbody").addEventListener("click", (e) => {
+      if (e.target.closest("tr[data-goto-regions]")) switchTab("regions");
+    });
 
     // Login form
     $("#login-form").addEventListener("submit", async (e) => {
@@ -1008,7 +1159,7 @@
     // Topbar actions
     $("#btn-sync-now").addEventListener("click", async () => {
       const btn = $("#btn-sync-now");
-      btn.disabled = true;
+      setBtnLoading(btn, true, t("btn.syncing"));
       try {
         const res = await api("/api/sync", { method: "POST", body: {} });
         showToast(res.reloaded ? t("sync.ok_reloaded") : t("sync.ok_unchanged"), "ok");
@@ -1016,7 +1167,7 @@
       } catch (err) {
         showToast(err.message, "error");
       } finally {
-        btn.disabled = false;
+        setBtnLoading(btn, false);
       }
     });
     $("#btn-doctor-now").addEventListener("click", runDoctor);
@@ -1054,6 +1205,8 @@
       const merged = readGlobalIntoSettings();
       saveSettings(merged, $("#regions-save-error"));
     });
+    $("#regions-sticky-save").addEventListener("click", () => $("#btn-save-regions").click());
+    $("#btn-discard-regions").addEventListener("click", () => loadSettings());
 
     $("#setup-domain").addEventListener("input", () => {
       $("#g-domain").value = $("#setup-domain").value;
@@ -1072,6 +1225,16 @@
       const idx = Number(el.dataset.idx);
       if (!field || Number.isNaN(idx)) return;
       state.settings.regions[idx][field] = field === "lan_port" ? Number(el.value) : el.value;
+      if (field === "remark" || field === "tag" || field === "lan_port") {
+        const card = el.closest(".region-card");
+        if (card) {
+          const r = state.settings.regions[idx];
+          const titleEl = card.querySelector(".region-card-title");
+          const portEl = card.querySelector(".region-card-port");
+          if (titleEl) titleEl.textContent = r.remark || r.tag || t("regions.new_name");
+          if (portEl) portEl.textContent = `:${r.lan_port || ""}`;
+        }
+      }
       markRegionsDirty();
     });
 
@@ -1145,6 +1308,9 @@
     });
 
     // Global form
+    $("#global-form").addEventListener("input", () => {
+      state.globalDirty = true;
+    });
     ["#g-vless-port", "#g-sub-port", "#g-auto-port"].forEach((sel) =>
       $(sel).addEventListener("input", checkPortChangedWarning)
     );
@@ -1193,6 +1359,8 @@
       }
     });
     $("#btn-save-auth").addEventListener("click", async () => {
+      const btn = $("#btn-save-auth");
+      setBtnLoading(btn, true, t("btn.saving"));
       try {
         const res = await api("/api/auth", {
           method: "PUT",
@@ -1204,6 +1372,8 @@
         await loadExport();
       } catch (err) {
         showToast(err.message, "error");
+      } finally {
+        setBtnLoading(btn, false);
       }
     });
 
@@ -1281,6 +1451,8 @@
     );
     $("#alidns-form").addEventListener("submit", async (e) => {
       e.preventDefault();
+      const btn = e.submitter || e.target.querySelector("button[type='submit']");
+      setBtnLoading(btn, true, t("btn.saving"));
       try {
         await api("/api/tls/alidns", {
           method: "PUT",
@@ -1295,10 +1467,14 @@
         await loadTls();
       } catch (err) {
         showToast(err.message, "error");
+      } finally {
+        setBtnLoading(btn, false);
       }
     });
     $("#tls-upload-form").addEventListener("submit", async (e) => {
       e.preventDefault();
+      const btn = e.submitter || e.target.querySelector("button[type='submit']");
+      setBtnLoading(btn, true, t("btn.installing"));
       try {
         const res = await api("/api/tls/upload", {
           method: "PUT",
@@ -1313,19 +1489,24 @@
         await Promise.all([loadTls(), loadStatus(), loadExport()]);
       } catch (err) {
         showToast(err.message, "error");
+      } finally {
+        setBtnLoading(btn, false);
       }
     });
 
-    $("#btn-refresh-logs").addEventListener("click", loadLogs);
-    $("#log-tail").addEventListener("change", loadLogs);
+    $("#btn-copy-logs").addEventListener("click", () => {
+      if (state.lastLogsText) copyText(state.lastLogsText, t("copy.logs"));
+    });
+    $("#btn-refresh-logs").addEventListener("click", () => loadLogs({ scrollToBottom: true }));
+    $("#log-tail").addEventListener("change", () => loadLogs({ scrollToBottom: true }));
     let logFilterTimer = null;
     $("#log-filter").addEventListener("input", () => {
       clearTimeout(logFilterTimer);
-      logFilterTimer = setTimeout(loadLogs, 200);
+      logFilterTimer = setTimeout(() => loadLogs({ scrollToBottom: true }), 200);
     });
     $("#log-auto").addEventListener("change", () => {
       if ($("#log-auto").checked) {
-        loadLogs();
+        loadLogs({ scrollToBottom: true });
         startLogPolling();
       } else {
         stopLogPolling();

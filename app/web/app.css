@@ -421,6 +421,29 @@ p { margin: 0.25rem 0 0; }
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 1rem 1.1rem;
+  transition: border-color 140ms ease, background 140ms ease, transform 140ms ease;
+}
+
+.kpi-clickable {
+  cursor: pointer;
+}
+
+.kpi-clickable:hover {
+  border-color: var(--accent);
+  background: var(--surface-2);
+}
+
+.kpi-clickable:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 2px;
+}
+
+.clickable-row {
+  cursor: pointer;
+}
+
+.clickable-row:hover {
+  background: var(--surface-2);
 }
 
 .kpi-label {
@@ -510,6 +533,25 @@ p { margin: 0.25rem 0 0; }
 .btn:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+.btn.is-loading::before {
+  content: "";
+  width: 0.78em;
+  height: 0.78em;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  display: inline-block;
+  animation: btnSpin 0.65s linear infinite;
+}
+
+@keyframes btnSpin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn.is-loading::before { animation: none; }
 }
 
 .btn-sm {
@@ -616,6 +658,17 @@ p { margin: 0.25rem 0 0; }
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.9rem;
+}
+
+.form-section-title {
+  margin: 0 0 0.7rem;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px dashed var(--border);
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
 .field {
@@ -791,11 +844,28 @@ input:focus, select:focus, textarea:focus {
   }
   .data-table tr {
     border-bottom: 1px solid var(--border);
-    padding: 0.5rem 0.7rem;
+    padding: 0.55rem 0.75rem;
   }
   .data-table td, .data-table tbody th {
     border: none;
     padding: 0.25rem 0;
+  }
+  .data-table [data-label] {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    text-align: right;
+  }
+  .data-table [data-label]::before {
+    content: attr(data-label);
+    color: var(--muted);
+    font-size: 0.74rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    text-align: left;
+    flex-shrink: 0;
   }
 }
 
@@ -852,6 +922,24 @@ input:focus, select:focus, textarea:focus {
   display: flex;
   flex-direction: column;
   gap: 0.9rem;
+}
+
+.sticky-save-bar {
+  position: sticky;
+  bottom: 0.75rem;
+  z-index: 15;
+  margin-top: 1rem;
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--warn);
+  background: color-mix(in srgb, var(--surface) 92%, var(--warn) 8%);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.86rem;
+  font-weight: 600;
 }
 
 .region-card {
@@ -983,7 +1071,9 @@ details.advanced-box summary {
 .share-link-uri {
   font-size: 0.76rem;
   color: var(--muted);
-  word-break: break-all;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .rotate-actions {
@@ -1033,6 +1123,12 @@ details.advanced-box summary {
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+.log-line { display: block; }
+.log-err { color: #f87171; }
+.log-warn { color: #fbbf24; }
+.log-tag-sup { color: #60a5fa; }
+.log-tag-sub { color: #34d399; }
 
 /* Native <dialog> Modals */
 dialog:modal {
@@ -1136,6 +1232,13 @@ dialog::backdrop {
 .toast.error { border-color: var(--danger); }
 
 .mobile-only { display: none; }
+
+.sidebar-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: rgba(5, 8, 12, 0.5);
+}
 
 /* Responsive layout */
 @media (max-width: 960px) {
