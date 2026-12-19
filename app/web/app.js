@@ -357,6 +357,7 @@
     state.regionsDirty = false;
     $("#regions-dirty-bar").hidden = true;
     $("#regions-save-error").hidden = true;
+    $("#global-save-error").hidden = true;
     renderRegions();
     populateGlobalForm();
   }
@@ -389,7 +390,11 @@
     list.innerHTML = regions
       .map((r, idx) => {
         const protos = Array.isArray(r.protocols) && r.protocols.length ? r.protocols : [...ALL_PROTOCOLS];
-        const protoChips = ALL_PROTOCOLS.map((p) => {
+        const orderedProtos = [
+          ...protos.filter((p) => ALL_PROTOCOLS.includes(p)),
+          ...ALL_PROTOCOLS.filter((p) => !protos.includes(p)),
+        ];
+        const protoChips = orderedProtos.map((p) => {
           const activeIdx = protos.indexOf(p);
           const enabled = activeIdx !== -1;
           return `
@@ -509,8 +514,15 @@
     return s;
   }
 
-  async function saveSettings(candidateSettings, errorBoxEl = $("#regions-save-error")) {
+  async function saveSettings(candidateSettings, errorBoxEl = $("#regions-save-error"), submitBtn = null) {
     errorBoxEl.hidden = true;
+    const regionSaveBtn = $("#btn-save-regions");
+    const globalSaveBtn = $("#global-form button[type='submit']");
+    const prevRegionDisabled = regionSaveBtn.disabled;
+    const prevGlobalDisabled = globalSaveBtn.disabled;
+    regionSaveBtn.disabled = true;
+    globalSaveBtn.disabled = true;
+    if (submitBtn) submitBtn.disabled = true;
     try {
       const res = await api("/api/settings", {
         method: "PUT",
@@ -545,6 +557,10 @@
       errorBoxEl.textContent = err.message;
       errorBoxEl.hidden = false;
       showToast("保存失败，原配置已保留", "error");
+    } finally {
+      regionSaveBtn.disabled = prevRegionDisabled;
+      globalSaveBtn.disabled = prevGlobalDisabled;
+      if (submitBtn) submitBtn.disabled = false;
     }
   }
 
@@ -858,6 +874,8 @@
 
     // Topbar actions
     $("#btn-sync-now").addEventListener("click", async () => {
+      const btn = $("#btn-sync-now");
+      btn.disabled = true;
       try {
         const res = await api("/api/sync", { method: "POST", body: {} });
         const msg = res.reloaded
@@ -867,6 +885,8 @@
         await loadStatus();
       } catch (err) {
         showToast(err.message, "error");
+      } finally {
+        btn.disabled = false;
       }
     });
     $("#btn-doctor-now").addEventListener("click", runDoctor);
@@ -983,7 +1003,7 @@
         return;
       }
       const merged = readGlobalIntoSettings();
-      saveSettings(merged, $("#regions-save-error"));
+      saveSettings(merged, $("#global-save-error"), e.submitter || null);
     });
 
     // Auth users

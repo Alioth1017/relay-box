@@ -452,6 +452,18 @@ def main() -> int:
                 with state_lock:
                     in_setup = bool(state["setup_mode"])
                 if not in_setup:
+                    try:
+                        from app.settings import load_settings
+
+                        s = load_settings(data_dir / "settings.json")
+                        with state_lock:
+                            sync_interval_min = int(s.get("sync_interval_minutes", 60))
+                    except Exception:
+                        pass
+                    with state_lock:
+                        state["last_sync_at"] = _iso_now()
+                        state["last_sync_ok"] = True
+                        state["last_sync_error"] = ""
                     sing_box_proc.restart()
                     _flush_state()
 

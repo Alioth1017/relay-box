@@ -58,12 +58,16 @@ class _AdminClient:
                     self.cookie = set_cookie.split(";", 1)[0]
                 return int(resp.status), (json.loads(raw) if raw.startswith("{") else {"_raw": raw}), dict(resp.headers)
         except urllib.error.HTTPError as exc:
-            raw = exc.read().decode("utf-8", errors="replace")
+            try:
+                raw = exc.read().decode("utf-8", errors="replace")
+                hdrs = dict(exc.headers)
+            finally:
+                exc.close()
             try:
                 parsed = json.loads(raw)
             except Exception:
                 parsed = {"_raw": raw}
-            return int(exc.code), parsed, dict(exc.headers)
+            return int(exc.code), parsed, hdrs
 
 
 class TestAdminServer(unittest.TestCase):
@@ -126,7 +130,11 @@ class TestAdminServer(unittest.TestCase):
         code, _, _ = self.client.request("POST", "/api/sync", {}, csrf_override="")
         self.assertEqual(code, 403)
 
-        # Logout clears session
+        # Logout also requires CSRF when authenticated
+        code, _, _ = self.client.request("POST", "/api/logout", {}, csrf_override="")
+        self.assertEqual(code, 403)
+
+        # Logout clears session with valid CSRF
         code, _, _ = self.client.request("POST", "/api/logout", {})
         self.assertEqual(code, 200)
         self.assertTrue(self.client.cookie.endswith("="))
@@ -222,6 +230,13 @@ class TestAdminServer(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertNotEqual(export_data2["public_sub_url"], old_sub_url)
 
+        # Shell metacharacters in AliDNS creds must be rejected
+        for bad_key in ("$(whoami)", "abc;id", "bad key", "foo'bar"):
+            code, _, _ = self.client.request(
+                "PUT", "/api/tls/alidns", {"ali_key": bad_key, "ali_secret": "valid_secret-1"}
+            )
+            self.assertEqual(code, 400, msg=f"Expected 400 for ali_key={bad_key!r}")
+
         # AliDNS creds saved 0600 and masked on GET
         code, ali, _ = self.client.request(
             "PUT", "/api/tls/alidns", {"ali_key": "DUMMY_ALI_KEY_001", "ali_secret": "DUMMY_ALI_SECRET_001"}
@@ -276,6 +291,44 @@ class TestAdminServer(unittest.TestCase):
         self.assertTrue(up_res["cert"]["installed"])
         self.assertEqual(oct((self.data_dir / "certs" / "fullchain.pem").stat().st_mode & 0o777), "0o644")
         self.assertEqual(oct((self.data_dir / "certs" / "privkey.pem").stat().st_mode & 0o777), "0o600")
+
+    def test_setup_mode_when_settings_exists_without_config(self) -> None:
+        if not self.sb_bin.exists():
+            self.skipTest(f"sing-box binary not found at {self.sb_bin}")
+
+        sub_file = self.data_dir / "us.txt"
+        sub_file.write_text(
+            "anytls://realpw@192.0.2.21:8443?sni=us.example.com&insecure=1#US-Main\n",
+            encoding="utf-8",
+        )
+        initial_settings = {
+            "domain": "relay.example.com",
+            "sni": "www.apple.com",
+            "public_vless_port": 20820,
+            "sub_port": 20880,
+            "lan_auto_port": 20810,
+            "lan_auto_remark": "relay-auto",
+            "regions": [
+                {
+                    "tag": "us",
+                    "remark": "relay-US",
+                    "lan_port": 20811,
+                    "sub_url": sub_file.as_uri(),
+                    "protocols": ["anytls"],
+                }
+            ],
+        }
+        (self.data_dir / "settings.json").write_text(json.dumps(initial_settings), encoding="utf-8")
+        # config.json intentionally missing -> must still report setup_mode=True
+        code, me, _ = self.client.request("GET", "/api/me")
+        self.assertEqual(code, 200)
+        self.assertTrue(me["setup_mode"])
+
+        self._login()
+        code, saved, _ = self.client.request("PUT", "/api/settings", {"settings": initial_settings})
+        self.assertEqual(code, 200, msg=saved)
+        self.assertTrue(saved["exited_setup_mode"])
+        self.assertTrue((self.data_dir / "config.json").is_file())
 
 
 if __name__ == "__main__":

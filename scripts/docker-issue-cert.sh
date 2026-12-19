@@ -63,7 +63,7 @@ mkdir -p -m 700 "${CERTS_DIR}" "${DATA_DIR}/acme"
 chmod 600 "${ENV_FILE}"
 
 cd "${REPO_DIR}"
-docker compose --profile tls up -d acme
+docker compose --profile tls up -d --force-recreate acme
 
 docker compose --profile tls exec -T acme \
   acme.sh --set-default-ca --server letsencrypt

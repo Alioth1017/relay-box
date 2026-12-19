@@ -103,10 +103,10 @@ def _parse_vless(line: str) -> ParsedNode:
     qs = parse_qs(parsed.query, keep_blank_values=True)
     remark = unquote(parsed.fragment) if parsed.fragment else f"{host}:{port}"
 
-    security = _qs_first(qs, "security", default="none").lower()
+    security = _qs_first(qs, "security").lower()
     pbk = _qs_first(qs, "pbk")
-    if not security and pbk:
-        security = "reality"
+    if not security:
+        security = "reality" if pbk else "none"
 
     outbound: dict[str, Any] = {
         "type": "vless",

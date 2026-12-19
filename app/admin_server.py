@@ -8,13 +8,13 @@ import json
 import os
 import re
 import secrets
-import shutil
 import signal
 import socket
 import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import uuid
 from datetime import datetime, timezone
 from http.cookies import SimpleCookie
@@ -34,7 +34,6 @@ from app.admin_auth import (
 )
 from app.builder import (
     generate_reality_keypair,
-    load_or_create_public_inbound,
     select_node_for_region,
     sync_once,
     write_secure_file,
@@ -61,6 +60,7 @@ LOG_FILE = Path("/tmp/relay.log")
 SESSION_COOKIE_NAME = "relay_session"
 SUB_TOKEN_RE = re.compile(r"/sub/[^/\s?#\"']+")
 CLASH_PROXIES_RE = re.compile(r"(?m)^proxies\s*:")
+ALIDNS_CRED_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 MAX_BODY_BYTES = 1 * 1024 * 1024
 
 STATIC_FILES: dict[str, tuple[str, str]] = {
@@ -245,9 +245,12 @@ class AdminState:
         creds = ensure_admin_credentials(data_dir)
         self.session_secret = str(creds["session_secret"])
         self.rate_limiter = LoginRateLimiter()
+        self.mutation_lock = threading.Lock()
 
     def is_setup_mode(self) -> bool:
-        return not (self.data_dir / "settings.json").is_file()
+        return not (self.data_dir / "settings.json").is_file() or not (
+            self.data_dir / "config.json"
+        ).is_file()
 
 
 def make_admin_handler(state: AdminState):
@@ -473,6 +476,12 @@ def make_admin_handler(state: AdminState):
             )
 
         def _handle_logout(self) -> None:
+            csrf = self._get_session_csrf()
+            if csrf is not None:
+                provided = self.headers.get("X-CSRF-Token", "")
+                if not provided or not hmac.compare_digest(provided, csrf):
+                    self._send_json(403, {"error": "CSRF 校验失败，请刷新页面重试"})
+                    return
             cookie_header = f"{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
             self._send_json(
                 200,
@@ -578,68 +587,84 @@ def make_admin_handler(state: AdminState):
             raw_settings = body.get("settings") if isinstance(body.get("settings"), dict) else body
             validated = validate_settings_dict(raw_settings, source_label="settings payload")
 
-            settings_path = state.data_dir / "settings.json"
-            had_old = settings_path.is_file()
-            old_bytes = settings_path.read_bytes() if had_old else None
-            old_sub_port: int | None = None
-            old_urls_by_tag: dict[str, str] = {}
-            if had_old:
-                try:
-                    old_raw = json.loads(old_bytes.decode("utf-8"))  # type: ignore[union-attr]
-                    old_sub_port = int(old_raw.get("sub_port"))
-                    for r in old_raw.get("regions", []):
-                        if isinstance(r, dict) and r.get("tag"):
-                            old_urls_by_tag[str(r["tag"]).strip().lower()] = str(r.get("sub_url") or "").strip()
-                except Exception:
-                    pass
+            with state.mutation_lock:
+                settings_path = state.data_dir / "settings.json"
+                config_path = state.data_dir / "config.json"
+                had_old = settings_path.is_file()
+                had_config = config_path.is_file()
+                runtime_setup = False
+                if STATE_FILE.is_file():
+                    try:
+                        runtime_setup = bool(json.loads(STATE_FILE.read_text(encoding="utf-8")).get("setup_mode"))
+                    except Exception:
+                        runtime_setup = False
 
-            strict_tags = {
-                str(r["tag"])
-                for r in validated["regions"]
-                if old_urls_by_tag.get(str(r["tag"])) != str(r["sub_url"]).strip()
-            }
+                old_bytes = settings_path.read_bytes() if had_old else None
+                old_sub_port: int | None = None
+                old_sync_interval: int | None = None
+                old_urls_by_tag: dict[str, str] = {}
+                if had_old:
+                    try:
+                        old_raw = json.loads(old_bytes.decode("utf-8"))  # type: ignore[union-attr]
+                        old_sub_port = int(old_raw.get("sub_port"))
+                        old_sync_interval = int(old_raw.get("sync_interval_minutes", 60))
+                        for r in old_raw.get("regions", []):
+                            if isinstance(r, dict) and r.get("tag"):
+                                old_urls_by_tag[str(r["tag"]).strip().lower()] = str(r.get("sub_url") or "").strip()
+                    except Exception:
+                        pass
 
-            write_secure_file(settings_path, json.dumps(validated, indent=2, ensure_ascii=False) + "\n")
-            try:
-                result = sync_once(state.data_dir, state.sing_box_bin, strict_tags=strict_tags)
-            except Exception as exc:
-                # Roll back settings.json atomically so the running relay remains untouched.
-                if had_old and old_bytes is not None:
-                    write_secure_file(settings_path, old_bytes.decode("utf-8"))
-                else:
-                    settings_path.unlink(missing_ok=True)
-                self._send_json(400, {"error": f"校验或拉取订阅失败（已回滚，原配置未受影响）: {exc}"})
-                return
-
-            exited_setup = not had_old
-            sub_port_changed = old_sub_port is not None and old_sub_port != int(validated["sub_port"])
-            if exited_setup or sub_port_changed:
-                _signal_supervisor(signal.SIGUSR2)
-            elif result.changed:
-                _signal_supervisor(signal.SIGUSR1)
-
-            regions_synced = [
-                {
-                    "tag": str(r["tag"]),
-                    "lan_port": int(r["lan_port"]),
-                    "protocol": result.selected_nodes[str(r["tag"])].protocol,
-                    "remark": result.selected_nodes[str(r["tag"])].remark,
-                    "server": str(result.selected_nodes[str(r["tag"])].outbound["server"]),
-                    "server_port": int(result.selected_nodes[str(r["tag"])].outbound["server_port"]),
-                    "cached": str(r["tag"]) in result.cache_fallback_tags,
+                strict_tags = {
+                    str(r["tag"])
+                    for r in validated["regions"]
+                    if old_urls_by_tag.get(str(r["tag"])) != str(r["sub_url"]).strip()
                 }
-                for r in result.regions
-            ]
-            self._send_json(
-                200,
-                {
-                    "ok": True,
-                    "changed": result.changed,
-                    "exited_setup_mode": exited_setup,
-                    "cache_fallback_tags": result.cache_fallback_tags,
-                    "regions_synced": regions_synced,
-                },
-            )
+
+                write_secure_file(settings_path, json.dumps(validated, indent=2, ensure_ascii=False) + "\n")
+                try:
+                    result = sync_once(state.data_dir, state.sing_box_bin, strict_tags=strict_tags)
+                except Exception as exc:
+                    # Roll back settings.json atomically so the running relay remains untouched.
+                    if had_old and old_bytes is not None:
+                        write_secure_file(settings_path, old_bytes.decode("utf-8"))
+                    else:
+                        settings_path.unlink(missing_ok=True)
+                    self._send_json(400, {"error": f"校验或拉取订阅失败（已回滚，原配置未受影响）: {exc}"})
+                    return
+
+                exited_setup = (not had_old) or (not had_config) or runtime_setup
+                sub_port_changed = old_sub_port is not None and old_sub_port != int(validated["sub_port"])
+                sync_interval_changed = (
+                    old_sync_interval is not None
+                    and old_sync_interval != int(validated["sync_interval_minutes"])
+                )
+                if exited_setup or sub_port_changed:
+                    _signal_supervisor(signal.SIGUSR2)
+                elif result.changed or sync_interval_changed:
+                    _signal_supervisor(signal.SIGUSR1)
+
+                regions_synced = [
+                    {
+                        "tag": str(r["tag"]),
+                        "lan_port": int(r["lan_port"]),
+                        "protocol": result.selected_nodes[str(r["tag"])].protocol,
+                        "remark": result.selected_nodes[str(r["tag"])].remark,
+                        "server": str(result.selected_nodes[str(r["tag"])].outbound["server"]),
+                        "server_port": int(result.selected_nodes[str(r["tag"])].outbound["server_port"]),
+                        "cached": str(r["tag"]) in result.cache_fallback_tags,
+                    }
+                    for r in result.regions
+                ]
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "changed": result.changed,
+                        "exited_setup_mode": exited_setup,
+                        "cache_fallback_tags": result.cache_fallback_tags,
+                        "regions_synced": regions_synced,
+                    },
+                )
 
         def _handle_preview(self) -> None:
             body = self._read_json_body()
@@ -748,20 +773,21 @@ def make_admin_handler(state: AdminState):
                 raise ValueError("尚未完成初始化配置，请先在「地区与订阅」保存配置")
             body = self._read_json_body()
             force = bool(body.get("force_reload", False))
-            result = sync_once(state.data_dir, state.sing_box_bin)
-            reloaded = False
-            if result.changed or force:
-                reloaded = _signal_supervisor(signal.SIGUSR1)
-            self._send_json(
-                200,
-                {
-                    "ok": True,
-                    "changed": result.changed,
-                    "reloaded": reloaded,
-                    "cache_fallback_tags": result.cache_fallback_tags,
-                    "regions_count": len(result.regions),
-                },
-            )
+            with state.mutation_lock:
+                result = sync_once(state.data_dir, state.sing_box_bin)
+                reloaded = False
+                if result.changed or force:
+                    reloaded = _signal_supervisor(signal.SIGUSR1)
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "changed": result.changed,
+                        "reloaded": reloaded,
+                        "cache_fallback_tags": result.cache_fallback_tags,
+                        "regions_count": len(result.regions),
+                    },
+                )
 
         def _handle_get_auth(self) -> None:
             auth_path = state.data_dir / "auth.json"
@@ -790,23 +816,24 @@ def make_admin_handler(state: AdminState):
                 seen.add(u)
                 cleaned.append({"username": u, "password": p})
 
-            auth_path = state.data_dir / "auth.json"
-            had_old = auth_path.is_file()
-            old_text = auth_path.read_text(encoding="utf-8") if had_old else ""
-            write_secure_file(auth_path, json.dumps({"users": cleaned}, indent=2, ensure_ascii=False) + "\n")
+            with state.mutation_lock:
+                auth_path = state.data_dir / "auth.json"
+                had_old = auth_path.is_file()
+                old_text = auth_path.read_text(encoding="utf-8") if had_old else ""
+                write_secure_file(auth_path, json.dumps({"users": cleaned}, indent=2, ensure_ascii=False) + "\n")
 
-            reloaded = False
-            if not state.is_setup_mode():
-                try:
-                    res = sync_once(state.data_dir, state.sing_box_bin)
-                    if res.changed:
-                        reloaded = _signal_supervisor(signal.SIGUSR1)
-                except Exception as exc:
-                    if had_old:
-                        write_secure_file(auth_path, old_text)
-                    raise RuntimeError(f"应用新账号失败（已回滚）: {exc}") from exc
+                reloaded = False
+                if not state.is_setup_mode():
+                    try:
+                        res = sync_once(state.data_dir, state.sing_box_bin)
+                        if res.changed:
+                            reloaded = _signal_supervisor(signal.SIGUSR1)
+                    except Exception as exc:
+                        if had_old:
+                            write_secure_file(auth_path, old_text)
+                        raise RuntimeError(f"应用新账号失败（已回滚）: {exc}") from exc
 
-            self._send_json(200, {"ok": True, "reloaded": reloaded, "users": cleaned})
+                self._send_json(200, {"ok": True, "reloaded": reloaded, "users": cleaned})
 
         def _handle_export(self) -> None:
             pub_path = state.data_dir / "public_inbound.json"
@@ -912,36 +939,37 @@ def make_admin_handler(state: AdminState):
                 raise ValueError("public_inbound.json 尚未生成")
             body = self._read_json_body()
             target = str(body.get("target") or "").strip()
-            pub = json.loads(pub_path.read_text(encoding="utf-8"))
-            old_text = pub_path.read_text(encoding="utf-8")
+            with state.mutation_lock:
+                pub = json.loads(pub_path.read_text(encoding="utf-8"))
+                old_text = pub_path.read_text(encoding="utf-8")
 
-            if target == "sub_token":
-                alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-                pub["sub_token"] = "".join(secrets.choice(alphabet) for _ in range(32))
-            elif target == "reality_keypair":
-                priv, pub_key = generate_reality_keypair(state.sing_box_bin)
-                pub["private_key"] = priv
-                pub["public_key"] = pub_key
-                pub["short_id"] = secrets.token_hex(4)
-            elif target == "user_uuid":
-                user = str(body.get("user") or "").strip()
-                users_map = pub.get("users")
-                if not isinstance(users_map, dict) or user not in users_map:
-                    raise ValueError(f"未知的地区/用户标识: {user!r}")
-                users_map[user] = str(uuid.uuid4())
-            else:
-                raise ValueError("target 必须为 sub_token、reality_keypair 或 user_uuid")
+                if target == "sub_token":
+                    alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+                    pub["sub_token"] = "".join(secrets.choice(alphabet) for _ in range(32))
+                elif target == "reality_keypair":
+                    priv, pub_key = generate_reality_keypair(state.sing_box_bin)
+                    pub["private_key"] = priv
+                    pub["public_key"] = pub_key
+                    pub["short_id"] = secrets.token_hex(4)
+                elif target == "user_uuid":
+                    user = str(body.get("user") or "").strip()
+                    users_map = pub.get("users")
+                    if not isinstance(users_map, dict) or user not in users_map:
+                        raise ValueError(f"未知的地区/用户标识: {user!r}")
+                    users_map[user] = str(uuid.uuid4())
+                else:
+                    raise ValueError("target 必须为 sub_token、reality_keypair 或 user_uuid")
 
-            write_secure_file(pub_path, json.dumps(pub, indent=2, ensure_ascii=False) + "\n")
-            try:
-                sync_once(state.data_dir, state.sing_box_bin)
-            except Exception as exc:
-                write_secure_file(pub_path, old_text)
-                raise RuntimeError(f"轮换失败（已回滚）: {exc}") from exc
+                write_secure_file(pub_path, json.dumps(pub, indent=2, ensure_ascii=False) + "\n")
+                try:
+                    sync_once(state.data_dir, state.sing_box_bin)
+                except Exception as exc:
+                    write_secure_file(pub_path, old_text)
+                    raise RuntimeError(f"轮换失败（已回滚）: {exc}") from exc
 
-            # Full reload so sub_server refreshes sub_token and sing-box refreshes keys/UUIDs.
-            reloaded = _signal_supervisor(signal.SIGUSR2)
-            self._send_json(200, {"ok": True, "target": target, "reloaded": reloaded})
+                # Full reload so sub_server refreshes sub_token and sing-box refreshes keys/UUIDs.
+                reloaded = _signal_supervisor(signal.SIGUSR2)
+                self._send_json(200, {"ok": True, "target": target, "reloaded": reloaded})
 
         def _handle_get_tls(self) -> None:
             env_path = state.data_dir / "alidns.env"
@@ -983,31 +1011,32 @@ def make_admin_handler(state: AdminState):
 
         def _handle_put_alidns(self) -> None:
             body = self._read_json_body()
-            env_path = state.data_dir / "alidns.env"
-            existing = _parse_env_file(env_path)
+            with state.mutation_lock:
+                env_path = state.data_dir / "alidns.env"
+                existing = _parse_env_file(env_path)
 
-            ali_key = str(body.get("ali_key") or "").strip() or existing.get("Ali_Key", "")
-            ali_secret = str(body.get("ali_secret") or "").strip() or existing.get("Ali_Secret", "")
-            if not ali_key or not ali_secret:
-                raise ValueError("Ali_Key 与 Ali_Secret 不能为空")
-            if any(ch in ali_key + ali_secret for ch in ("\n", "\r", "'", '"')):
-                raise ValueError("Ali_Key 或 Ali_Secret 包含非法字符")
+                ali_key = str(body.get("ali_key") or "").strip() or existing.get("Ali_Key", "")
+                ali_secret = str(body.get("ali_secret") or "").strip() or existing.get("Ali_Secret", "")
+                if not ali_key or not ali_secret:
+                    raise ValueError("Ali_Key 与 Ali_Secret 不能为空")
+                if not ALIDNS_CRED_RE.match(ali_key) or not ALIDNS_CRED_RE.match(ali_secret):
+                    raise ValueError("Ali_Key 或 Ali_Secret 包含非法字符（仅允许字母、数字、.、_、-）")
 
-            content = (
-                "# Alibaba Cloud RAM credentials (managed via Web Admin)\n"
-                f"Ali_Key={ali_key}\n"
-                f"Ali_Secret={ali_secret}\n"
-            )
-            write_secure_file(env_path, content)
-            self._send_json(
-                200,
-                {
-                    "ok": True,
-                    "configured": True,
-                    "ali_key_masked": _mask_secret(ali_key),
-                    "ali_secret_masked": _mask_secret(ali_secret),
-                },
-            )
+                content = (
+                    "# Alibaba Cloud RAM credentials (managed via Web Admin)\n"
+                    f"Ali_Key={ali_key}\n"
+                    f"Ali_Secret={ali_secret}\n"
+                )
+                write_secure_file(env_path, content)
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "configured": True,
+                        "ali_key_masked": _mask_secret(ali_key),
+                        "ali_secret_masked": _mask_secret(ali_secret),
+                    },
+                )
 
         def _handle_upload_tls(self) -> None:
             body = self._read_json_body()
@@ -1018,37 +1047,38 @@ def make_admin_handler(state: AdminState):
             if "PRIVATE KEY" not in privkey_pem:
                 raise ValueError("privkey.pem 内容无效（缺少 PRIVATE KEY）")
 
-            certs_dir = state.data_dir / "certs"
-            certs_dir.mkdir(parents=True, exist_ok=True)
-            os.chmod(certs_dir, 0o700)
+            with state.mutation_lock:
+                certs_dir = state.data_dir / "certs"
+                certs_dir.mkdir(parents=True, exist_ok=True)
+                os.chmod(certs_dir, 0o700)
 
-            with tempfile.TemporaryDirectory() as tmp:
-                tmp_cert = Path(tmp) / "fullchain.pem"
-                tmp_key = Path(tmp) / "privkey.pem"
-                tmp_cert.write_text(fullchain_pem + "\n", encoding="utf-8")
-                tmp_key.write_text(privkey_pem + "\n", encoding="utf-8")
-                try:
-                    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-                    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-                    ctx.load_cert_chain(certfile=str(tmp_cert), keyfile=str(tmp_key))
-                except Exception as exc:
-                    raise ValueError(f"证书与私钥校验失败（不匹配或格式错误）: {exc}") from exc
+                with tempfile.TemporaryDirectory() as tmp:
+                    tmp_cert = Path(tmp) / "fullchain.pem"
+                    tmp_key = Path(tmp) / "privkey.pem"
+                    tmp_cert.write_text(fullchain_pem + "\n", encoding="utf-8")
+                    tmp_key.write_text(privkey_pem + "\n", encoding="utf-8")
+                    try:
+                        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+                        ctx.load_cert_chain(certfile=str(tmp_cert), keyfile=str(tmp_key))
+                    except Exception as exc:
+                        raise ValueError(f"证书与私钥校验失败（不匹配或格式错误）: {exc}") from exc
 
-                dest_cert = certs_dir / "fullchain.pem"
-                dest_key = certs_dir / "privkey.pem"
-                write_secure_file(dest_key, privkey_pem + "\n")
-                write_secure_file(dest_cert, fullchain_pem + "\n")
-                os.chmod(dest_cert, 0o644)
-                os.chmod(dest_key, 0o600)
+                    dest_cert = certs_dir / "fullchain.pem"
+                    dest_key = certs_dir / "privkey.pem"
+                    write_secure_file(dest_key, privkey_pem + "\n")
+                    write_secure_file(dest_cert, fullchain_pem + "\n")
+                    os.chmod(dest_cert, 0o644)
+                    os.chmod(dest_key, 0o600)
 
-            self._send_json(
-                200,
-                {
-                    "ok": True,
-                    "cert": _parse_cert_info(state.data_dir),
-                    "message": "证书已校验并写入，订阅服务将在约 5 秒内自动热生效",
-                },
-            )
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "cert": _parse_cert_info(state.data_dir),
+                        "message": "证书已校验并写入，订阅服务将在约 5 秒内自动热生效",
+                    },
+                )
 
         def _handle_get_logs(self, qs: dict[str, list[str]]) -> None:
             try:

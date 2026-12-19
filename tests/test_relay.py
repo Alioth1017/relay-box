@@ -156,6 +156,15 @@ class TestParsers(unittest.TestCase):
         self.assertEqual(v6.outbound["server"], "2001:db8::1")
         self.assertEqual(v6.outbound["server_port"], 443)
 
+        # VLESS with pbk and omitted security= must auto-enable Reality + uTLS
+        vr_auto = parse_uri_line(
+            f"vless://{SAMPLE_UUID}@reality.example.com:443?sni=www.apple.com&pbk={SAMPLE_PBK}&sid=abcd#VLESS-AutoReality"
+        )
+        assert vr_auto is not None
+        self.assertTrue(vr_auto.outbound["tls"]["reality"]["enabled"])
+        self.assertEqual(vr_auto.outbound["tls"]["reality"]["public_key"], SAMPLE_PBK)
+        self.assertEqual(vr_auto.outbound["tls"]["utls"], {"enabled": True, "fingerprint": "chrome"})
+
     def test_base64_and_plain_subscription(self) -> None:
         uris = _sample_uris()
         plain = "\n".join(uris.values())
