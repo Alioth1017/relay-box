@@ -146,11 +146,17 @@ def verify_session(session_secret: str, cookie_value: str) -> str | None:
 
 
 class LoginRateLimiter:
-    """Thread-safe per-IP sliding window failure rate limiter."""
+    """Thread-safe per-IP sliding window failure rate limiter with bounded memory."""
 
-    def __init__(self, max_failures: int = 10, window_seconds: float = 300.0) -> None:
+    def __init__(
+        self,
+        max_failures: int = 10,
+        window_seconds: float = 300.0,
+        max_tracked_ips: int = 1024,
+    ) -> None:
         self.max_failures = max_failures
         self.window_seconds = window_seconds
+        self.max_tracked_ips = max_tracked_ips
         self._failures: dict[str, list[float]] = {}
         self._lock = threading.Lock()
 
@@ -163,6 +169,18 @@ class LoginRateLimiter:
             self._failures.pop(ip, None)
         return kept
 
+    def _evict_if_full(self, now: float) -> None:
+        if len(self._failures) < self.max_tracked_ips:
+            return
+        cutoff = now - self.window_seconds
+        expired = [k for k, vals in self._failures.items() if not vals or vals[-1] < cutoff]
+        for k in expired:
+            self._failures.pop(k, None)
+        if len(self._failures) >= self.max_tracked_ips:
+            # Drop oldest tracked IP by last failure timestamp.
+            oldest_ip = min(self._failures, key=lambda k: self._failures[k][-1])
+            self._failures.pop(oldest_ip, None)
+
     def is_blocked(self, ip: str) -> bool:
         with self._lock:
             return len(self._prune(ip, time.monotonic())) >= self.max_failures
@@ -170,6 +188,8 @@ class LoginRateLimiter:
     def record_failure(self, ip: str) -> None:
         with self._lock:
             now = time.monotonic()
+            if ip not in self._failures:
+                self._evict_if_full(now)
             kept = self._prune(ip, now)
             kept.append(now)
             self._failures[ip] = kept

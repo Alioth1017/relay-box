@@ -13,7 +13,10 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from app.admin_auth import ensure_admin_credentials
+from unittest import mock
+
+import app.cli as cli_mod
+from app.admin_auth import LoginRateLimiter, ensure_admin_credentials
 from app.admin_server import create_server
 from app.settings import get_sing_box_bin
 
@@ -153,6 +156,28 @@ class TestAdminServer(unittest.TestCase):
         code, _, _ = self.client.request("POST", "/api/login", {"password": self.initial_pw})
         self.assertEqual(code, 429)
 
+    def test_rate_limiter_eviction(self) -> None:
+        limiter = LoginRateLimiter(max_failures=2, window_seconds=300.0, max_tracked_ips=3)
+        limiter.record_failure("192.0.2.1")
+        limiter.record_failure("192.0.2.2")
+        limiter.record_failure("192.0.2.3")
+        limiter.record_failure("192.0.2.4")
+        self.assertLessEqual(len(limiter._failures), 3)
+        self.assertNotIn("192.0.2.1", limiter._failures)
+        self.assertIn("192.0.2.4", limiter._failures)
+
+    def test_healthcheck_setup_mode_without_config(self) -> None:
+        (self.data_dir / "settings.json").write_text("{}", encoding="utf-8")
+        # config.json intentionally absent -> Setup Mode -> healthy when supervisor & admin UI up
+        port = self.server.server_address[1]
+        args = mock.Mock(data_dir=self.data_dir)
+        with (
+            mock.patch.object(cli_mod, "_read_supervisor_pid", return_value=os.getpid()),
+            mock.patch.object(cli_mod, "get_admin_enabled", return_value=True),
+            mock.patch.object(cli_mod, "get_admin_port", return_value=port),
+        ):
+            self.assertEqual(cli_mod.cmd_healthcheck(args), 0)
+
     def test_preview_settings_rollback_export_rotate_and_tls(self) -> None:
         if not self.sb_bin.exists():
             self.skipTest(f"sing-box binary not found at {self.sb_bin}")
@@ -199,14 +224,37 @@ class TestAdminServer(unittest.TestCase):
         self.assertTrue(saved["exited_setup_mode"])
         self.assertTrue((self.data_dir / "config.json").is_file())
 
-        # Invalid update rolls back and leaves settings.json intact
+        # Invalid update rolls back BOTH settings.json and public_inbound.json
         bad_settings = json.loads(json.dumps(good_settings))
         bad_settings["regions"][0]["sub_url"] = (self.data_dir / "missing.txt").as_uri()
         bad_settings["domain"] = "broken.example.com"
+        bad_settings["sub_port"] = 29999
         code, err_resp, _ = self.client.request("PUT", "/api/settings", {"settings": bad_settings})
         self.assertEqual(code, 400, msg=err_resp)
         persisted = json.loads((self.data_dir / "settings.json").read_text(encoding="utf-8"))
         self.assertEqual(persisted["domain"], "relay.example.com")
+        persisted_pub = json.loads((self.data_dir / "public_inbound.json").read_text(encoding="utf-8"))
+        self.assertEqual(persisted_pub["domain"], "relay.example.com")
+        self.assertEqual(persisted_pub["sub_port"], 20880)
+
+        # Adding then removing a region hides stale UUID from /api/export public_info.users
+        two_regions = json.loads(json.dumps(good_settings))
+        two_regions["regions"].append(
+            {
+                "tag": "jp",
+                "remark": "relay-JP",
+                "lan_port": 20812,
+                "sub_url": sub_file.as_uri(),
+                "protocols": ["anytls"],
+            }
+        )
+        code, _, _ = self.client.request("PUT", "/api/settings", {"settings": two_regions})
+        self.assertEqual(code, 200)
+        code, _, _ = self.client.request("PUT", "/api/settings", {"settings": good_settings})
+        self.assertEqual(code, 200)
+        code, exp_after_rm, _ = self.client.request("GET", "/api/export")
+        self.assertEqual(code, 200)
+        self.assertEqual(exp_after_rm["public_info"]["users"], ["auto", "us"])
 
         # Update LAN auth
         code, auth_res, _ = self.client.request(

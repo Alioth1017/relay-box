@@ -15,6 +15,17 @@ from app.parsers import parse_subscription
 from app.parsers.models import ParsedNode
 
 
+MAX_SUB_BYTES = 10 * 1024 * 1024  # 10 MB
+SENSITIVE_DATA_FILES = {
+    "admin.json",
+    "admin_password.txt",
+    "auth.json",
+    "public_inbound.json",
+    "alidns.env",
+}
+SENSITIVE_DATA_DIRS = {"certs"}
+
+
 def _write_secure_json(path: Path, payload: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
@@ -31,12 +42,31 @@ def _write_secure_json(path: Path, payload: object) -> None:
         raise
 
 
+def _read_local_sub_file(file_path: Path, *, allowed_file_root: Path | None) -> str:
+    resolved = file_path.expanduser().resolve()
+    if allowed_file_root is not None:
+        root_resolved = allowed_file_root.resolve()
+        if not resolved.is_relative_to(root_resolved):
+            raise ValueError(f"Local subscription path must stay within {root_resolved}")
+        rel = resolved.relative_to(root_resolved)
+        if rel.parts and (rel.parts[0] in SENSITIVE_DATA_DIRS or resolved.name in SENSITIVE_DATA_FILES):
+            raise ValueError(f"Refusing to read sensitive file as subscription: {rel}")
+
+    if not resolved.is_file():
+        raise FileNotFoundError(f"Subscription file not found: {resolved}")
+    size = resolved.stat().st_size
+    if size > MAX_SUB_BYTES:
+        raise ValueError(f"Subscription file exceeds size limit ({size} > {MAX_SUB_BYTES} bytes)")
+    return resolved.read_text(encoding="utf-8")
+
+
 def fetch_text(
     sub_url: str,
     *,
     timeout: int = 15,
     user_agent: str = "v2rayN/7.0",
     proxy_url: str = "",
+    allowed_file_root: Path | None = None,
 ) -> str:
     """Fetch raw subscription text from file://, local path, or HTTP(S) URL."""
     url = sub_url.strip()
@@ -45,23 +75,27 @@ def fetch_text(
 
     if url.lower().startswith("file://"):
         parsed = urlsplit(url)
-        file_path = Path(unquote(parsed.path))
-        return file_path.read_text(encoding="utf-8")
+        return _read_local_sub_file(Path(unquote(parsed.path)), allowed_file_root=allowed_file_root)
 
     if not url.lower().startswith(("http://", "https://")):
-        return Path(url).expanduser().read_text(encoding="utf-8")
+        return _read_local_sub_file(Path(url), allowed_file_root=allowed_file_root)
 
     if proxy_url and proxy_url.lower().startswith("socks"):
+        if proxy_url.startswith("-") or any(ch.isspace() for ch in proxy_url):
+            raise ValueError("Invalid proxy_url")
         proc = subprocess.run(
             [
                 "curl",
                 "-fsSL",
                 "--max-time",
                 str(timeout),
+                "--max-filesize",
+                str(MAX_SUB_BYTES),
                 "-A",
                 user_agent,
                 "--proxy",
                 proxy_url,
+                "--",
                 url,
             ],
             capture_output=True,
@@ -70,6 +104,8 @@ def fetch_text(
         )
         if proc.returncode != 0:
             raise RuntimeError(f"curl fetch failed (exit {proc.returncode}): {proc.stderr.strip()}")
+        if len(proc.stdout.encode("utf-8")) > MAX_SUB_BYTES:
+            raise ValueError(f"Subscription response exceeds size limit ({MAX_SUB_BYTES} bytes)")
         return proc.stdout
 
     handlers = []
@@ -78,7 +114,9 @@ def fetch_text(
     opener = urllib.request.build_opener(*handlers)
     req = urllib.request.Request(url, headers={"User-Agent": user_agent, "Accept": "*/*"})
     with opener.open(req, timeout=timeout) as resp:
-        data = resp.read()
+        data = resp.read(MAX_SUB_BYTES + 1)
+        if len(data) > MAX_SUB_BYTES:
+            raise ValueError(f"Subscription response exceeds size limit ({MAX_SUB_BYTES} bytes)")
         charset = resp.headers.get_content_charset() or "utf-8"
         return data.decode(charset, errors="replace")
 
@@ -129,6 +167,7 @@ def fetch_region_nodes(
             timeout=timeout,
             user_agent=user_agent,
             proxy_url=proxy_url,
+            allowed_file_root=cache_dir.parent,
         )
         nodes = parse_subscription(raw_text, source_url=memo_key)
     except Exception as exc:

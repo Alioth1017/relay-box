@@ -11,8 +11,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from unittest import mock
+
+import app.fetcher as fetcher_mod
 from app.builder import build_config, select_node_for_region, sync_once, validate_and_write_config
-from app.fetcher import fetch_region_nodes
+from app.fetcher import fetch_region_nodes, fetch_text
 from app.parsers import parse_subscription
 from app.parsers.models import ParsedNode, decode_base64_flexible
 from app.parsers.uri import parse_uri_line
@@ -320,6 +323,36 @@ class TestSelectionAndCache(unittest.TestCase):
             )
             self.assertTrue(used_cache2)
             self.assertEqual(nodes2[0].remark, nodes[0].remark)
+
+    def test_fetch_text_blocks_traversal_sensitive_and_oversized_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "data"
+            root.mkdir()
+            outside = Path(tmp) / "secret.txt"
+            outside.write_text("outside", encoding="utf-8")
+            (root / "admin_password.txt").write_text("pw", encoding="utf-8")
+            (root / "public_inbound.json").write_text("{}", encoding="utf-8")
+            (root / "certs").mkdir()
+            (root / "certs" / "privkey.pem").write_text("key", encoding="utf-8")
+            good = root / "nodes.txt"
+            good.write_text("hello", encoding="utf-8")
+
+            # Valid file inside root works
+            self.assertEqual(fetch_text(good.as_uri(), allowed_file_root=root), "hello")
+
+            # Outside root blocked
+            with self.assertRaises(ValueError):
+                fetch_text(outside.as_uri(), allowed_file_root=root)
+
+            # Sensitive internal files blocked
+            for rel in ("admin_password.txt", "public_inbound.json", "certs/privkey.pem"):
+                with self.assertRaises(ValueError, msg=f"Expected block for {rel}"):
+                    fetch_text((root / rel).as_uri(), allowed_file_root=root)
+
+            # Oversized file blocked
+            with mock.patch.object(fetcher_mod, "MAX_SUB_BYTES", 4):
+                with self.assertRaises(ValueError):
+                    fetch_text(good.as_uri(), allowed_file_root=root)
 
 
 class TestSingBoxValidation(unittest.TestCase):

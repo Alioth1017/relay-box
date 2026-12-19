@@ -442,7 +442,7 @@ def make_admin_handler(state: AdminState):
             except ValueError as exc:
                 self._send_json(400, {"error": str(exc)})
             except Exception as exc:
-                self._send_json(400, {"error": str(exc)})
+                self._send_json(500, {"error": str(exc)})
 
         def _handle_login(self) -> None:
             client_ip = self.client_address[0]
@@ -589,8 +589,10 @@ def make_admin_handler(state: AdminState):
 
             with state.mutation_lock:
                 settings_path = state.data_dir / "settings.json"
+                pub_path = state.data_dir / "public_inbound.json"
                 config_path = state.data_dir / "config.json"
                 had_old = settings_path.is_file()
+                had_pub = pub_path.is_file()
                 had_config = config_path.is_file()
                 runtime_setup = False
                 if STATE_FILE.is_file():
@@ -600,6 +602,7 @@ def make_admin_handler(state: AdminState):
                         runtime_setup = False
 
                 old_bytes = settings_path.read_bytes() if had_old else None
+                old_pub_bytes = pub_path.read_bytes() if had_pub else None
                 old_sub_port: int | None = None
                 old_sync_interval: int | None = None
                 old_urls_by_tag: dict[str, str] = {}
@@ -624,11 +627,15 @@ def make_admin_handler(state: AdminState):
                 try:
                     result = sync_once(state.data_dir, state.sing_box_bin, strict_tags=strict_tags)
                 except Exception as exc:
-                    # Roll back settings.json atomically so the running relay remains untouched.
+                    # Roll back settings.json and public_inbound.json atomically so running relay is untouched.
                     if had_old and old_bytes is not None:
                         write_secure_file(settings_path, old_bytes.decode("utf-8"))
                     else:
                         settings_path.unlink(missing_ok=True)
+                    if had_pub and old_pub_bytes is not None:
+                        write_secure_file(pub_path, old_pub_bytes.decode("utf-8"))
+                    else:
+                        pub_path.unlink(missing_ok=True)
                     self._send_json(400, {"error": f"校验或拉取订阅失败（已回滚，原配置未受影响）: {exc}"})
                     return
 
@@ -696,7 +703,11 @@ def make_admin_handler(state: AdminState):
             proxy_url = str(body.get("fetch_proxy") or "").strip()
 
             raw_text = fetch_text(
-                sub_url, timeout=timeout, user_agent=user_agent, proxy_url=proxy_url
+                sub_url,
+                timeout=timeout,
+                user_agent=user_agent,
+                proxy_url=proxy_url,
+                allowed_file_root=state.data_dir,
             )
             detected_format = _detect_sub_format(raw_text)
             nodes = parse_subscription(raw_text, source_url=sub_url)
@@ -926,7 +937,7 @@ def make_admin_handler(state: AdminState):
                         "sni": pub["sni"],
                         "short_id": pub["short_id"],
                         "public_key": pub["public_key"],
-                        "users": list(users_map.keys()),
+                        "users": [u for u in user_order if u in users_map],
                     },
                 },
             )

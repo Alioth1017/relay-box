@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 from app.parsers.models import (
@@ -290,12 +291,17 @@ def parse_clash_yaml(text: str) -> list[ParsedNode]:
         raise ValueError("Clash YAML subscription missing top-level 'proxies' list")
 
     nodes: list[ParsedNode] = []
-    for item in doc["proxies"]:
+    for idx, item in enumerate(doc["proxies"], start=1):
         if not isinstance(item, dict):
             continue
         try:
             node = _convert_clash_proxy(item)
-        except Exception:
+        except Exception as exc:
+            print(
+                f"[parser] Warning: skipped malformed Clash proxy #{idx}: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
             continue
         if node is not None:
             nodes.append(node)

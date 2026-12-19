@@ -427,7 +427,6 @@ def sync_once(
     user_order = ["auto", *(str(r["tag"]) for r in regions)]
 
     users = load_or_create_auth(auth_path)
-    public_cfg = load_or_create_public_inbound(public_path, sing_box_bin, settings, user_order)
 
     selected_nodes: dict[str, ParsedNode] = {}
     cache_fallback_tags: list[str] = []
@@ -452,6 +451,8 @@ def sync_once(
             cache_fallback_tags.append(tag)
         selected_nodes[tag] = select_node_for_region(nodes, region)
 
+    # Only mutate/create public_inbound.json after all subscriptions fetch and select cleanly.
+    public_cfg = load_or_create_public_inbound(public_path, sing_box_bin, settings, user_order)
     config = build_config(users, selected_nodes, public_cfg, regions, settings, user_order)
     changed = validate_and_write_config(config, config_path, sing_box_bin)
     sub_path, share_links_path = generate_subscription_files(

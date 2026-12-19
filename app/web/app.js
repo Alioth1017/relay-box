@@ -1166,7 +1166,11 @@
 
     $("#btn-refresh-logs").addEventListener("click", loadLogs);
     $("#log-tail").addEventListener("change", loadLogs);
-    $("#log-filter").addEventListener("input", loadLogs);
+    let logFilterTimer = null;
+    $("#log-filter").addEventListener("input", () => {
+      clearTimeout(logFilterTimer);
+      logFilterTimer = setTimeout(loadLogs, 200);
+    });
     $("#log-auto").addEventListener("change", () => {
       if ($("#log-auto").checked) {
         loadLogs();

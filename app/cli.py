@@ -14,6 +14,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from app.builder import print_summary, sync_once
 from app.settings import (
@@ -55,6 +56,10 @@ def _has_tls_certs(data_dir: Path) -> bool:
     return cert.is_file() and key.is_file() and cert.stat().st_size > 0 and key.stat().st_size > 0
 
 
+def _is_setup_mode(data_dir: Path) -> bool:
+    return not (data_dir / "settings.json").is_file() or not (data_dir / "config.json").is_file()
+
+
 def _tcp_open(host: str, port: int, timeout: float = 2.0) -> bool:
     try:
         with socket.create_connection((host, port), timeout=timeout):
@@ -76,7 +81,10 @@ def _http_status(url: str, *, insecure: bool = False, timeout: float = 5.0) -> i
         with opener.open(req, timeout=timeout) as resp:
             return int(resp.status)
     except urllib.error.HTTPError as exc:
-        return int(exc.code)
+        try:
+            return int(exc.code)
+        finally:
+            exc.close()
     except Exception:
         return 0
 
@@ -89,13 +97,18 @@ def run_doctor_checks(data_dir: Path, sing_box_bin: Path) -> list[dict[str, Any]
     settings_path = data_dir / "settings.json"
     checks: list[dict[str, Any]] = []
 
-    if not settings_path.is_file():
+    if _is_setup_mode(data_dir):
+        detail = (
+            "当前处于 Web 初始化引导模式（尚未创建 settings.json），请先在「地区与订阅」完成配置。"
+            if not settings_path.is_file()
+            else "当前处于 Web 初始化引导模式（settings.json 存在但尚未生成有效的 config.json），请在「地区与订阅」保存有效配置。"
+        )
         return [
             {
                 "step": 1,
                 "name": "settings.json 配置",
                 "status": "warn",
-                "detail": "当前处于 Web 初始化引导模式（尚未创建 settings.json），请先在「地区与订阅」完成配置。",
+                "detail": detail,
             }
         ]
 
@@ -294,6 +307,8 @@ def run_doctor_checks(data_dir: Path, sing_box_bin: Path) -> list[dict[str, Any]
     # Step 6: Authenticated proxy egress
     if auth_path.is_file():
         user = json.loads(auth_path.read_text(encoding="utf-8"))["users"][0]
+        encoded_user = quote(str(user["username"]), safe="")
+        encoded_pass = quote(str(user["password"]), safe="")
         egress_ip = ""
         used_ep = ""
         for ep in ("https://ifconfig.me", "https://api.ipify.org"):
@@ -305,7 +320,7 @@ def run_doctor_checks(data_dir: Path, sing_box_bin: Path) -> list[dict[str, Any]
                     "--max-time",
                     "15",
                     "-x",
-                    f"socks5h://{user['username']}:{user['password']}@127.0.0.1:{auto_port}",
+                    f"socks5h://{encoded_user}:{encoded_pass}@127.0.0.1:{auto_port}",
                     ep,
                 ],
                 capture_output=True,
@@ -375,7 +390,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     admin_port = get_admin_port()
 
     print("=== Supervisor ===")
-    mode_label = "setup" if state.get("setup_mode") or not settings_path.is_file() else "active"
+    setup_mode = bool(state.get("setup_mode")) or _is_setup_mode(data_dir)
+    mode_label = "setup" if setup_mode else "active"
     print(f"  status: {'running (pid=' + str(pid) + ', mode=' + mode_label + ')' if pid else 'not running'}")
 
     print("=== Web Admin Console ===")
@@ -390,9 +406,12 @@ def cmd_status(args: argparse.Namespace) -> int:
     else:
         print("  disabled (ADMIN_ENABLED=false)")
 
-    if not settings_path.is_file():
+    if _is_setup_mode(data_dir):
         print("=== Setup Mode ===")
-        print(f"  {settings_path} not found yet. Complete setup in the Web Admin console.")
+        if not settings_path.is_file():
+            print(f"  {settings_path} not found yet. Complete setup in the Web Admin console.")
+        else:
+            print("  config.json not generated yet. Fix settings/subscription in the Web Admin console.")
         return 0
 
     settings = load_settings(settings_path)
@@ -455,15 +474,13 @@ def cmd_healthcheck(args: argparse.Namespace) -> int:
     admin_enabled = get_admin_enabled()
     admin_port = get_admin_port()
 
-    # In Setup Mode (no settings.json yet), container is healthy if supervisor & admin UI are up.
-    if not settings_path.is_file():
+    # In Setup Mode (settings.json or config.json missing), healthy if supervisor & admin UI are up.
+    if _is_setup_mode(data_dir):
         if not admin_enabled or _read_supervisor_pid() is None:
             return 1
         code = _http_status(f"http://127.0.0.1:{admin_port}/api/me", timeout=3.0)
         return 0 if code == 200 else 1
 
-    if not (data_dir / "config.json").is_file():
-        return 1
     try:
         settings = load_settings(settings_path)
     except Exception:
