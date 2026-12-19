@@ -1,110 +1,155 @@
 # relay-box
 
-基于 `sing-box` 的多地区中转与订阅汇聚服务：支持 Docker 容器（本地构建 / GHCR 多架构镜像）与跨平台裸金属部署（Linux `systemd` / macOS `launchd`），内置多协议订阅解析、单端口 VLESS-Reality 分流、AliDNS 自动 HTTPS 与独立 Web 配置控制台。
+**English** | [简体中文](README.zh-CN.md)
 
-将任意一台联网机器（**Linux / macOS Intel `x86_64` / Apple Silicon `arm64` / NAS**）配置为可复用的代理中转机：
+Self-hosted multi-region `sing-box` relay & subscription hub featuring multi-protocol subscription parsing, single-port VLESS + Reality routing, AliDNS auto-HTTPS certificates, and a standalone Web Admin console. Supports both **Docker** (multi-arch GHCR images or local build) and **cross-platform bare-metal** deployment (Linux `systemd` / macOS `launchd`).
 
-```text
-[局域网客户端] ──(mixed HTTP/SOCKS5 + 账密认证)──▶ [中转机 :20810-2081N] ──▶ [上游订阅节点 (多协议)]
-[公网客户端]   ──(VLESS + Reality + Vision)───────▶ [中转机 :20820]       ──▶ [自动分流到各地区节点]
-[v2rayN 订阅]  ──(HTTPS + Token 路径鉴权)─────────▶ [订阅服务 :20880]
-[Web 配置后台] ──(独立端口 + 密码/CSRF 鉴权)───────▶ [管理界面 :20890]     ──▶ [零手写 JSON / 预览 / 导出]
-```
-
-## 特性
-
-- **Docker 容器化开箱即用**：内置 `sing-box v1.14.9`、`PyYAML`、`segno`（SVG 二维码）与轻量 Python `supervisor`，支持 `linux/amd64` 与 `linux/arm64`，零 `docker.sock` 依赖。
-- **独立 Web 配置控制台（`:20890`）**：
-  - **首次引导模式（Setup Mode）**：未创建 `data/settings.json` 时容器不退出，直接打开浏览器即可完成初始化并自动启动中转。
-  - **5 大视图**：概览仪表盘（含 6 项一键 `Doctor` 体检）、地区与订阅管理（含**测试解析预览**与事务安全保存/回滚）、全局与局域网账密、客户端导出（含 SVG 二维码与 Token/UUID 轮换）、TLS 证书（AliDNS 凭据 + 手动 PEM 上传热生效）与实时脱敏日志。
-  - **强安全边界**：独立端口绑定 `ADMIN_BIND_IP`（默认 `127.0.0.1`），绝不与 `:20880` 订阅端口混用；密码登录 + `HttpOnly; SameSite=Strict` 会话 + CSRF 校验 + 登录限流；Reality 私钥永不下发前端。
-- **直接解析上游订阅链接**：支持 **每地区独立 `sub_url`**（也支持 `default_sub_url` + `node_regex` 正则筛选），完全解耦本地 `v2rayN`。
-- **全格式与全协议支持**：
-  - 订阅格式：Base64 分享链接（兼容标准/URL-safe 与缺 `=`）、明文 URI 列表、原生 `sing-box` JSON、Clash/Mihomo YAML、`file://` 本地文件。
-  - 节点协议：`anytls`、`vless`（Reality / TLS + tcp/ws/grpc/http/httpupgrade）、`hysteria2` / `hy2`、`tuic`、`trojan`、`vmess`、`shadowsocks` / `ss`（SIP002 & 旧版 Base64）。
-- **容错缓存与 TLS 热重载**：上游订阅故障自动回退至 `/data/cache/<tag>.json`；仅当 `config.json` 哈希变化时才优雅重启 `sing-box`；`sub_server` 每 5 秒检测证书变动自动热重载。
+[![CI](https://github.com/Alioth1017/relay-box/actions/workflows/ci.yml/badge.svg)](https://github.com/Alioth1017/relay-box/actions/workflows/ci.yml)
+[![Publish Docker Image](https://github.com/Alioth1017/relay-box/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/Alioth1017/relay-box/actions/workflows/docker-publish.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+![sing-box](https://img.shields.io/badge/sing--box-v1.14.9-2ea44f)
+![Platform](https://img.shields.io/badge/platform-linux%2Famd64%20%7C%20linux%2Farm64%20%7C%20macOS-informational)
 
 ---
 
-## 方式一：Docker 容器部署（推荐）
+## Architecture
 
-### 1. 零手写 JSON 启动（Web 引导模式）
+Turn any networked host (**Linux / macOS Intel `x86_64` / Apple Silicon `arm64` / NAS**) into a reusable proxy relay gateway:
+
+```text
+[LAN clients]    ──(mixed HTTP/SOCKS5 + auth)─────▶ [relay-box :20810-2081N] ──▶ [Upstream subscriptions]
+[Public clients] ──(VLESS + Reality + Vision)─────▶ [relay-box :20820]       ──▶ [Routed per region UUID]
+[v2rayN sub]     ──(HTTPS + token path auth)──────▶ [sub_server :20880]
+[Web Admin UI]   ──(separate port + CSRF/session)─▶ [admin UI   :20890]      ──▶ [Zero-JSON setup / preview / export]
+```
+
+**Typical use cases**:
+- Use a home router, NAS, or Mac as a unified egress gateway offering per-region HTTP/SOCKS5 ports on your LAN.
+- Expose a **single public port (`20820`)** with VLESS + Reality and distribute multiple regions using distinct user UUIDs.
+- Periodically aggregate upstream subscriptions into a single token-protected HTTPS `v2rayN` endpoint with automatic fail-safe caching.
+
+---
+
+## Key Features
+
+- **Batteries included, zero `docker.sock` access**: Ships `sing-box v1.14.9`, `PyYAML`, `segno` (SVG QR codes), and a lightweight Python `supervisor` for `linux/amd64` and `linux/arm64`.
+- **Direct upstream subscription parsing**: Supports per-region `sub_url` entries as well as a shared `default_sub_url` with `node_regex` / `exclude_regex` filtering and protocol priority ordering.
+- **Fail-safe cache & graceful reloads**: Falls back to `data/cache/<tag>.json` when an upstream fetch fails; restarts `sing-box` only when `config.json` actually changes.
+- **Zero-downtime TLS hot-reload**: Optional `acme.sh` (AliDNS) container issuance/renewal or manual PEM upload via Web UI; `sub_server` detects certificate changes within ~5 seconds.
+- **Standalone Web Admin console (default `:20890`)**:
+  - Built-in **English / 简体中文** toggle on both the sign-in screen and top bar (including localized API responses and Doctor checks).
+  - Enters **Setup Mode** automatically when `data/settings.json` does not exist, letting you finish initialization in the browser and auto-start the relay.
+  - **Strong security defaults**: Dedicated port bound to `127.0.0.1` by default; password login, `HttpOnly; SameSite=Strict` cookies, CSRF protection, and login rate limiting; Reality private keys are never sent to the browser.
+
+### Supported Formats & Protocols
+
+| Category | Supported |
+| :--- | :--- |
+| **Subscription formats** | Base64 share links (standard / URL-safe, padding-tolerant), plain URI lists, native `sing-box` JSON, Clash / Mihomo YAML, local `file://` files |
+| **Outbound protocols** | `anytls`, `vless` (Reality / TLS + `tcp` / `ws` / `grpc` / `http` / `httpupgrade`), `hysteria2` (`hy2`), `tuic`, `trojan`, `vmess`, `shadowsocks` (`ss`, SIP002 & legacy Base64) |
+| **Public inbound** | VLESS + Reality + Vision (single port, per-region routing by UUID) |
+| **LAN inbound** | `mixed` (HTTP + SOCKS5 on the same port with authentication, configurable via `lan_listen`) |
+
+### Web Admin Console Views
+
+| View | Capabilities |
+| :--- | :--- |
+| **Dashboard** | Runtime mode & PIDs, port reachability, TLS certificate expiry, last sync status, active upstreams table, and 6-step **Doctor** check |
+| **Regions & Subs** | Add/edit/remove regions, subscription URLs & regex rules, **live parse preview**, atomic save with rollback on validation failure |
+| **Global & Auth** | Domain, Reality SNI, sync interval, LAN `mixed` credentials, and public port configuration |
+| **Export** | One-click copy for subscription & share links, **SVG QR codes**, and token/UUID rotation |
+| **TLS & Logs** | AliDNS RAM credentials, manual `fullchain.pem` / `privkey.pem` upload with hot-reload, redacted live logs & keyword filter |
+
+---
+
+## Option 1: Docker Compose (Recommended)
+
+### 1. Configure & Start
 
 ```bash
 cp .env.example .env
-# 可选：在 .env 中设置 ADMIN_PASSWORD=你的密码，或留空自动生成随机密码到 ./data/admin_password.txt
-# 若需在局域网其他设备访问代理/后台，按需将 LAN_BIND_IP / ADMIN_BIND_IP 设为宿主机局域网 IP
+# Optional: set ADMIN_PASSWORD in .env, or leave empty to auto-generate ./data/admin_password.txt (0600)
+# To access proxies or the admin UI from other LAN devices, set LAN_BIND_IP / ADMIN_BIND_IP to your LAN IP
 
-# 选项 A：本地构建启动
+# Choice A: Pull multi-arch prebuilt image from GHCR (linux/amd64, linux/arm64)
+docker compose -f docker-compose.ghcr.yml up -d
+# Override GHCR_OWNER or IMAGE_TAG in .env when using a fork or pinning a release
+
+# Choice B: Build locally
 docker compose up -d --build
 
-# 选项 B：直接拉取 GHCR 多架构预构建镜像（amd64 / arm64）
-docker compose -f docker-compose.ghcr.yml up -d
-# 如使用 fork 仓库或指定版本，可在 .env 中设置 GHCR_OWNER 与 IMAGE_TAG
-
-# 查看自动生成的初始后台密码（若未在 .env 指定 ADMIN_PASSWORD）：
+# Retrieve the auto-generated initial password (if ADMIN_PASSWORD is unset):
 cat data/admin_password.txt
 ```
 
-浏览器打开 **`http://127.0.0.1:20890`**（或你设置的 `ADMIN_BIND_IP:20890`），登录后在「地区与订阅」填入各地区订阅 URL 并点击 **「保存并应用」**，容器将自动完成校验并拉起 `sing-box` 与订阅服务。
+Open **`http://127.0.0.1:20890`** (or `<ADMIN_BIND_IP>:20890`), sign in, add at least one region subscription URL under **Regions & Subs**, and click **Save & Apply**. The supervisor validates the config and starts `sing-box` and `sub_server` automatically.
 
-> **若更偏好配置文件初始化**：也可先 `cp data/settings.example.json data/settings.json && chmod 600 data/settings.json` 并编辑后启动。
+> **Config-file initialization**: You may also copy `data/settings.example.json` to `data/settings.json` (`chmod 600`) and edit it before starting.
 >
-> **从 macOS 原生版迁移**：将根目录原有的 `auth.json`、`public_inbound.json` 与 `certs/` 复制到 `data/` 下，容器启动后会保留原有 Reality 密钥、UUID 与订阅 Token，下游客户端无需重新导入。
+> **Migrating from legacy macOS native mode**: Copy your existing `auth.json`, `public_inbound.json`, and `certs/` into `data/` to keep existing Reality keys, UUIDs, and subscription tokens intact.
 
-### 2. （可选）签发并自动续期 HTTPS 订阅证书（AliDNS）
+### 2. (Optional) Auto-Issue & Renew HTTPS Certificates via AliDNS
 
-在 Web 后台「证书与日志」页面填写阿里云 RAM 凭据（或在 `data/alidns.env` 中配置 `Ali_Key` / `Ali_Secret`）后，在宿主机执行：
+Enter your Alibaba Cloud RAM credentials in **TLS & Logs** (or configure `Ali_Key` / `Ali_Secret` in `data/alidns.env` based on `data/alidns.env.example`), then run:
 
 ```bash
 ./scripts/docker-issue-cert.sh
-# 如需同时签发通配符证书（*.example.com）：
+# Include a wildcard certificate (*.example.com):
 ./scripts/docker-issue-cert.sh --wildcard
 ```
 
-也可直接在 Web 后台「证书与日志」手动粘贴上传 `fullchain.pem` 与 `privkey.pem`，`sub_server` 会在约 5 秒内自动热生效。
+Alternatively, paste `fullchain.pem` and `privkey.pem` directly in the Web Admin UI; `sub_server` hot-reloads them within ~5 seconds.
 
-### 3. 容器常用运维命令
+### 3. Common Container Commands
 
-| 命令 | 说明 |
+| Command | Description |
 | :--- | :--- |
-| `docker compose exec relay relay-cli sync` | 立即拉取上游订阅、校验配置并按需重载 `sing-box`（可加 `--force-reload` 或 `--no-reload`） |
-| `docker compose exec relay relay-cli status` | 查看进程状态、管理后台、监听端口、当前生效上游、证书与订阅地址 |
-| `docker compose exec relay relay-cli doctor` | 一键 6 项自检（配置语法、进程端口、TLS 证书、订阅鉴权、未鉴权拦截、代理出口 IP） |
-| `docker compose exec relay relay-cli healthcheck` | Docker 健康检查命令（自动兼容 Setup Mode） |
-| `docker compose restart relay` | 重启中转容器 |
+| `docker compose exec relay relay-cli sync` | Fetch subscriptions, validate config, and reload `sing-box` if changed (`--force-reload` / `--no-reload`) |
+| `docker compose exec relay relay-cli status` | Show process states, admin URL, listening ports, active upstreams, TLS cert, and subscription URLs |
+| `docker compose exec relay relay-cli doctor` | Run the 6-step health check (config syntax, ports, TLS cert, auth, unauth rejection, egress IP) |
+| `docker compose exec relay relay-cli healthcheck` | Container healthcheck command (Setup Mode aware) |
+| `docker compose restart relay` | Restart the relay container |
 
-### 4. macOS 宿主机防休眠提醒
-
-若容器运行在 macOS（Docker Desktop / OrbStack / Colima）上，容器内无法阻止宿主机休眠，请确保在 macOS 系统设置中关闭自动睡眠，或在宿主机运行 `caffeinate -s`。
+> **macOS host sleep note**: Containers cannot prevent the macOS host from sleeping. Disable automatic sleep in System Settings or run `caffeinate -s` on the host.
 
 ---
 
-## 方式二：跨平台裸金属部署（无需 Docker，Linux / macOS）
+## Option 2: Cross-Platform Bare-Metal (Linux / macOS, No Docker)
 
-复用同一套订阅解析引擎、Web 配置控制台与 `supervisor`，通过 [scripts/baremetal.sh](scripts/baremetal.sh) 在 **Linux（`systemd`）** 或 **macOS（`launchd` + `caffeinate`）** 上直接运行：
+Runs the exact same subscription engine, Web Admin console, and `supervisor` directly on **Linux (`systemd`)** or **macOS (`launchd` + `caffeinate`)** via [scripts/baremetal.sh](scripts/baremetal.sh):
 
 ```bash
-# 1. 创建 .venv、安装 requirements.txt、下载对应平台/架构的 sing-box 并初始化目录
+# 1. Create .venv, install requirements.txt, download sing-box for your OS/arch, and initialize directories
 ./scripts/baremetal.sh install
 
-# 2. 前台试运行（或直接安装为系统常驻服务）
+# 2. Foreground smoke run
 ./scripts/baremetal.sh run
+
+# 3. Install & start system service (Linux: systemd, macOS: launchd + caffeinate)
 ./scripts/baremetal.sh install-service
 ```
 
-裸金属默认安全策略：
-- Web 管理后台默认仅监听 `ADMIN_HOST=127.0.0.1`（`ADMIN_PORT=20890`），可在 `data/baremetal.env` 中按需调整。
-- 进程 PID、状态与滚动日志默认隔离在 `RELAY_RUNTIME_DIR`（默认 `data/.runtime`），避免污染 `/tmp`。
-- 如需限制局域网 `mixed` 端口监听地址，可在 `settings.json` 中设置可选字段 `lan_listen`（默认 `0.0.0.0`）。
+Bare-metal safety defaults:
+- Web Admin binds to `ADMIN_HOST=127.0.0.1` (`ADMIN_PORT=20890`) by default; customize via `data/baremetal.env`.
+- Supervisor PID, state JSON, and bounded log file live in `RELAY_RUNTIME_DIR` (default `data/.runtime`) instead of `/tmp`.
+- Optional `lan_listen` in `settings.json` restricts LAN `mixed` inbound listen address (default `0.0.0.0`).
 
-常用运维命令：`./scripts/baremetal.sh status`、`doctor`、`sync [--reload]`、`logs [行数]`、`start|stop|restart`、`uninstall-service`。
+Common commands:
+
+```bash
+./scripts/baremetal.sh status            # Show status and subscription URLs
+./scripts/baremetal.sh doctor            # Run 6-step health check
+./scripts/baremetal.sh sync --reload     # Sync subscriptions and reload
+./scripts/baremetal.sh logs 200          # Follow rolling runtime log
+./scripts/baremetal.sh restart           # Restart service (also supports start / stop)
+./scripts/baremetal.sh uninstall-service # Remove installed service
+```
 
 ---
 
-## 方式三：macOS 原生部署（保留原有 `v2rayN` SQLite 同步方案）
+## Option 3: Legacy macOS Native (`v2rayN` SQLite Sync)
 
-原有脚本（`relay.sh`、`sync_from_v2rayn.py`、`sub_server.py`、`issue_cert.sh`、`reload_tls.sh`）保留在仓库根目录，行为不变：
+Legacy scripts (`relay.sh`, `sync_from_v2rayn.py`, `sub_server.py`, `issue_cert.sh`, `reload_tls.sh`) remain in the repository root with unchanged behavior:
 
 ```bash
 chmod +x relay.sh issue_cert.sh reload_tls.sh sub_server.py sync_from_v2rayn.py
@@ -115,42 +160,67 @@ chmod +x relay.sh issue_cert.sh reload_tls.sh sub_server.py sync_from_v2rayn.py
 ./relay.sh status
 ```
 
-常用运维：`./relay.sh sync --reload`、`./relay.sh doctor`、`./relay.sh issue-cert [--wildcard]`、`./relay.sh restart`、`./relay.sh uninstall-services`。
+Operations: `./relay.sh sync --reload`, `./relay.sh doctor`, `./relay.sh issue-cert [--wildcard]`, `./relay.sh restart`, `./relay.sh uninstall-services`.
 
 ---
 
-## 端口说明
+## Ports & Firewall Guide
 
-| 端口（默认） | 协议 / 用途 | 是否映射公网 | 说明 |
+| Port (default) | Protocol / Purpose | Expose publicly? | Notes |
 | :--- | :--- | :--- | :--- |
-| **TCP `20820`** | VLESS + Reality + Vision | **必须映射** | 公网代理唯一入口，全部地区共用 |
-| **TCP `20880`** | 订阅 HTTP/HTTPS 服务 | **按需映射** | 仅需在公网刷新 `v2rayN` 订阅时映射 |
-| `20890` | Web 配置控制台 | **严禁直接暴露公网** | 默认仅绑定 `127.0.0.1`；内网访问按需改为局域网 IP |
-| `20810–20819` | 局域网 `mixed`（HTTP/SOCKS5） | **严禁映射** | 仅限局域网内设备使用 |
+| **TCP `20820`** | VLESS + Reality + Vision | **Yes** | Single public proxy entry shared by all regions |
+| **TCP `20880`** | Subscription HTTP/HTTPS | **Optional** | Only needed if refreshing `v2rayN` outside your LAN |
+| `20890` | Web Admin console | **Never expose directly** | Defaults to `127.0.0.1`; restrict to LAN or VPN |
+| `20810–20819` | LAN `mixed` (HTTP/SOCKS5) | **Never expose** | For trusted LAN clients only |
 
 ---
 
-## 运行测试
+## Environment Variables
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `RELAY_DATA_DIR` | `/data` (Docker) / `./data` (bare-metal) | Persistent data directory |
+| `RELAY_RUNTIME_DIR` | `/tmp` (Docker) / `data/.runtime` (bare-metal) | Ephemeral PID, state JSON, and bounded log directory |
+| `SING_BOX_VERSION` | `1.14.9` | `sing-box` version for Docker build or bare-metal install |
+| `ADMIN_ENABLED` | `true` | Enable or disable the embedded Web Admin console |
+| `ADMIN_HOST` | `0.0.0.0` (Docker) / `127.0.0.1` (bare-metal) | Web Admin process bind address |
+| `ADMIN_BIND_IP` | `127.0.0.1` | Host port bind IP for Web Admin in Docker Compose |
+| `LAN_BIND_IP` | `127.0.0.1` | Host port bind IP for LAN `mixed` ports in Docker Compose |
+| `ADMIN_PORT` | `20890` | Web Admin listen port |
+| `ADMIN_PASSWORD` | empty (auto-generated) | Fixed admin password; writes `data/admin_password.txt` if unset |
+| `GHCR_OWNER` / `IMAGE_TAG` | `alioth1017` / `latest` | Used by [docker-compose.ghcr.yml](docker-compose.ghcr.yml) |
+
+---
+
+## Testing & Automated Releases
+
+### Running Tests
 
 ```bash
-# 宿主机单元测试（PyYAML / segno 未安装时会跳过对应断言）
+# Host unit tests (PyYAML / segno / sing-box assertions skip automatically if absent)
 python3 -m unittest discover -s tests -v
 
-# 容器内完整单元测试（含 Clash YAML、SVG 二维码与 Linux sing-box check）
+# Full suite inside Docker (includes Clash YAML, SVG QR codes, and Linux sing-box check)
 docker run --rm --entrypoint python3 -v "$PWD/tests:/opt/relay-box/tests:ro" relay-box:local -m unittest discover -s tests -v
 ```
 
----
+### CI & Multi-Arch GHCR Publishing
 
-## 安全与 Git 提交说明
-
-以下包含密钥、虚拟环境或运行状态的文件/目录已被 `.gitignore` 排除，**切勿提交到远程仓库**：
-- `.env`、`.venv/`、`data/*`（仅保留 `data/settings.example.json`、`data/alidns.env.example` 与 `data/baremetal.env.example`）
-- `data/baremetal.env`、`data/.runtime/`
-- `admin.json`、`admin_password.txt`、`alidns.env`、`auth.json`、`public_inbound.json`、`config.json`、`sub.txt`、`share_links.txt`、`settings.json`、`certs/`、`logs/`、`bin/`
+- **CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)): Runs Python / Shell / JS syntax checks, Compose config validation, Docker image build, and the full containerized unit test suite on pushes to `main` and pull requests.
+- **Image publish** ([.github/workflows/docker-publish.yml](.github/workflows/docker-publish.yml)): Builds and pushes `linux/amd64` + `linux/arm64` images to `ghcr.io/<owner>/relay-box` on `v*` tag pushes (e.g., `git tag v0.1.0 && git push origin v0.1.0`) or manual `workflow_dispatch`. After the first publish, change visibility to **Public** under **Packages → `relay-box` → Package settings**.
 
 ---
 
-## License
+## Security & Git Hygiene
 
-本项目采用 [MIT License](LICENSE) 开源许可。
+Sensitive files, virtualenvs, and runtime state are ignored by `.gitignore` and must never be committed:
+- `.env`, `.venv/`, `data/*` (except `data/settings.example.json`, `data/alidns.env.example`, and `data/baremetal.env.example`)
+- `data/baremetal.env`, `data/.runtime/`
+- `admin.json`, `admin_password.txt`, `alidns.env`, `auth.json`, `public_inbound.json`, `config.json`, `sub.txt`, `share_links.txt`, `settings.json`, `certs/`, `logs/`, `bin/`
+
+---
+
+## Disclaimer & License
+
+- Intended for networking research, personal learning, and authorized infrastructure testing. Please comply with applicable local laws.
+- Released under the [MIT License](LICENSE).
