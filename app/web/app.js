@@ -22,13 +22,19 @@
     regionsDirty: false,
     authUsers: [],
     exportData: null,
+    lastStatus: null,
+    lastDoctor: null,
+    lastTls: null,
+    lastLogsEmpty: null,
     logTimer: null,
     qrCopyValue: "",
     themePref: localStorage.getItem("relay-theme") || "auto",
+    lang: window.RELAY_I18N.detectInitialLang(),
   };
 
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+  const t = (key, vars) => window.RELAY_I18N.t(state.lang, key, vars);
 
   function escapeHtml(value) {
     return String(value ?? "")
@@ -37,6 +43,64 @@
       .replaceAll(">", "&gt;")
       .replaceAll('"', "&quot;")
       .replaceAll("'", "&#39;");
+  }
+
+  function applyLanguage(lang) {
+    state.lang = lang === "en" ? "en" : "zh-CN";
+    try {
+      localStorage.setItem("relay-lang", state.lang);
+    } catch {
+      /* ignore */
+    }
+    document.documentElement.lang = state.lang;
+    document.title = t("doc.title");
+
+    for (const el of $$("[data-i18n]")) {
+      let vars;
+      if (el.dataset.i18nVars) {
+        try {
+          vars = JSON.parse(el.dataset.i18nVars);
+        } catch {
+          vars = undefined;
+        }
+      }
+      el.textContent = t(el.dataset.i18n, vars);
+    }
+    for (const el of $$("[data-i18n-html]")) {
+      el.innerHTML = t(el.dataset.i18nHtml);
+    }
+    for (const el of $$("[data-i18n-placeholder]")) {
+      el.setAttribute("placeholder", t(el.dataset.i18nPlaceholder));
+    }
+    for (const el of $$("[data-i18n-aria-label]")) {
+      el.setAttribute("aria-label", t(el.dataset.i18nAriaLabel));
+    }
+    for (const el of $$("[data-i18n-title]")) {
+      el.setAttribute("title", t(el.dataset.i18nTitle));
+    }
+
+    const switchLabel = t("lang.switch_label");
+    const switchTitle = t("lang.switch_title");
+    for (const btn of [$("#btn-login-lang"), $("#btn-lang-toggle")]) {
+      if (btn) {
+        btn.textContent = switchLabel;
+        btn.setAttribute("title", switchTitle);
+      }
+    }
+
+    applyTheme(state.themePref);
+
+    if (state.lastStatus) renderStatus(state.lastStatus);
+    if (state.lastDoctor) renderDoctorResults(state.lastDoctor);
+    if (state.settings) renderRegions();
+    renderAuthUsers();
+    if (state.exportData) renderExport(state.exportData);
+    if (state.lastTls) renderTls(state.lastTls);
+    if (state.lastLogsEmpty === "empty") {
+      $("#log-output").textContent = t("tls.logs_empty");
+    } else if (state.lastLogsEmpty === "no_match") {
+      $("#log-output").textContent = t("tls.logs_no_match");
+    }
   }
 
   function showToast(message, kind = "ok") {
@@ -50,10 +114,10 @@
     }, 3600);
   }
 
-  async function copyText(text, label = "内容") {
+  async function copyText(text, label = t("copy.default_label")) {
     try {
       await navigator.clipboard.writeText(text);
-      showToast(`已复制${label}`);
+      showToast(t("copy.ok", { label }));
     } catch {
       const ta = document.createElement("textarea");
       ta.value = text;
@@ -61,7 +125,7 @@
       ta.select();
       document.execCommand("copy");
       ta.remove();
-      showToast(`已复制${label}`);
+      showToast(t("copy.ok", { label }));
     }
   }
 
@@ -71,13 +135,13 @@
     const root = document.documentElement;
     if (pref === "auto") {
       root.removeAttribute("data-theme");
-      $("#btn-theme-toggle").textContent = "主题：自动";
+      $("#btn-theme-toggle").textContent = t("topbar.theme_auto");
     } else if (pref === "dark") {
       root.setAttribute("data-theme", "dark");
-      $("#btn-theme-toggle").textContent = "主题：深色";
+      $("#btn-theme-toggle").textContent = t("topbar.theme_dark");
     } else {
       root.setAttribute("data-theme", "light");
-      $("#btn-theme-toggle").textContent = "主题：浅色";
+      $("#btn-theme-toggle").textContent = t("topbar.theme_light");
     }
   }
 
@@ -125,7 +189,10 @@
   }
 
   async function api(path, opts = {}) {
-    const headers = { ...(opts.headers || {}) };
+    const headers = {
+      "Accept-Language": state.lang,
+      ...(opts.headers || {}),
+    };
     if (opts.body !== undefined) {
       headers["Content-Type"] = "application/json";
     }
@@ -146,10 +213,10 @@
     }
     if (res.status === 401 && path !== "/api/login") {
       showLogin(state.setupMode);
-      throw new Error(data.error || "会话已过期，请重新登录");
+      throw new Error(data.error || t("err.session_expired"));
     }
     if (!res.ok) {
-      throw new Error(data.error || `请求失败 (${res.status})`);
+      throw new Error(data.error || t("err.request_failed", { status: res.status }));
     }
     return data;
   }
@@ -220,125 +287,140 @@
   }
 
   /* ================= Dashboard ================= */
+  function renderStatus(data) {
+    state.lastStatus = data;
+    state.setupMode = !!data.setup_mode;
+    $("#setup-alert").hidden = !state.setupMode;
+
+    const pill = $("#status-pill");
+    pill.classList.remove("status-idle", "status-ok", "status-warn", "status-danger");
+    if (data.setup_mode) {
+      pill.classList.add("status-warn");
+      $("#status-pill-text").textContent = t("status.setup");
+      $("#kpi-mode").textContent = t("status.setup_kpi");
+    } else if (data.sing_box_pid && data.sub_server_pid) {
+      pill.classList.add("status-ok");
+      $("#status-pill-text").textContent = t("status.running");
+      $("#kpi-mode").textContent = t("status.running");
+    } else {
+      pill.classList.add("status-danger");
+      $("#status-pill-text").textContent = t("status.abnormal");
+      $("#kpi-mode").textContent = t("status.degraded");
+    }
+
+    $("#kpi-pids").textContent = `sb:${data.sing_box_pid || "-"} / sub:${data.sub_server_pid || "-"}`;
+    $("#sidebar-pids").textContent =
+      `sup:${data.supervisor_pid || "-"} · sb:${data.sing_box_pid || "-"} · sub:${data.sub_server_pid || "-"}`;
+
+    const openCount = (data.ports || []).filter((p) => p.open).length;
+    $("#kpi-ports").textContent = `${openCount}/${(data.ports || []).length}`;
+    $("#kpi-ports-detail").textContent = t("dashboard.kpi_ports_detail", { count: data.region_count || 0 });
+
+    if (data.cert?.installed) {
+      const d = data.cert.days_left;
+      $("#kpi-cert").textContent = d !== null ? t("dashboard.kpi_cert_days", { days: d }) : t("dashboard.kpi_cert_installed");
+      $("#kpi-cert-detail").textContent = `HTTPS · ${data.cert.not_after || ""}`;
+    } else {
+      $("#kpi-cert").textContent = "HTTP";
+      $("#kpi-cert-detail").textContent = t("dashboard.kpi_cert_none");
+    }
+
+    if (data.last_sync_at) {
+      const dt = new Date(data.last_sync_at);
+      const locale = state.lang === "en" ? "en-US" : "zh-CN";
+      $("#kpi-sync").textContent = Number.isNaN(dt.getTime())
+        ? data.last_sync_at
+        : dt.toLocaleTimeString(locale, { hour12: false });
+      const fallback = data.cache_fallback_tags?.length
+        ? t("dashboard.kpi_sync_fallback", { tags: data.cache_fallback_tags.join(",") })
+        : data.last_sync_ok
+          ? t("dashboard.kpi_sync_ok")
+          : t("dashboard.kpi_sync_fail", { error: data.last_sync_error || "" });
+      $("#kpi-sync-detail").textContent = fallback;
+    } else {
+      $("#kpi-sync").textContent = "--";
+      $("#kpi-sync-detail").textContent = t("dashboard.kpi_sync_waiting");
+    }
+
+    // Upstreams table
+    const upstreams = data.upstreams || [];
+    $("#upstreams-count").textContent = t("dashboard.upstreams_count", { count: upstreams.length });
+    const tbody = $("#upstreams-tbody");
+    if (!upstreams.length) {
+      tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">${escapeHtml(t("dashboard.upstreams_empty"))}</td></tr>`;
+    } else {
+      tbody.innerHTML = upstreams
+        .map(
+          (u) => `
+        <tr>
+          <th class="mono">${escapeHtml(u.tag)}</th>
+          <td>${escapeHtml(u.remark)}</td>
+          <td class="mono">${u.lan_port ? `:${escapeHtml(u.lan_port)}` : "-"}</td>
+          <td><span class="badge">${escapeHtml(u.protocol)}</span></td>
+          <td class="mono">${escapeHtml(u.server)}:${escapeHtml(u.server_port)}</td>
+        </tr>`
+        )
+        .join("");
+    }
+
+    // Ports grid
+    const pg = $("#ports-grid");
+    if (!(data.ports || []).length) {
+      pg.innerHTML = `<span class="muted">${escapeHtml(t("dashboard.ports_empty"))}</span>`;
+    } else {
+      pg.innerHTML = data.ports
+        .map(
+          (p) => `
+        <div class="port-chip">
+          <div>
+            <div class="mono" style="font-weight:600">:${escapeHtml(p.port)}</div>
+            <div class="muted" style="font-size:0.72rem">${escapeHtml(p.label)}</div>
+          </div>
+          <span class="badge ${p.open ? "badge-ok" : "badge-fail"}">${p.open ? "OPEN" : "DOWN"}</span>
+        </div>`
+        )
+        .join("");
+    }
+  }
+
   async function loadStatus() {
     try {
       const data = await api("/api/status");
-      state.setupMode = !!data.setup_mode;
-      $("#setup-alert").hidden = !state.setupMode;
-
-      const pill = $("#status-pill");
-      pill.classList.remove("status-idle", "status-ok", "status-warn", "status-danger");
-      if (data.setup_mode) {
-        pill.classList.add("status-warn");
-        $("#status-pill-text").textContent = "引导模式";
-        $("#kpi-mode").textContent = "Setup Mode";
-      } else if (data.sing_box_pid && data.sub_server_pid) {
-        pill.classList.add("status-ok");
-        $("#status-pill-text").textContent = "运行中";
-        $("#kpi-mode").textContent = "运行中";
-      } else {
-        pill.classList.add("status-danger");
-        $("#status-pill-text").textContent = "异常";
-        $("#kpi-mode").textContent = "部分离线";
-      }
-
-      $("#kpi-pids").textContent = `sb:${data.sing_box_pid || "-"} / sub:${data.sub_server_pid || "-"}`;
-      $("#sidebar-pids").textContent =
-        `sup:${data.supervisor_pid || "-"} · sb:${data.sing_box_pid || "-"} · sub:${data.sub_server_pid || "-"}`;
-
-      const openCount = (data.ports || []).filter((p) => p.open).length;
-      $("#kpi-ports").textContent = `${openCount}/${(data.ports || []).length}`;
-      $("#kpi-ports-detail").textContent = `${data.region_count || 0} 个地区 + auto + public + sub`;
-
-      if (data.cert?.installed) {
-        const d = data.cert.days_left;
-        $("#kpi-cert").textContent = d !== null ? `${d} 天` : "已安装";
-        $("#kpi-cert-detail").textContent = `HTTPS · ${data.cert.not_after || ""}`;
-      } else {
-        $("#kpi-cert").textContent = "HTTP";
-        $("#kpi-cert-detail").textContent = "未安装 TLS 证书";
-      }
-
-      if (data.last_sync_at) {
-        const t = new Date(data.last_sync_at);
-        $("#kpi-sync").textContent = Number.isNaN(t.getTime())
-          ? data.last_sync_at
-          : t.toLocaleTimeString("zh-CN", { hour12: false });
-        const fallback = data.cache_fallback_tags?.length
-          ? `缓存兜底: ${data.cache_fallback_tags.join(",")}`
-          : data.last_sync_ok
-            ? "同步成功"
-            : `失败: ${data.last_sync_error || ""}`;
-        $("#kpi-sync-detail").textContent = fallback;
-      } else {
-        $("#kpi-sync").textContent = "--";
-        $("#kpi-sync-detail").textContent = "等待首次同步";
-      }
-
-      // Upstreams table
-      const upstreams = data.upstreams || [];
-      $("#upstreams-count").textContent = `${upstreams.length} 个地区`;
-      const tbody = $("#upstreams-tbody");
-      if (!upstreams.length) {
-        tbody.innerHTML = '<tr><td colspan="5" class="empty-cell">暂无运行中的节点配置</td></tr>';
-      } else {
-        tbody.innerHTML = upstreams
-          .map(
-            (u) => `
-          <tr>
-            <th class="mono">${escapeHtml(u.tag)}</th>
-            <td>${escapeHtml(u.remark)}</td>
-            <td class="mono">${u.lan_port ? `:${escapeHtml(u.lan_port)}` : "-"}</td>
-            <td><span class="badge">${escapeHtml(u.protocol)}</span></td>
-            <td class="mono">${escapeHtml(u.server)}:${escapeHtml(u.server_port)}</td>
-          </tr>`
-          )
-          .join("");
-      }
-
-      // Ports grid
-      const pg = $("#ports-grid");
-      if (!(data.ports || []).length) {
-        pg.innerHTML = '<span class="muted">暂无配置端口</span>';
-      } else {
-        pg.innerHTML = data.ports
-          .map(
-            (p) => `
-          <div class="port-chip">
-            <div>
-              <div class="mono" style="font-weight:600">:${escapeHtml(p.port)}</div>
-              <div class="muted" style="font-size:0.72rem">${escapeHtml(p.label)}</div>
-            </div>
-            <span class="badge ${p.open ? "badge-ok" : "badge-fail"}">${p.open ? "OPEN" : "DOWN"}</span>
-          </div>`
-          )
-          .join("");
-      }
+      renderStatus(data);
     } catch (err) {
       showToast(err.message, "error");
     }
   }
 
+  function renderDoctorResults(data) {
+    state.lastDoctor = data;
+    const box = $("#doctor-results");
+    box.innerHTML = data.checks
+      .map((c) => {
+        const cls = c.status === "ok" ? "badge-ok" : c.status === "warn" ? "badge-warn" : "badge-fail";
+        return `
+        <div class="doctor-item">
+          <div>
+            <strong>[${escapeHtml(c.step)}] ${escapeHtml(c.name)}</strong>
+            <span>${escapeHtml(c.detail)}</span>
+          </div>
+          <span class="badge ${cls}">${escapeHtml(c.status.toUpperCase())}</span>
+        </div>`;
+      })
+      .join("");
+  }
+
   async function runDoctor() {
     switchTab("dashboard");
     const box = $("#doctor-results");
-    box.innerHTML = '<p class="muted">正在执行 6 项健康检查...</p>';
+    box.innerHTML = `<p class="muted">${escapeHtml(t("dashboard.doctor_running"))}</p>`;
     try {
       const data = await api("/api/doctor", { method: "POST", body: {} });
-      box.innerHTML = data.checks
-        .map((c) => {
-          const cls = c.status === "ok" ? "badge-ok" : c.status === "warn" ? "badge-warn" : "badge-fail";
-          return `
-          <div class="doctor-item">
-            <div>
-              <strong>[${escapeHtml(c.step)}] ${escapeHtml(c.name)}</strong>
-              <span>${escapeHtml(c.detail)}</span>
-            </div>
-            <span class="badge ${cls}">${escapeHtml(c.status.toUpperCase())}</span>
-          </div>`;
-        })
-        .join("");
-      showToast(data.passed ? "全部体检项通过" : "体检发现异常项，请查看详情", data.passed ? "ok" : "error");
+      renderDoctorResults(data);
+      showToast(
+        data.passed ? t("dashboard.doctor_pass_toast") : t("dashboard.doctor_fail_toast"),
+        data.passed ? "ok" : "error"
+      );
     } catch (err) {
       box.innerHTML = `<div class="callout callout-danger">${escapeHtml(err.message)}</div>`;
       showToast(err.message, "error");
@@ -383,7 +465,7 @@
     const list = $("#regions-list");
     const regions = state.settings?.regions || [];
     if (!regions.length) {
-      list.innerHTML = '<div class="panel"><p class="muted">请点击右上角「+ 新增地区」添加至少一个上游订阅地区。</p></div>';
+      list.innerHTML = `<div class="panel"><p class="muted">${escapeHtml(t("regions.empty"))}</p></div>`;
       return;
     }
 
@@ -403,8 +485,8 @@
                 <input type="checkbox" data-action="toggle-proto" data-idx="${idx}" data-proto="${p}" ${enabled ? "checked" : ""}>
                 <span>${enabled ? `${activeIdx + 1}.` : ""}${p}</span>
               </label>
-              ${enabled && activeIdx > 0 ? `<button type="button" data-action="move-proto" data-idx="${idx}" data-proto="${p}" data-dir="-1" title="提高优先级">↑</button>` : ""}
-              ${enabled && activeIdx < protos.length - 1 ? `<button type="button" data-action="move-proto" data-idx="${idx}" data-proto="${p}" data-dir="1" title="降低优先级">↓</button>` : ""}
+              ${enabled && activeIdx > 0 ? `<button type="button" data-action="move-proto" data-idx="${idx}" data-proto="${p}" data-dir="-1" title="${escapeHtml(t("regions.proto_up"))}">↑</button>` : ""}
+              ${enabled && activeIdx < protos.length - 1 ? `<button type="button" data-action="move-proto" data-idx="${idx}" data-proto="${p}" data-dir="1" title="${escapeHtml(t("regions.proto_down"))}">↓</button>` : ""}
             </span>`;
         }).join("");
 
@@ -413,52 +495,52 @@
           <div class="region-card-head">
             <div style="display:flex;align-items:center;gap:0.5rem;">
               <span class="badge mono">#${idx + 1}</span>
-              <strong>${escapeHtml(r.remark || r.tag || "新地区")}</strong>
+              <strong>${escapeHtml(r.remark || r.tag || t("regions.new_name"))}</strong>
               <span class="muted mono">:${escapeHtml(r.lan_port)}</span>
             </div>
             <div class="head-actions">
-              <button type="button" class="btn btn-secondary btn-sm" data-action="preview" data-idx="${idx}">测试解析预览</button>
-              <button type="button" class="btn btn-danger-outline btn-sm" data-action="delete" data-idx="${idx}">删除</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-action="preview" data-idx="${idx}">${escapeHtml(t("regions.preview"))}</button>
+              <button type="button" class="btn btn-danger-outline btn-sm" data-action="delete" data-idx="${idx}">${escapeHtml(t("regions.delete"))}</button>
             </div>
           </div>
 
           <div class="region-card-grid">
             <div class="field">
-              <label>Tag (英文小写标识)</label>
+              <label>${escapeHtml(t("regions.field_tag"))}</label>
               <input type="text" class="mono" data-field="tag" data-idx="${idx}" value="${escapeHtml(r.tag)}" placeholder="seattle">
             </div>
             <div class="field">
-              <label>备注 (remark)</label>
-              <input type="text" data-field="remark" data-idx="${idx}" value="${escapeHtml(r.remark)}" placeholder="relay-西雅图">
+              <label>${escapeHtml(t("regions.field_remark"))}</label>
+              <input type="text" data-field="remark" data-idx="${idx}" value="${escapeHtml(r.remark)}" placeholder="${escapeHtml(t("regions.field_remark_placeholder"))}">
             </div>
             <div class="field">
-              <label>LAN 端口</label>
+              <label>${escapeHtml(t("regions.field_lan_port"))}</label>
               <input type="number" min="1" max="65535" class="mono" data-field="lan_port" data-idx="${idx}" value="${escapeHtml(r.lan_port)}">
             </div>
           </div>
 
           <div class="field" style="margin-top:0.65rem;">
-            <label>订阅链接 (sub_url)</label>
+            <label>${escapeHtml(t("regions.field_sub_url"))}</label>
             <div class="input-group">
-              <input type="password" class="mono" data-field="sub_url" data-idx="${idx}" value="${escapeHtml(r.sub_url || "")}" placeholder="https://... 或 file:///data/...">
-              <button type="button" class="btn btn-ghost btn-sm" data-action="toggle-secret" data-idx="${idx}">显示</button>
+              <input type="password" class="mono" data-field="sub_url" data-idx="${idx}" value="${escapeHtml(r.sub_url || "")}" placeholder="${escapeHtml(t("regions.field_sub_url_placeholder"))}">
+              <button type="button" class="btn btn-ghost btn-sm" data-action="toggle-secret" data-idx="${idx}">${escapeHtml(t("regions.show"))}</button>
             </div>
           </div>
 
           <div class="field" style="margin-top:0.5rem;">
-            <label>协议优先级（勾选并调整顺序）</label>
+            <label>${escapeHtml(t("regions.proto_priority"))}</label>
             <div class="proto-list">${protoChips}</div>
           </div>
 
           <details class="advanced-box">
-            <summary>高级过滤正则（node_regex / exclude_regex）</summary>
+            <summary>${escapeHtml(t("regions.advanced_summary"))}</summary>
             <div class="form-grid" style="margin-top:0.65rem;">
               <div class="field">
-                <label>包含正则 (node_regex)</label>
-                <input type="text" class="mono" data-field="node_regex" data-idx="${idx}" value="${escapeHtml(r.node_regex || "")}" placeholder="留空表示匹配全部">
+                <label>${escapeHtml(t("regions.field_node_regex"))}</label>
+                <input type="text" class="mono" data-field="node_regex" data-idx="${idx}" value="${escapeHtml(r.node_regex || "")}" placeholder="${escapeHtml(t("regions.field_node_regex_placeholder"))}">
               </div>
               <div class="field">
-                <label>排除正则 (exclude_regex)</label>
+                <label>${escapeHtml(t("regions.field_exclude_regex"))}</label>
                 <input type="text" class="mono" data-field="exclude_regex" data-idx="${idx}" value="${escapeHtml(r.exclude_regex ?? DEFAULT_EXCLUDE_REGEX)}">
               </div>
             </div>
@@ -538,10 +620,10 @@
       };
       $("#global-port-warn").hidden = true;
       const msg = res.exited_setup_mode
-        ? "初始化完成，正在启动 sing-box 与订阅服务！"
+        ? t("save.ok_init")
         : res.changed
-          ? "配置已保存并热重载 sing-box"
-          : "配置已保存（出站未变化，无需重启）";
+          ? t("save.ok_reloaded")
+          : t("save.ok_unchanged");
       showToast(msg, "ok");
       if (res.exited_setup_mode) {
         state.setupMode = false;
@@ -556,7 +638,7 @@
     } catch (err) {
       errorBoxEl.textContent = err.message;
       errorBoxEl.hidden = false;
-      showToast("保存失败，原配置已保留", "error");
+      showToast(t("save.failed"), "error");
     } finally {
       regionSaveBtn.disabled = prevRegionDisabled;
       globalSaveBtn.disabled = prevGlobalDisabled;
@@ -569,8 +651,8 @@
     const url = (r.sub_url || $("#g-default-sub-url").value || "").trim();
     const dialog = $("#preview-dialog");
     const body = $("#preview-dialog-body");
-    $("#preview-dialog-title").textContent = `解析预览 · ${r.remark || r.tag}`;
-    body.innerHTML = '<p class="muted">正在拉取并解析订阅...</p>';
+    $("#preview-dialog-title").textContent = t("preview.title", { name: r.remark || r.tag });
+    body.innerHTML = `<p class="muted">${escapeHtml(t("preview.loading"))}</p>`;
     dialog.showModal();
 
     try {
@@ -589,11 +671,11 @@
 
       const summary = `
         <div class="callout ${data.ok ? "callout-info" : "callout-danger"}">
-          <div><strong>识别格式：</strong><span class="badge mono">${escapeHtml(data.format)}</span> · 总节点 <strong>${data.total_nodes}</strong> · 过滤后 <strong>${data.filtered_count}</strong></div>
+          <div><strong>${escapeHtml(t("preview.format"))}</strong><span class="badge mono">${escapeHtml(data.format)}</span> · ${escapeHtml(t("preview.total"))} <strong>${data.total_nodes}</strong> · ${escapeHtml(t("preview.filtered"))} <strong>${data.filtered_count}</strong></div>
           ${
             data.selected_node
-              ? `<div><strong>最终命中：</strong><span class="badge badge-ok">${escapeHtml(data.selected_node.protocol)}</span> ${escapeHtml(data.selected_node.remark)} (<code class="mono">${escapeHtml(data.selected_node.server)}:${escapeHtml(data.selected_node.server_port)}</code>)</div>`
-              : `<div><strong>未命中节点：</strong>${escapeHtml(data.selection_error)}</div>`
+              ? `<div><strong>${escapeHtml(t("preview.selected"))}</strong><span class="badge badge-ok">${escapeHtml(data.selected_node.protocol)}</span> ${escapeHtml(data.selected_node.remark)} (<code class="mono">${escapeHtml(data.selected_node.server)}:${escapeHtml(data.selected_node.server_port)}</code>)</div>`
+              : `<div><strong>${escapeHtml(t("preview.unmatched"))}</strong>${escapeHtml(data.selection_error)}</div>`
           }
         </div>`;
 
@@ -601,12 +683,12 @@
         .map((c) => {
           const rowCls = c.selected ? "selected-row" : c.excluded ? "excluded-row" : "";
           const badge = c.selected
-            ? '<span class="badge badge-ok">命中</span>'
+            ? `<span class="badge badge-ok">${escapeHtml(t("preview.badge_selected"))}</span>`
             : c.excluded
-              ? '<span class="badge badge-warn">已排除</span>'
+              ? `<span class="badge badge-warn">${escapeHtml(t("preview.badge_excluded"))}</span>`
               : c.matched
-                ? '<span class="badge">候选</span>'
-                : '<span class="badge">未匹配</span>';
+                ? `<span class="badge">${escapeHtml(t("preview.badge_candidate"))}</span>`
+                : `<span class="badge">${escapeHtml(t("preview.badge_unmatched"))}</span>`;
           return `
             <tr class="${rowCls}">
               <td>${badge}</td>
@@ -618,16 +700,16 @@
         .join("");
 
       body.innerHTML = `${summary}
-        <div tabindex="0" role="region" aria-label="订阅候选节点" class="table-wrapper">
+        <div tabindex="0" role="region" aria-label="${escapeHtml(t("preview.table_aria"))}" class="table-wrapper">
           <table class="data-table">
             <thead>
-              <tr><th>状态</th><th>协议</th><th>备注</th><th>地址</th></tr>
+              <tr><th>${escapeHtml(t("preview.col_status"))}</th><th>${escapeHtml(t("preview.col_proto"))}</th><th>${escapeHtml(t("preview.col_remark"))}</th><th>${escapeHtml(t("preview.col_addr"))}</th></tr>
             </thead>
             <tbody>${rows}</tbody>
           </table>
         </div>`;
     } catch (err) {
-      body.innerHTML = `<div class="callout callout-danger"><strong>解析失败</strong><span>${escapeHtml(err.message)}</span></div>`;
+      body.innerHTML = `<div class="callout callout-danger"><strong>${escapeHtml(t("preview.failed"))}</strong><span>${escapeHtml(err.message)}</span></div>`;
     }
   }
 
@@ -645,73 +727,77 @@
   function renderAuthUsers() {
     const container = $("#auth-users-list");
     if (!state.authUsers.length) {
-      container.innerHTML = '<p class="muted">暂无账号，首次同步时会自动生成默认账号。</p>';
+      container.innerHTML = `<p class="muted">${escapeHtml(t("global.auth_empty"))}</p>`;
       return;
     }
     container.innerHTML = state.authUsers
       .map(
         (u, idx) => `
       <div class="auth-row">
-        <input type="text" class="mono" data-auth-field="username" data-idx="${idx}" value="${escapeHtml(u.username)}" placeholder="用户名">
-        <input type="password" class="mono" data-auth-field="password" data-idx="${idx}" value="${escapeHtml(u.password)}" placeholder="密码">
+        <input type="text" class="mono" data-auth-field="username" data-idx="${idx}" value="${escapeHtml(u.username)}" placeholder="${escapeHtml(t("global.auth_user_placeholder"))}">
+        <input type="password" class="mono" data-auth-field="password" data-idx="${idx}" value="${escapeHtml(u.password)}" placeholder="${escapeHtml(t("global.auth_pass_placeholder"))}">
         <div class="head-actions">
-          <button type="button" class="btn btn-ghost btn-sm" data-auth-action="toggle" data-idx="${idx}">显隐</button>
-          <button type="button" class="btn btn-secondary btn-sm" data-auth-action="gen" data-idx="${idx}">随机密码</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-auth-action="toggle" data-idx="${idx}">${escapeHtml(t("global.auth_toggle"))}</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-auth-action="gen" data-idx="${idx}">${escapeHtml(t("global.auth_gen"))}</button>
         </div>
-        <button type="button" class="btn btn-danger-outline btn-sm" data-auth-action="del" data-idx="${idx}">删除</button>
+        <button type="button" class="btn btn-danger-outline btn-sm" data-auth-action="del" data-idx="${idx}">${escapeHtml(t("regions.delete"))}</button>
       </div>`
       )
       .join("");
   }
 
   /* ================= Client Export ================= */
+  function renderExport(data) {
+    state.exportData = data;
+    const ready = !!data.ready;
+    $("#export-not-ready").hidden = ready;
+    $("#export-content").hidden = !ready;
+    if (!ready) return;
+
+    $("#export-sub-url").textContent = data.public_sub_url || "--";
+    const pi = data.public_info || {};
+    $("#export-public-meta").innerHTML = `
+      <span>${escapeHtml(t("export.meta_domain"))}: <code class="mono">${escapeHtml(pi.domain)}:${escapeHtml(pi.vless_port)}</code></span>
+      <span>SNI: <code class="mono">${escapeHtml(pi.sni)}</code></span>
+      <span>ShortID: <code class="mono">${escapeHtml(pi.short_id)}</code></span>
+      <span>PublicKey: <code class="mono">${escapeHtml(String(pi.public_key || "").slice(0, 14))}…</code></span>
+    `;
+
+    if (!$("#export-lan-host").value) {
+      $("#export-lan-host").value = location.hostname || "127.0.0.1";
+    }
+    renderLanExportRows();
+
+    $("#export-links-list").innerHTML = (data.share_links || [])
+      .map(
+        (item, idx) => `
+      <div class="share-link-row">
+        <div class="share-link-head">
+          <div>
+            <strong>${escapeHtml(item.remark)}</strong>
+            <span class="badge mono">${escapeHtml(item.tag)}</span>
+          </div>
+          <div class="head-actions">
+            <button type="button" class="btn btn-secondary btn-sm" data-copy-link="${idx}">${escapeHtml(t("export.copy"))}</button>
+            <button type="button" class="btn btn-primary btn-sm" data-qr-link="${idx}">${escapeHtml(t("export.qr"))}</button>
+          </div>
+        </div>
+        <div class="share-link-uri mono">${escapeHtml(item.uri)}</div>
+      </div>`
+      )
+      .join("");
+
+    $("#rotate-uuid-buttons").innerHTML = (pi.users || [])
+      .map(
+        (u) => `<button type="button" class="btn btn-ghost btn-sm" data-rotate-user="${escapeHtml(u)}">${escapeHtml(t("export.rotate_uuid_btn", { user: u }))}</button>`
+      )
+      .join("");
+  }
+
   async function loadExport() {
     try {
       const data = await api("/api/export");
-      state.exportData = data;
-      const ready = !!data.ready;
-      $("#export-not-ready").hidden = ready;
-      $("#export-content").hidden = !ready;
-      if (!ready) return;
-
-      $("#export-sub-url").textContent = data.public_sub_url || "--";
-      const pi = data.public_info || {};
-      $("#export-public-meta").innerHTML = `
-        <span>域名: <code class="mono">${escapeHtml(pi.domain)}:${escapeHtml(pi.vless_port)}</code></span>
-        <span>SNI: <code class="mono">${escapeHtml(pi.sni)}</code></span>
-        <span>ShortID: <code class="mono">${escapeHtml(pi.short_id)}</code></span>
-        <span>PublicKey: <code class="mono">${escapeHtml(String(pi.public_key || "").slice(0, 14))}…</code></span>
-      `;
-
-      if (!$("#export-lan-host").value) {
-        $("#export-lan-host").value = location.hostname || "127.0.0.1";
-      }
-      renderLanExportRows();
-
-      $("#export-links-list").innerHTML = (data.share_links || [])
-        .map(
-          (item, idx) => `
-        <div class="share-link-row">
-          <div class="share-link-head">
-            <div>
-              <strong>${escapeHtml(item.remark)}</strong>
-              <span class="badge mono">${escapeHtml(item.tag)}</span>
-            </div>
-            <div class="head-actions">
-              <button type="button" class="btn btn-secondary btn-sm" data-copy-link="${idx}">复制</button>
-              <button type="button" class="btn btn-primary btn-sm" data-qr-link="${idx}">二维码</button>
-            </div>
-          </div>
-          <div class="share-link-uri mono">${escapeHtml(item.uri)}</div>
-        </div>`
-        )
-        .join("");
-
-      $("#rotate-uuid-buttons").innerHTML = (pi.users || [])
-        .map(
-          (u) => `<button type="button" class="btn btn-ghost btn-sm" data-rotate-user="${escapeHtml(u)}">重置 UUID (${escapeHtml(u)})</button>`
-        )
-        .join("");
+      renderExport(data);
     } catch (err) {
       showToast(err.message, "error");
     }
@@ -730,7 +816,7 @@
             <td><strong>${escapeHtml(p.remark)}</strong> <span class="badge mono">${escapeHtml(p.tag)}</span></td>
             <td class="mono">:${escapeHtml(p.port)}</td>
             <td class="mono" style="word-break:break-all;font-size:0.78rem">${escapeHtml(socksUrl)}</td>
-            <td><button type="button" class="btn btn-secondary btn-sm" data-copy-text="${escapeHtml(socksUrl)}">复制</button></td>
+            <td><button type="button" class="btn btn-secondary btn-sm" data-copy-text="${escapeHtml(socksUrl)}">${escapeHtml(t("export.copy"))}</button></td>
           </tr>`;
       })
       .join("");
@@ -744,40 +830,45 @@
     if (svgHtml) {
       container.innerHTML = svgHtml;
     } else {
-      container.innerHTML = '<p class="muted" style="padding:1rem;">服务端未安装 segno，请直接复制链接。</p>';
+      container.innerHTML = `<p class="muted" style="padding:1rem;">${escapeHtml(t("export.qr_missing_segno"))}</p>`;
     }
     $("#qr-dialog").showModal();
   }
 
   /* ================= TLS & Logs ================= */
+  function renderTls(data) {
+    state.lastTls = data;
+    const cert = data.cert || {};
+    const dl = $("#tls-cert-details");
+    if (cert.installed) {
+      dl.innerHTML = `
+        <dt>${escapeHtml(t("tls.detail_status"))}</dt><dd><span class="badge badge-ok">${escapeHtml(t("tls.detail_https_on"))}</span> ${cert.days_left !== null ? escapeHtml(t("tls.detail_days_left", { days: cert.days_left })) : ""}</dd>
+        <dt>Subject</dt><dd class="mono">${escapeHtml(cert.subject || "-")}</dd>
+        <dt>Issuer</dt><dd class="mono">${escapeHtml(cert.issuer || "-")}</dd>
+        <dt>${escapeHtml(t("tls.detail_not_before"))}</dt><dd class="mono">${escapeHtml(cert.not_before || "-")}</dd>
+        <dt>${escapeHtml(t("tls.detail_not_after"))}</dt><dd class="mono">${escapeHtml(cert.not_after || "-")}</dd>
+        <dt>${escapeHtml(t("tls.detail_hot_reload"))}</dt><dd>${escapeHtml(t("tls.detail_hot_reload_val"))}</dd>
+      `;
+    } else {
+      dl.innerHTML = `
+        <dt>${escapeHtml(t("tls.detail_status"))}</dt><dd><span class="badge badge-warn">${escapeHtml(t("tls.detail_http_mode"))}</span> ${escapeHtml(t("tls.detail_http_none"))}</dd>
+        <dt>${escapeHtml(t("tls.detail_domain"))}</dt><dd class="mono">${escapeHtml(data.domain || "-")}</dd>
+        <dt>${escapeHtml(t("tls.detail_acme_email"))}</dt><dd class="mono">${escapeHtml(data.acme_email || "-")}</dd>
+        <dt>${escapeHtml(t("tls.detail_note"))}</dt><dd>${escapeHtml(t("tls.detail_note_val"))}</dd>
+      `;
+    }
+
+    $("#tls-issue-cmd").textContent = data.issue_command || "./scripts/docker-issue-cert.sh";
+    const ali = data.alidns || {};
+    $("#alidns-status").textContent = ali.configured
+      ? t("tls.alidns_configured", { masked: ali.ali_key_masked })
+      : t("tls.alidns_missing");
+  }
+
   async function loadTls() {
     try {
       const data = await api("/api/tls");
-      const cert = data.cert || {};
-      const dl = $("#tls-cert-details");
-      if (cert.installed) {
-        dl.innerHTML = `
-          <dt>状态</dt><dd><span class="badge badge-ok">HTTPS 已启用</span> ${cert.days_left !== null ? `剩余 ${escapeHtml(cert.days_left)} 天` : ""}</dd>
-          <dt>Subject</dt><dd class="mono">${escapeHtml(cert.subject || "-")}</dd>
-          <dt>Issuer</dt><dd class="mono">${escapeHtml(cert.issuer || "-")}</dd>
-          <dt>生效时间</dt><dd class="mono">${escapeHtml(cert.not_before || "-")}</dd>
-          <dt>过期时间</dt><dd class="mono">${escapeHtml(cert.not_after || "-")}</dd>
-          <dt>热重载</dt><dd>sub_server 每 5 秒检测证书变动自动刷新</dd>
-        `;
-      } else {
-        dl.innerHTML = `
-          <dt>状态</dt><dd><span class="badge badge-warn">HTTP 模式</span> 尚未安装证书</dd>
-          <dt>域名</dt><dd class="mono">${escapeHtml(data.domain || "-")}</dd>
-          <dt>ACME 邮箱</dt><dd class="mono">${escapeHtml(data.acme_email || "-")}</dd>
-          <dt>说明</dt><dd>可使用 AliDNS 脚本签发或下方手动上传 PEM 证书</dd>
-        `;
-      }
-
-      $("#tls-issue-cmd").textContent = data.issue_command || "./scripts/docker-issue-cert.sh";
-      const ali = data.alidns || {};
-      $("#alidns-status").textContent = ali.configured
-        ? `已配置（Ali_Key: ${ali.ali_key_masked}）`
-        : "尚未配置有效的阿里云 DNS 凭据";
+      renderTls(data);
     } catch (err) {
       showToast(err.message, "error");
     }
@@ -789,7 +880,13 @@
     try {
       const data = await api(`/api/logs?tail=${tail}&q=${q}`);
       const el = $("#log-output");
-      el.textContent = (data.lines || []).length ? data.lines.join("\n") : "（无匹配日志）";
+      if ((data.lines || []).length) {
+        state.lastLogsEmpty = null;
+        el.textContent = data.lines.join("\n");
+      } else {
+        state.lastLogsEmpty = "no_match";
+        el.textContent = t("tls.logs_no_match");
+      }
       el.scrollTop = el.scrollHeight;
     } catch (err) {
       showToast(err.message, "error");
@@ -812,9 +909,14 @@
 
   /* ================= Event Binding ================= */
   function bindEvents() {
-    applyTheme(state.themePref);
+    applyLanguage(state.lang);
     setupDialogFallbacks();
     setupAriaValidation();
+
+    // Language switch
+    const toggleLang = () => applyLanguage(state.lang === "zh-CN" ? "en" : "zh-CN");
+    $("#btn-login-lang").addEventListener("click", toggleLang);
+    $("#btn-lang-toggle").addEventListener("click", toggleLang);
 
     // Theme cycle
     $("#btn-theme-toggle").addEventListener("click", () => {
@@ -878,10 +980,7 @@
       btn.disabled = true;
       try {
         const res = await api("/api/sync", { method: "POST", body: {} });
-        const msg = res.reloaded
-          ? "同步成功，已热重载 sing-box"
-          : "同步成功，配置无变化";
-        showToast(msg, "ok");
+        showToast(res.reloaded ? t("sync.ok_reloaded") : t("sync.ok_unchanged"), "ok");
         await loadStatus();
       } catch (err) {
         showToast(err.message, "error");
@@ -898,7 +997,7 @@
       const idx = (state.settings.regions || []).length + 1;
       state.settings.regions.push({
         tag: `region${idx}`,
-        remark: `relay-地区${idx}`,
+        remark: t("regions.default_remark", { idx }),
         lan_port: nextFreeLanPort(),
         sub_url: "",
         protocols: [...ALL_PROTOCOLS],
@@ -935,7 +1034,7 @@
         } else {
           if (list.length <= 1) {
             el.checked = true;
-            showToast("每个地区至少保留 1 个协议", "error");
+            showToast(t("regions.min_proto"), "error");
             return;
           }
           const pos = list.indexOf(proto);
@@ -957,12 +1056,12 @@
         await previewRegion(idx);
       } else if (action === "delete") {
         if (state.settings.regions.length <= 1) {
-          showToast("至少需要保留 1 个地区", "error");
+          showToast(t("regions.min_region"), "error");
           return;
         }
         const ok = await confirmAction(
-          "删除地区",
-          `确定删除地区「${state.settings.regions[idx].remark || state.settings.regions[idx].tag}」？保存后生效。`
+          t("regions.delete_title"),
+          t("regions.delete_confirm", { name: state.settings.regions[idx].remark || state.settings.regions[idx].tag })
         );
         if (!ok) return;
         state.settings.regions.splice(idx, 1);
@@ -972,10 +1071,10 @@
         const input = btn.previousElementSibling;
         if (input.type === "password") {
           input.type = "text";
-          btn.textContent = "隐藏";
+          btn.textContent = t("regions.hide");
         } else {
           input.type = "password";
-          btn.textContent = "显示";
+          btn.textContent = t("regions.show");
         }
       } else if (action === "move-proto") {
         const proto = btn.dataset.proto;
@@ -1033,7 +1132,7 @@
         if (pwInput) pwInput.type = "text";
       } else if (act === "del") {
         if (state.authUsers.length <= 1) {
-          showToast("至少需要保留 1 个认证账号", "error");
+          showToast(t("global.auth_min"), "error");
           return;
         }
         state.authUsers.splice(idx, 1);
@@ -1048,7 +1147,7 @@
         });
         state.authUsers = res.users;
         renderAuthUsers();
-        showToast(res.reloaded ? "账号已保存并热重载" : "账号已保存", "ok");
+        showToast(res.reloaded ? t("global.auth_saved_reload") : t("global.auth_saved"), "ok");
         await loadExport();
       } catch (err) {
         showToast(err.message, "error");
@@ -1059,25 +1158,25 @@
     $("#btn-refresh-export").addEventListener("click", loadExport);
     $("#export-lan-host").addEventListener("input", renderLanExportRows);
     $("#btn-copy-sub-url").addEventListener("click", () => {
-      if (state.exportData?.public_sub_url) copyText(state.exportData.public_sub_url, "订阅链接");
+      if (state.exportData?.public_sub_url) copyText(state.exportData.public_sub_url, t("copy.sub_url"));
     });
     $("#btn-qr-sub-url").addEventListener("click", () => {
       if (state.exportData?.public_sub_url) {
-        openQrModal("公网订阅二维码", state.exportData.public_sub_url, state.exportData.public_sub_qr_svg);
+        openQrModal(t("export.qr_sub_title"), state.exportData.public_sub_url, state.exportData.public_sub_qr_svg);
       }
     });
     $("#qr-copy-btn").addEventListener("click", () => {
-      if (state.qrCopyValue) copyText(state.qrCopyValue, "链接");
+      if (state.qrCopyValue) copyText(state.qrCopyValue, t("copy.link"));
     });
     $("#export-lan-tbody").addEventListener("click", (e) => {
       const btn = e.target.closest("button[data-copy-text]");
-      if (btn) copyText(btn.dataset.copyText, "代理地址");
+      if (btn) copyText(btn.dataset.copyText, t("copy.proxy_url"));
     });
     $("#export-links-list").addEventListener("click", (e) => {
       const copyBtn = e.target.closest("button[data-copy-link]");
       if (copyBtn) {
         const item = state.exportData?.share_links?.[Number(copyBtn.dataset.copyLink)];
-        if (item) copyText(item.uri, "分享链接");
+        if (item) copyText(item.uri, t("copy.share_link"));
         return;
       }
       const qrBtn = e.target.closest("button[data-qr-link]");
@@ -1098,21 +1197,21 @@
       if (rotBtn) {
         const target = rotBtn.dataset.rotate;
         payload = { target };
-        label = target === "sub_token" ? "订阅 Token" : "Reality 密钥对与 ShortID";
+        label = target === "sub_token" ? t("export.rotate_label_sub_token") : t("export.rotate_label_reality");
       } else {
         const user = userBtn.dataset.rotateUser;
         payload = { target: "user_uuid", user };
-        label = `用户 ${user} 的 UUID`;
+        label = t("export.rotate_label_uuid", { user });
       }
 
       const ok = await confirmAction(
-        `轮换${label}`,
-        `确认轮换${label}？操作完成后旧配置将立即失效，需要客户端重新拉取订阅。`
+        t("export.rotate_confirm_title", { label }),
+        t("export.rotate_confirm_body", { label })
       );
       if (!ok) return;
       try {
         await api("/api/public-inbound/rotate", { method: "POST", body: payload });
-        showToast(`已轮换${label}并触发服务重载`, "ok");
+        showToast(t("export.rotate_done", { label }), "ok");
         setTimeout(() => {
           loadExport();
           loadStatus();
@@ -1125,7 +1224,7 @@
     // TLS & Logs
     $("#btn-refresh-tls").addEventListener("click", loadTls);
     $("#btn-copy-issue-cmd").addEventListener("click", () =>
-      copyText($("#tls-issue-cmd").textContent, "签发命令")
+      copyText($("#tls-issue-cmd").textContent, t("copy.issue_cmd"))
     );
     $("#alidns-form").addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -1139,7 +1238,7 @@
         });
         $("#ali-key").value = "";
         $("#ali-secret").value = "";
-        showToast("阿里云 DNS 凭据已安全保存 (0600)", "ok");
+        showToast(t("tls.alidns_saved"), "ok");
         await loadTls();
       } catch (err) {
         showToast(err.message, "error");
@@ -1157,7 +1256,7 @@
         });
         $("#tls-fullchain").value = "";
         $("#tls-privkey").value = "";
-        showToast(res.message || "证书已安装", "ok");
+        showToast(res.message || t("tls.upload_done"), "ok");
         await Promise.all([loadTls(), loadStatus(), loadExport()]);
       } catch (err) {
         showToast(err.message, "error");
@@ -1182,6 +1281,7 @@
   }
 
   async function init() {
+    state.lastLogsEmpty = "empty";
     bindEvents();
     try {
       const me = await api("/api/me");

@@ -70,6 +70,7 @@ STATIC_FILES: dict[str, tuple[str, str]] = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/app.css": ("app.css", "text/css; charset=utf-8"),
+    "/i18n.js": ("i18n.js", "application/javascript; charset=utf-8"),
     "/app.js": ("app.js", "application/javascript; charset=utf-8"),
 }
 
@@ -320,15 +321,31 @@ def make_admin_handler(state: AdminState):
                 return None
             return verify_session(state.session_secret, morsel.value)
 
+        def _req_lang(self) -> str:
+            raw = str(self.headers.get("Accept-Language") or "").strip().lower()
+            primary = raw.split(",", 1)[0].split(";", 1)[0].strip()
+            return "en" if primary.startswith("en") else "zh-CN"
+
+        def _msg(self, zh: str, en: str) -> str:
+            return en if self._req_lang() == "en" else zh
+
         def _require_auth(self, *, check_csrf: bool = False) -> str | None:
             csrf = self._get_session_csrf()
             if csrf is None:
-                self._send_json(401, {"error": "请先登录"})
+                self._send_json(401, {"error": self._msg("请先登录", "Please sign in first")})
                 return None
             if check_csrf:
                 provided = self.headers.get("X-CSRF-Token", "")
                 if not provided or not hmac.compare_digest(provided, csrf):
-                    self._send_json(403, {"error": "CSRF 校验失败，请刷新页面重试"})
+                    self._send_json(
+                        403,
+                        {
+                            "error": self._msg(
+                                "CSRF 校验失败，请刷新页面重试",
+                                "CSRF validation failed; please refresh and try again",
+                            )
+                        },
+                    )
                     return None
             return csrf
 
@@ -411,7 +428,11 @@ def make_admin_handler(state: AdminState):
 
             try:
                 if path == "/api/doctor":
-                    checks = run_doctor_checks(state.data_dir, state.sing_box_bin)
+                    checks = run_doctor_checks(
+                        state.data_dir,
+                        state.sing_box_bin,
+                        lang=self._req_lang(),
+                    )
                     passed = all(c["status"] != "fail" for c in checks)
                     self._send_json(200, {"passed": passed, "checks": checks})
                 elif path == "/api/subscriptions/preview":
@@ -451,7 +472,15 @@ def make_admin_handler(state: AdminState):
         def _handle_login(self) -> None:
             client_ip = self.client_address[0]
             if state.rate_limiter.is_blocked(client_ip):
-                self._send_json(429, {"error": "失败次数过多，请 5 分钟后再试"})
+                self._send_json(
+                    429,
+                    {
+                        "error": self._msg(
+                            "失败次数过多，请 5 分钟后再试",
+                            "Too many failed attempts; please try again in 5 minutes",
+                        )
+                    },
+                )
                 return
             try:
                 body = self._read_json_body()
@@ -461,7 +490,7 @@ def make_admin_handler(state: AdminState):
             password = str(body.get("password") or "")
             if not verify_password(state.data_dir, password):
                 state.rate_limiter.record_failure(client_ip)
-                self._send_json(401, {"error": "密码错误"})
+                self._send_json(401, {"error": self._msg("密码错误", "Incorrect password")})
                 return
             state.rate_limiter.record_success(client_ip)
             cookie_val, csrf_token = issue_session(state.session_secret, SESSION_TTL_SECONDS)
@@ -484,7 +513,15 @@ def make_admin_handler(state: AdminState):
             if csrf is not None:
                 provided = self.headers.get("X-CSRF-Token", "")
                 if not provided or not hmac.compare_digest(provided, csrf):
-                    self._send_json(403, {"error": "CSRF 校验失败，请刷新页面重试"})
+                    self._send_json(
+                        403,
+                        {
+                            "error": self._msg(
+                                "CSRF 校验失败，请刷新页面重试",
+                                "CSRF validation failed; please refresh and try again",
+                            )
+                        },
+                    )
                     return
             cookie_header = f"{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
             self._send_json(
@@ -582,7 +619,10 @@ def make_admin_handler(state: AdminState):
         def _handle_get_settings(self) -> None:
             settings_path = state.data_dir / "settings.json"
             if not settings_path.is_file():
-                self._send_json(200, {"is_default": True, "settings": default_settings_template()})
+                tpl = default_settings_template()
+                if self._req_lang() == "en":
+                    tpl["lan_auto_remark"] = "relay-auto"
+                self._send_json(200, {"is_default": True, "settings": tpl})
                 return
             settings = load_settings(settings_path)
             self._send_json(200, {"is_default": False, "settings": settings})
@@ -642,7 +682,15 @@ def make_admin_handler(state: AdminState):
                         write_secure_file(pub_path, old_pub_bytes.decode("utf-8"))
                     else:
                         pub_path.unlink(missing_ok=True)
-                    self._send_json(400, {"error": f"校验或拉取订阅失败（已回滚，原配置未受影响）: {exc}"})
+                    self._send_json(
+                        400,
+                        {
+                            "error": self._msg(
+                                f"校验或拉取订阅失败（已回滚，原配置未受影响）: {exc}",
+                                f"Validation or subscription fetch failed (rolled back; previous config unchanged): {exc}",
+                            )
+                        },
+                    )
                     return
 
                 exited_setup = (not had_old) or (not had_config) or runtime_setup
@@ -683,7 +731,7 @@ def make_admin_handler(state: AdminState):
             body = self._read_json_body()
             sub_url = str(body.get("sub_url") or "").strip()
             if not sub_url:
-                raise ValueError("请输入订阅链接 sub_url")
+                raise ValueError(self._msg("请输入订阅链接 sub_url", "Please enter a subscription URL (sub_url)"))
 
             raw_protos = body.get("protocols")
             if isinstance(raw_protos, list) and raw_protos:
@@ -702,7 +750,9 @@ def make_admin_handler(state: AdminState):
                     try:
                         re.compile(pat)
                     except re.error as exc:
-                        raise ValueError(f"{label} 正则无效: {exc}") from exc
+                        raise ValueError(
+                            self._msg(f"{label} 正则无效: {exc}", f"Invalid {label} regex: {exc}")
+                        ) from exc
 
             timeout = int(body.get("fetch_timeout_seconds") or 15)
             user_agent = str(body.get("fetch_user_agent") or "v2rayN/7.0").strip()
@@ -787,7 +837,12 @@ def make_admin_handler(state: AdminState):
 
         def _handle_sync(self) -> None:
             if state.is_setup_mode():
-                raise ValueError("尚未完成初始化配置，请先在「地区与订阅」保存配置")
+                raise ValueError(
+                    self._msg(
+                        "尚未完成初始化配置，请先在「地区与订阅」保存配置",
+                        "Setup not complete yet; please save configuration under Regions & Subs first",
+                    )
+                )
             body = self._read_json_body()
             force = bool(body.get("force_reload", False))
             with state.mutation_lock:
@@ -818,18 +873,30 @@ def make_admin_handler(state: AdminState):
             body = self._read_json_body()
             raw_users = body.get("users")
             if not isinstance(raw_users, list) or not raw_users:
-                raise ValueError("至少需要保留 1 个局域网认证账号")
+                raise ValueError(
+                    self._msg(
+                        "至少需要保留 1 个局域网认证账号",
+                        "Keep at least 1 LAN authentication account",
+                    )
+                )
             cleaned: list[dict[str, str]] = []
             seen: set[str] = set()
             for idx, entry in enumerate(raw_users):
                 if not isinstance(entry, dict):
-                    raise ValueError(f"users[{idx}] 格式无效")
+                    raise ValueError(
+                        self._msg(f"users[{idx}] 格式无效", f"Invalid format for users[{idx}]")
+                    )
                 u = str(entry.get("username") or "").strip()
                 p = str(entry.get("password") or "")
                 if not u or not p:
-                    raise ValueError(f"users[{idx}] 用户名和密码不能为空")
+                    raise ValueError(
+                        self._msg(
+                            f"users[{idx}] 用户名和密码不能为空",
+                            f"Username and password cannot be empty for users[{idx}]",
+                        )
+                    )
                 if u in seen:
-                    raise ValueError(f"重复的用户名: {u}")
+                    raise ValueError(self._msg(f"重复的用户名: {u}", f"Duplicate username: {u}"))
                 seen.add(u)
                 cleaned.append({"username": u, "password": p})
 
@@ -850,7 +917,12 @@ def make_admin_handler(state: AdminState):
                             write_secure_file(auth_path, old_text)
                         else:
                             auth_path.unlink(missing_ok=True)
-                        raise RuntimeError(f"应用新账号失败（已回滚）: {exc}") from exc
+                        raise RuntimeError(
+                            self._msg(
+                                f"应用新账号失败（已回滚）: {exc}",
+                                f"Failed to apply updated accounts (rolled back): {exc}",
+                            )
+                        ) from exc
 
                 self._send_json(200, {"ok": True, "reloaded": reloaded, "users": cleaned})
 
@@ -952,10 +1024,15 @@ def make_admin_handler(state: AdminState):
 
         def _handle_rotate(self) -> None:
             if state.is_setup_mode():
-                raise ValueError("尚未完成初始化配置")
+                raise ValueError(self._msg("尚未完成初始化配置", "Setup not complete yet"))
             pub_path = state.data_dir / "public_inbound.json"
             if not pub_path.is_file():
-                raise ValueError("public_inbound.json 尚未生成")
+                raise ValueError(
+                    self._msg(
+                        "public_inbound.json 尚未生成",
+                        "public_inbound.json has not been generated yet",
+                    )
+                )
             body = self._read_json_body()
             target = str(body.get("target") or "").strip()
             with state.mutation_lock:
@@ -974,17 +1051,32 @@ def make_admin_handler(state: AdminState):
                     user = str(body.get("user") or "").strip()
                     users_map = pub.get("users")
                     if not isinstance(users_map, dict) or user not in users_map:
-                        raise ValueError(f"未知的地区/用户标识: {user!r}")
+                        raise ValueError(
+                            self._msg(
+                                f"未知的地区/用户标识: {user!r}",
+                                f"Unknown region/user identifier: {user!r}",
+                            )
+                        )
                     users_map[user] = str(uuid.uuid4())
                 else:
-                    raise ValueError("target 必须为 sub_token、reality_keypair 或 user_uuid")
+                    raise ValueError(
+                        self._msg(
+                            "target 必须为 sub_token、reality_keypair 或 user_uuid",
+                            "target must be sub_token, reality_keypair, or user_uuid",
+                        )
+                    )
 
                 write_secure_file(pub_path, json.dumps(pub, indent=2, ensure_ascii=False) + "\n")
                 try:
                     sync_once(state.data_dir, state.sing_box_bin)
                 except Exception as exc:
                     write_secure_file(pub_path, old_text)
-                    raise RuntimeError(f"轮换失败（已回滚）: {exc}") from exc
+                    raise RuntimeError(
+                        self._msg(
+                            f"轮换失败（已回滚）: {exc}",
+                            f"Rotation failed (rolled back): {exc}",
+                        )
+                    ) from exc
 
                 # Full reload so sub_server refreshes sub_token and sing-box refreshes keys/UUIDs.
                 reloaded = _signal_supervisor(signal.SIGUSR2)
@@ -1037,9 +1129,19 @@ def make_admin_handler(state: AdminState):
                 ali_key = str(body.get("ali_key") or "").strip() or existing.get("Ali_Key", "")
                 ali_secret = str(body.get("ali_secret") or "").strip() or existing.get("Ali_Secret", "")
                 if not ali_key or not ali_secret:
-                    raise ValueError("Ali_Key 与 Ali_Secret 不能为空")
+                    raise ValueError(
+                        self._msg(
+                            "Ali_Key 与 Ali_Secret 不能为空",
+                            "Ali_Key and Ali_Secret cannot be empty",
+                        )
+                    )
                 if not ALIDNS_CRED_RE.match(ali_key) or not ALIDNS_CRED_RE.match(ali_secret):
-                    raise ValueError("Ali_Key 或 Ali_Secret 包含非法字符（仅允许字母、数字、.、_、-）")
+                    raise ValueError(
+                        self._msg(
+                            "Ali_Key 或 Ali_Secret 包含非法字符（仅允许字母、数字、.、_、-）",
+                            "Ali_Key or Ali_Secret contains invalid characters (only letters, digits, ., _, - allowed)",
+                        )
+                    )
 
                 content = (
                     "# Alibaba Cloud RAM credentials (managed via Web Admin)\n"
@@ -1062,9 +1164,19 @@ def make_admin_handler(state: AdminState):
             fullchain_pem = str(body.get("fullchain_pem") or "").strip()
             privkey_pem = str(body.get("privkey_pem") or "").strip()
             if "BEGIN CERTIFICATE" not in fullchain_pem:
-                raise ValueError("fullchain.pem 内容无效（缺少 BEGIN CERTIFICATE）")
+                raise ValueError(
+                    self._msg(
+                        "fullchain.pem 内容无效（缺少 BEGIN CERTIFICATE）",
+                        "Invalid fullchain.pem (missing BEGIN CERTIFICATE)",
+                    )
+                )
             if "PRIVATE KEY" not in privkey_pem:
-                raise ValueError("privkey.pem 内容无效（缺少 PRIVATE KEY）")
+                raise ValueError(
+                    self._msg(
+                        "privkey.pem 内容无效（缺少 PRIVATE KEY）",
+                        "Invalid privkey.pem (missing PRIVATE KEY)",
+                    )
+                )
 
             with state.mutation_lock:
                 certs_dir = state.data_dir / "certs"
@@ -1081,7 +1193,12 @@ def make_admin_handler(state: AdminState):
                         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
                         ctx.load_cert_chain(certfile=str(tmp_cert), keyfile=str(tmp_key))
                     except Exception as exc:
-                        raise ValueError(f"证书与私钥校验失败（不匹配或格式错误）: {exc}") from exc
+                        raise ValueError(
+                            self._msg(
+                                f"证书与私钥校验失败（不匹配或格式错误）: {exc}",
+                                f"Certificate/key validation failed (mismatch or invalid format): {exc}",
+                            )
+                        ) from exc
 
                     dest_cert = certs_dir / "fullchain.pem"
                     dest_key = certs_dir / "privkey.pem"
@@ -1095,7 +1212,10 @@ def make_admin_handler(state: AdminState):
                     {
                         "ok": True,
                         "cert": _parse_cert_info(state.data_dir),
-                        "message": "证书已校验并写入，订阅服务将在约 5 秒内自动热生效",
+                        "message": self._msg(
+                            "证书已校验并写入，订阅服务将在约 5 秒内自动热生效",
+                            "Certificate verified and installed; sub_server will hot-reload within ~5 seconds",
+                        ),
                     },
                 )
 

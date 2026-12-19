@@ -175,6 +175,18 @@ p { margin: 0.25rem 0 0; }
   box-shadow: var(--shadow-lg);
 }
 
+.login-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 1.5rem;
+}
+
+.login-head .brand-lockup {
+  margin-bottom: 0;
+}
+
 .brand-lockup {
   display: flex;
   align-items: center;

@@ -37,8 +37,11 @@ class _AdminClient:
         *,
         csrf_override: str | None = None,
         include_cookie: bool = True,
+        lang: str | None = None,
     ) -> tuple[int, dict, dict[str, str]]:
         headers: dict[str, str] = {}
+        if lang is not None:
+            headers["Accept-Language"] = lang
         data = None
         if body is not None:
             data = json.dumps(body).encode("utf-8")
@@ -109,7 +112,15 @@ class TestAdminServer(unittest.TestCase):
         code, data, headers = self.client.request("GET", "/", include_cookie=False)
         self.assertEqual(code, 200)
         self.assertIn("relay-box", data["_raw"])
+        self.assertIn("/i18n.js", data["_raw"])
+        self.assertIn("btn-lang-toggle", data["_raw"])
         self.assertEqual(headers.get("X-Frame-Options"), "DENY")
+
+        # Static i18n bundle served
+        code, i18n_data, i18n_headers = self.client.request("GET", "/i18n.js", include_cookie=False)
+        self.assertEqual(code, 200)
+        self.assertIn("application/javascript", i18n_headers.get("Content-Type", ""))
+        self.assertIn("RELAY_I18N", i18n_data["_raw"])
 
         # Setup mode reported on /api/me before login
         code, me, _ = self.client.request("GET", "/api/me")
@@ -377,6 +388,42 @@ class TestAdminServer(unittest.TestCase):
         self.assertEqual(code, 200, msg=saved)
         self.assertTrue(saved["exited_setup_mode"])
         self.assertTrue((self.data_dir / "config.json").is_file())
+
+    def test_api_i18n_accept_language(self) -> None:
+        # Wrong password error in English
+        code, data, _ = self.client.request(
+            "POST", "/api/login", {"password": "wrong"}, lang="en-US,en;q=0.9"
+        )
+        self.assertEqual(code, 401)
+        self.assertEqual(data["error"], "Incorrect password")
+
+        # Wrong password error defaults to zh-CN
+        code, data_zh, _ = self.client.request("POST", "/api/login", {"password": "wrong"})
+        self.assertEqual(code, 401)
+        self.assertEqual(data_zh["error"], "密码错误")
+
+        self._login()
+
+        # Setup Mode default template returns English lan_auto_remark
+        code, settings_en, _ = self.client.request("GET", "/api/settings", lang="en")
+        self.assertEqual(code, 200)
+        self.assertEqual(settings_en["settings"]["lan_auto_remark"], "relay-auto")
+
+        # Setup Mode Doctor check returns English name & detail
+        code, doctor_en, _ = self.client.request("POST", "/api/doctor", {}, lang="en")
+        self.assertEqual(code, 200)
+        self.assertEqual(doctor_en["checks"][0]["name"], "settings.json configuration")
+        self.assertIn("Web Setup Mode", doctor_en["checks"][0]["detail"])
+
+        # TLS validation error in English
+        code, tls_err, _ = self.client.request(
+            "PUT",
+            "/api/tls/upload",
+            {"fullchain_pem": "bad", "privkey_pem": "bad"},
+            lang="en",
+        )
+        self.assertEqual(code, 400)
+        self.assertIn("Invalid fullchain.pem", tls_err["error"])
 
 
 if __name__ == "__main__":

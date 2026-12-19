@@ -90,8 +90,18 @@ def _http_status(url: str, *, insecure: bool = False, timeout: float = 5.0) -> i
         return 0
 
 
-def run_doctor_checks(data_dir: Path, sing_box_bin: Path) -> list[dict[str, Any]]:
+def run_doctor_checks(
+    data_dir: Path,
+    sing_box_bin: Path,
+    *,
+    lang: str = "zh-CN",
+) -> list[dict[str, Any]]:
     """Execute the 6-step relay health check and return structured results."""
+    is_en = lang.lower().startswith("en")
+
+    def _msg(zh: str, en: str) -> str:
+        return en if is_en else zh
+
     config_path = data_dir / "config.json"
     pub_path = data_dir / "public_inbound.json"
     auth_path = data_dir / "auth.json"
@@ -100,14 +110,20 @@ def run_doctor_checks(data_dir: Path, sing_box_bin: Path) -> list[dict[str, Any]
 
     if _is_setup_mode(data_dir):
         detail = (
-            "当前处于 Web 初始化引导模式（尚未创建 settings.json），请先在「地区与订阅」完成配置。"
+            _msg(
+                "当前处于 Web 初始化引导模式（尚未创建 settings.json），请先在「地区与订阅」完成配置。",
+                "Currently in Web Setup Mode (settings.json not created yet). Configure subscriptions under Regions & Subs.",
+            )
             if not settings_path.is_file()
-            else "当前处于 Web 初始化引导模式（settings.json 存在但尚未生成有效的 config.json），请在「地区与订阅」保存有效配置。"
+            else _msg(
+                "当前处于 Web 初始化引导模式（settings.json 存在但尚未生成有效的 config.json），请在「地区与订阅」保存有效配置。",
+                "Currently in Web Setup Mode (settings.json exists but no valid config.json yet). Save a valid configuration under Regions & Subs.",
+            )
         )
         return [
             {
                 "step": 1,
-                "name": "settings.json 配置",
+                "name": _msg("settings.json 配置", "settings.json configuration"),
                 "status": "warn",
                 "detail": detail,
             }
@@ -119,13 +135,14 @@ def run_doctor_checks(data_dir: Path, sing_box_bin: Path) -> list[dict[str, Any]
         return [
             {
                 "step": 1,
-                "name": "settings.json 配置",
+                "name": _msg("settings.json 配置", "settings.json configuration"),
                 "status": "fail",
-                "detail": f"配置校验失败: {exc}",
+                "detail": _msg(f"配置校验失败: {exc}", f"Configuration validation failed: {exc}"),
             }
         ]
 
     # Step 1: sing-box config check
+    step1_name = _msg("sing-box 配置语法校验", "sing-box config syntax check")
     if sing_box_bin.exists() and config_path.is_file():
         proc = subprocess.run(
             [str(sing_box_bin), "check", "-c", str(config_path)],
@@ -137,7 +154,7 @@ def run_doctor_checks(data_dir: Path, sing_box_bin: Path) -> list[dict[str, Any]
             checks.append(
                 {
                     "step": 1,
-                    "name": "sing-box 配置语法校验",
+                    "name": step1_name,
                     "status": "ok",
                     "detail": f"{config_path} passed sing-box check",
                 }
@@ -146,7 +163,7 @@ def run_doctor_checks(data_dir: Path, sing_box_bin: Path) -> list[dict[str, Any]
             checks.append(
                 {
                     "step": 1,
-                    "name": "sing-box 配置语法校验",
+                    "name": step1_name,
                     "status": "fail",
                     "detail": (proc.stderr or proc.stdout).strip() or f"exit {proc.returncode}",
                 }
@@ -155,9 +172,12 @@ def run_doctor_checks(data_dir: Path, sing_box_bin: Path) -> list[dict[str, Any]
         checks.append(
             {
                 "step": 1,
-                "name": "sing-box 配置语法校验",
+                "name": step1_name,
                 "status": "fail",
-                "detail": "sing-box 二进制或 config.json 缺失",
+                "detail": _msg(
+                    "sing-box 二进制或 config.json 缺失",
+                    "sing-box binary or config.json is missing",
+                ),
             }
         )
 
@@ -171,7 +191,7 @@ def run_doctor_checks(data_dir: Path, sing_box_bin: Path) -> list[dict[str, Any]
     if pid is not None:
         step2_notes.append(f"supervisor pid={pid}")
     else:
-        step2_errors.append("supervisor 未运行")
+        step2_errors.append(_msg("supervisor 未运行", "supervisor is not running"))
     for label, port in (
         ("in-auto", auto_port),
         ("in-vless-public", vless_port),
@@ -180,17 +200,18 @@ def run_doctor_checks(data_dir: Path, sing_box_bin: Path) -> list[dict[str, Any]
         if _tcp_open("127.0.0.1", port, timeout=2.0):
             step2_notes.append(f"{label} :{port} OK")
         else:
-            step2_errors.append(f"{label} :{port} 未监听")
+            step2_errors.append(_msg(f"{label} :{port} 未监听", f"{label} :{port} not listening"))
     checks.append(
         {
             "step": 2,
-            "name": "进程与本地端口",
+            "name": _msg("进程与本地端口", "Processes & local ports"),
             "status": "fail" if step2_errors else "ok",
             "detail": "; ".join(step2_errors + step2_notes),
         }
     )
 
     # Step 3: TLS cert check
+    step3_name = _msg("TLS 证书有效期", "TLS certificate validity")
     has_certs = _has_tls_certs(data_dir)
     scheme = "https" if has_certs else "http"
     if has_certs:
@@ -211,31 +232,41 @@ def run_doctor_checks(data_dir: Path, sing_box_bin: Path) -> list[dict[str, Any]
             checks.append(
                 {
                     "step": 3,
-                    "name": "TLS 证书有效期",
+                    "name": step3_name,
                     "status": "ok",
-                    "detail": f"有效期超过 24 小时 ({end_proc.stdout.strip()})",
+                    "detail": _msg(
+                        f"有效期超过 24 小时 ({end_proc.stdout.strip()})",
+                        f"Valid for more than 24 hours ({end_proc.stdout.strip()})",
+                    ),
                 }
             )
         else:
             checks.append(
                 {
                     "step": 3,
-                    "name": "TLS 证书有效期",
+                    "name": step3_name,
                     "status": "fail",
-                    "detail": "证书将在 24 小时内过期或文件无效",
+                    "detail": _msg(
+                        "证书将在 24 小时内过期或文件无效",
+                        "Certificate expires within 24 hours or is invalid",
+                    ),
                 }
             )
     else:
         checks.append(
             {
                 "step": 3,
-                "name": "TLS 证书有效期",
+                "name": step3_name,
                 "status": "warn",
-                "detail": "尚未安装证书，订阅服务当前以 HTTP 模式运行",
+                "detail": _msg(
+                    "尚未安装证书，订阅服务当前以 HTTP 模式运行",
+                    "No certificate installed; sub_server is currently running in HTTP mode",
+                ),
             }
         )
 
     # Step 4: Subscription endpoint check
+    step4_name = _msg("订阅端点鉴权", "Subscription endpoint auth")
     if pub_path.is_file():
         pub = json.loads(pub_path.read_text(encoding="utf-8"))
         root_code = _http_status(f"{scheme}://127.0.0.1:{sub_port}/", insecure=True)
@@ -246,31 +277,38 @@ def run_doctor_checks(data_dir: Path, sing_box_bin: Path) -> list[dict[str, Any]
             checks.append(
                 {
                     "step": 4,
-                    "name": "订阅端点鉴权",
+                    "name": step4_name,
                     "status": "ok",
-                    "detail": f"{scheme.upper()} / 返回 404，/sub/<token> 返回 200",
+                    "detail": _msg(
+                        f"{scheme.upper()} / 返回 404，/sub/<token> 返回 200",
+                        f"{scheme.upper()} / returned 404, /sub/<token> returned 200",
+                    ),
                 }
             )
         else:
             checks.append(
                 {
                     "step": 4,
-                    "name": "订阅端点鉴权",
+                    "name": step4_name,
                     "status": "fail",
-                    "detail": f"异常状态码: /={root_code}, /sub/<token>={sub_code}",
+                    "detail": _msg(
+                        f"异常状态码: /={root_code}, /sub/<token>={sub_code}",
+                        f"Unexpected status codes: /={root_code}, /sub/<token>={sub_code}",
+                    ),
                 }
             )
     else:
         checks.append(
             {
                 "step": 4,
-                "name": "订阅端点鉴权",
+                "name": step4_name,
                 "status": "fail",
-                "detail": f"{pub_path} 缺失",
+                "detail": _msg(f"{pub_path} 缺失", f"{pub_path} is missing"),
             }
         )
 
     # Step 5: Unauthenticated SOCKS5 rejection
+    step5_name = _msg("局域网未鉴权拦截", "Unauthenticated LAN proxy rejection")
     unauth = subprocess.run(
         [
             "curl",
@@ -290,22 +328,29 @@ def run_doctor_checks(data_dir: Path, sing_box_bin: Path) -> list[dict[str, Any]
         checks.append(
             {
                 "step": 5,
-                "name": "局域网未鉴权拦截",
+                "name": step5_name,
                 "status": "fail",
-                "detail": f"端口 :{auto_port} 意外接受了未认证 SOCKS5 连接",
+                "detail": _msg(
+                    f"端口 :{auto_port} 意外接受了未认证 SOCKS5 连接",
+                    f"Port :{auto_port} unexpectedly accepted an unauthenticated SOCKS5 connection",
+                ),
             }
         )
     else:
         checks.append(
             {
                 "step": 5,
-                "name": "局域网未鉴权拦截",
+                "name": step5_name,
                 "status": "ok",
-                "detail": f"端口 :{auto_port} 已拒绝未认证 SOCKS5 连接",
+                "detail": _msg(
+                    f"端口 :{auto_port} 已拒绝未认证 SOCKS5 连接",
+                    f"Port :{auto_port} rejected unauthenticated SOCKS5 connection",
+                ),
             }
         )
 
     # Step 6: Authenticated proxy egress
+    step6_name = _msg("认证代理出口连通性", "Authenticated proxy egress")
     if auth_path.is_file():
         user = json.loads(auth_path.read_text(encoding="utf-8"))["users"][0]
         encoded_user = quote(str(user["username"]), safe="")
@@ -336,27 +381,33 @@ def run_doctor_checks(data_dir: Path, sing_box_bin: Path) -> list[dict[str, Any]
             checks.append(
                 {
                     "step": 6,
-                    "name": "认证代理出口连通性",
+                    "name": step6_name,
                     "status": "ok",
-                    "detail": f"SOCKS5 经 {used_ep} 返回出口 IP: {egress_ip}",
+                    "detail": _msg(
+                        f"SOCKS5 经 {used_ep} 返回出口 IP: {egress_ip}",
+                        f"SOCKS5 via {used_ep} returned egress IP: {egress_ip}",
+                    ),
                 }
             )
         else:
             checks.append(
                 {
                     "step": 6,
-                    "name": "认证代理出口连通性",
+                    "name": step6_name,
                     "status": "fail",
-                    "detail": f"端口 :{auto_port} 认证 SOCKS5 无法访问出口测试地址",
+                    "detail": _msg(
+                        f"端口 :{auto_port} 认证 SOCKS5 无法访问出口测试地址",
+                        f"Authenticated SOCKS5 on :{auto_port} could not reach egress test endpoints",
+                    ),
                 }
             )
     else:
         checks.append(
             {
                 "step": 6,
-                "name": "认证代理出口连通性",
+                "name": step6_name,
                 "status": "fail",
-                "detail": f"{auth_path} 缺失",
+                "detail": _msg(f"{auth_path} 缺失", f"{auth_path} is missing"),
             }
         )
 
