@@ -29,6 +29,7 @@
     lastDoctor: null,
     lastTls: null,
     lastLogsEmpty: null,
+    lastLogsLines: [],
     lastLogsText: "",
     logTimer: null,
     qrCopyValue: "",
@@ -124,7 +125,9 @@
     renderAuthUsers();
     if (state.exportData) renderExport(state.exportData);
     if (state.lastTls) renderTls(state.lastTls);
-    if (state.lastLogsEmpty === "empty") {
+    if (state.lastLogsLines.length) {
+      renderLogLines($("#log-output"), state.lastLogsLines);
+    } else if (state.lastLogsEmpty === "empty") {
       $("#log-output").textContent = t("tls.logs_empty");
     } else if (state.lastLogsEmpty === "no_match") {
       $("#log-output").textContent = t("tls.logs_no_match");
@@ -413,7 +416,10 @@
 
     // Upstreams table
     const upstreams = data.upstreams || [];
-    $("#upstreams-count").textContent = t("dashboard.upstreams_count", { count: upstreams.length });
+    const upstreamsCountText = state.lang === "en"
+      ? `${upstreams.length} ${upstreams.length === 1 ? "region" : "regions"}`
+      : t("dashboard.upstreams_count", { count: upstreams.length });
+    $("#upstreams-count").textContent = upstreamsCountText;
     const tbody = $("#upstreams-tbody");
     if (!upstreams.length) {
       tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">${escapeHtml(t("dashboard.upstreams_empty"))}</td></tr>`;
@@ -925,9 +931,9 @@
         const socksUrl = `socks5h://${authPrefix}${host}:${p.port}`;
         return `
           <tr>
-            <td data-label="${escapeHtml(t("export.col_remark"))}"><strong>${escapeHtml(p.remark)}</strong> <span class="badge mono">${escapeHtml(p.tag)}</span></td>
+            <td data-label="${escapeHtml(t("export.col_remark"))}"><span style="display:inline-flex;align-items:center;gap:0.4rem;flex-wrap:wrap;justify-content:flex-end;"><strong>${escapeHtml(p.remark)}</strong> <span class="badge mono">${escapeHtml(p.tag)}</span></span></td>
             <td class="mono" data-label="${escapeHtml(t("export.col_port"))}">:${escapeHtml(p.port)}</td>
-            <td class="mono" data-label="${escapeHtml(t("export.col_socks"))}" style="word-break:break-all;font-size:0.78rem">${escapeHtml(socksUrl)}</td>
+            <td class="mono" data-label="${escapeHtml(t("export.col_socks"))}" style="word-break:break-all;font-size:var(--text-sm)">${escapeHtml(socksUrl)}</td>
             <td data-label="${escapeHtml(t("export.col_action"))}"><button type="button" class="btn btn-secondary btn-sm" data-copy-text="${escapeHtml(socksUrl)}">${escapeHtml(t("export.copy"))}</button></td>
           </tr>`;
       })
@@ -986,9 +992,12 @@
     }
   }
 
+  const ANSI_RE = /\x1b\[[0-9;]*m/g;
+
   function renderLogLines(el, lines) {
     const frag = document.createDocumentFragment();
-    for (const line of lines) {
+    for (const rawLine of lines) {
+      const line = String(rawLine).replace(ANSI_RE, "");
       const span = document.createElement("span");
       span.className = "log-line";
       if (/\b(ERROR|FATAL|Traceback|Exception)\b/i.test(line)) {
@@ -1013,13 +1022,15 @@
       const data = await api(`/api/logs?tail=${tail}&q=${q}`);
       const el = $("#log-output");
       const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
-      const lines = data.lines || [];
+      const lines = (data.lines || []).map((l) => String(l).replace(ANSI_RE, ""));
       if (lines.length) {
         state.lastLogsEmpty = null;
+        state.lastLogsLines = lines;
         state.lastLogsText = lines.join("\n");
         renderLogLines(el, lines);
       } else {
         state.lastLogsEmpty = "no_match";
+        state.lastLogsLines = [];
         state.lastLogsText = "";
         el.textContent = t("tls.logs_no_match");
       }

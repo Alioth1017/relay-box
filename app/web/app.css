@@ -823,6 +823,14 @@ p { margin: 0.25rem 0 0; }
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.95rem;
+  align-items: start;
+}
+
+.form-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.95rem;
+  align-items: start;
 }
 
 .form-section-title {
@@ -854,6 +862,11 @@ p { margin: 0.25rem 0 0; }
   align-items: center;
   gap: 0.5rem;
   margin-bottom: 0;
+}
+
+.field.inline-field label {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 label {
@@ -1006,7 +1019,7 @@ input:focus, select:focus, textarea:focus {
   padding: 1.5rem !important;
 }
 
-@container (width < 560px) {
+@container (width < 460px) {
   .data-table, .data-table thead, .data-table tbody, .data-table tr, .data-table th, .data-table td {
     display: block;
   }
@@ -1336,6 +1349,25 @@ details.danger-disclosure summary {
   margin-top: 0.3rem;
 }
 
+.log-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.log-controls .input-sm {
+  min-width: 120px;
+}
+
+#log-filter {
+  width: 190px;
+}
+
+#log-tail {
+  min-width: 96px;
+}
+
 .log-console {
   margin: 0;
   padding: 0.9rem 1rem;
@@ -1505,7 +1537,8 @@ dialog::backdrop {
   .sidebar.open { transform: translateX(0); }
   .nav-item.active::before { left: -0.9rem; }
   .export-hero { grid-template-columns: 1fr; }
-  .form-grid, .region-card-grid, .auth-row { grid-template-columns: 1fr; }
+  .form-grid, .form-grid-3, .region-card-grid, .auth-row { grid-template-columns: 1fr; }
+  #log-filter { width: 100%; }
   .field.span-2 { grid-column: span 1; }
   .content-area { padding: 1rem; }
   .topbar { padding: 0.65rem 1rem; }

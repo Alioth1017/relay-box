@@ -355,17 +355,17 @@
               </div>
               <div class="field">
                 <label for="g-lan-listen" data-i18n="global.lan_listen">局域网代理监听地址 (lan_listen)</label>
-                <span class="hint" data-i18n="global.lan_listen_hint">容器内通常保持 0.0.0.0（由宿主机 LAN_BIND_IP 控制）；裸金属可设为 127.0.0.1 或内网 IP。</span>
                 <input id="g-lan-listen" type="text" class="mono" placeholder="0.0.0.0">
+                <span class="hint" data-i18n="global.lan_listen_hint">容器内通常保持 0.0.0.0（由宿主机 LAN_BIND_IP 控制）；裸金属可设为 127.0.0.1 或内网 IP。</span>
               </div>
             </div>
 
             <h3 class="form-section-title" style="margin-top: 1.25rem;" data-i18n="global.section_fetch">订阅拉取策略</h3>
-            <div class="form-grid">
+            <div class="form-grid-3">
               <div class="field">
                 <label for="g-sync-interval" data-i18n="global.sync_interval">定时同步间隔（分钟）</label>
-                <span class="hint" data-i18n="global.sync_interval_hint">设为 0 可关闭定时刷新。</span>
                 <input id="g-sync-interval" type="number" min="0" max="10080" required class="mono">
+                <span class="hint" data-i18n="global.sync_interval_hint">设为 0 可关闭定时刷新。</span>
               </div>
               <div class="field">
                 <label for="g-fetch-timeout" data-i18n="global.fetch_timeout">拉取超时（秒）</label>
@@ -375,10 +375,12 @@
                 <label for="g-fetch-ua" data-i18n="global.fetch_ua">拉取 User-Agent</label>
                 <input id="g-fetch-ua" type="text" placeholder="v2rayN/7.0">
               </div>
+            </div>
+            <div class="form-grid" style="margin-top: 0.95rem;">
               <div class="field span-2">
                 <label for="g-fetch-proxy" data-i18n="global.fetch_proxy">拉取上游代理（可选）</label>
-                <span class="hint" data-i18n-html="global.fetch_proxy_hint_html">留空直连；支持 <code>http://...</code> 或 <code>socks5h://...</code>。</span>
                 <input id="g-fetch-proxy" type="text" class="mono" placeholder="socks5h://127.0.0.1:10808">
+                <span class="hint" data-i18n-html="global.fetch_proxy_hint_html">留空直连；支持 <code>http://...</code> 或 <code>socks5h://...</code>。</span>
               </div>
               <div class="field span-2">
                 <label for="g-default-sub-url" data-i18n="global.default_sub_url">默认兜底订阅 URL（可选）</label>
@@ -573,7 +575,7 @@
                 <button type="button" id="btn-refresh-logs" class="btn btn-secondary btn-sm" data-i18n="tls.logs_refresh">刷新</button>
               </div>
             </div>
-            <pre id="log-output" class="log-console mono" data-i18n="tls.logs_empty">暂无日志</pre>
+            <pre id="log-output" class="log-console mono">暂无日志</pre>
           </div>
         </section>
       </main>
