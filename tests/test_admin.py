@@ -122,6 +122,13 @@ class TestAdminServer(unittest.TestCase):
         self.assertIn("application/javascript", i18n_headers.get("Content-Type", ""))
         self.assertIn("RELAY_I18N", i18n_data["_raw"])
 
+        # Static CSS enforces [hidden] over author display rules
+        code, css_data, css_headers = self.client.request("GET", "/app.css", include_cookie=False)
+        self.assertEqual(code, 200)
+        self.assertIn("text/css", css_headers.get("Content-Type", ""))
+        self.assertIn("[hidden]", css_data["_raw"])
+        self.assertIn("display: none !important;", css_data["_raw"])
+
         # Setup mode reported on /api/me before login
         code, me, _ = self.client.request("GET", "/api/me")
         self.assertEqual(code, 200)
