@@ -279,6 +279,19 @@
     });
   }
 
+  function isPlaceholderOrLoopback(domain) {
+    const val = String(domain || "").trim().toLowerCase();
+    if (!val) return true;
+    return (
+      val === "relay.example.com" ||
+      val.endsWith(".example.com") ||
+      val === "example.com" ||
+      val === "127.0.0.1" ||
+      val === "localhost" ||
+      val === "::1"
+    );
+  }
+
   function randomPassword(len = 20) {
     const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     const arr = new Uint8Array(len);
@@ -291,6 +304,7 @@
     state.lastStatus = data;
     state.setupMode = !!data.setup_mode;
     $("#setup-alert").hidden = !state.setupMode;
+    $("#regions-setup-host-panel").hidden = !state.setupMode;
 
     const pill = $("#status-pill");
     pill.classList.remove("status-idle", "status-ok", "status-warn", "status-danger");
@@ -553,7 +567,15 @@
   function populateGlobalForm() {
     const s = state.settings;
     if (!s) return;
-    $("#g-domain").value = s.domain || "";
+    let domainVal = s.domain || "";
+    const setupHostPanel = $("#regions-setup-host-panel");
+    setupHostPanel.hidden = !state.setupMode;
+    if (state.setupMode && domainVal === "relay.example.com") {
+      const host = String(location.hostname || "").trim();
+      domainVal = !isPlaceholderOrLoopback(host) ? host : "";
+    }
+    $("#g-domain").value = domainVal;
+    $("#setup-domain").value = domainVal;
     $("#g-sni").value = s.sni || "";
     $("#g-vless-port").value = s.public_vless_port;
     $("#g-sub-port").value = s.sub_port;
@@ -756,6 +778,15 @@
 
     $("#export-sub-url").textContent = data.public_sub_url || "--";
     const pi = data.public_info || {};
+    const warnBox = $("#export-domain-warn");
+    if (isPlaceholderOrLoopback(pi.domain)) {
+      $("#export-domain-warn-body").textContent = t("export.domain_warn_body", {
+        domain: pi.domain || "--",
+      });
+      warnBox.hidden = false;
+    } else {
+      warnBox.hidden = true;
+    }
     $("#export-public-meta").innerHTML = `
       <span>${escapeHtml(t("export.meta_domain"))}: <code class="mono">${escapeHtml(pi.domain)}:${escapeHtml(pi.vless_port)}</code></span>
       <span>SNI: <code class="mono">${escapeHtml(pi.sni)}</code></span>
@@ -1009,8 +1040,30 @@
     });
 
     $("#btn-save-regions").addEventListener("click", () => {
+      if (state.setupMode) {
+        const setupDomain = $("#setup-domain").value.trim();
+        if (!setupDomain || setupDomain.toLowerCase() === "relay.example.com") {
+          const errBox = $("#regions-save-error");
+          errBox.textContent = t("regions.setup_host_required");
+          errBox.hidden = false;
+          $("#setup-domain").focus();
+          return;
+        }
+        $("#g-domain").value = setupDomain;
+      }
       const merged = readGlobalIntoSettings();
       saveSettings(merged, $("#regions-save-error"));
+    });
+
+    $("#setup-domain").addEventListener("input", () => {
+      $("#g-domain").value = $("#setup-domain").value;
+    });
+    $("#g-domain").addEventListener("input", () => {
+      $("#setup-domain").value = $("#g-domain").value;
+    });
+    $("#export-goto-global").addEventListener("click", () => {
+      switchTab("global");
+      $("#g-domain").focus();
     });
 
     $("#regions-list").addEventListener("input", (e) => {

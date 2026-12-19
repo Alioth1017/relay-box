@@ -216,6 +216,14 @@
 
           <div id="regions-save-error" class="callout callout-danger" role="alert" hidden></div>
 
+          <div id="regions-setup-host-panel" class="panel" hidden style="margin-bottom: 1rem;">
+            <div class="field">
+              <label for="setup-domain" data-i18n="regions.setup_host_title">中转机接入地址（域名或局域网 IP）</label>
+              <span class="hint" data-i18n="regions.setup_host_hint">客户端订阅里的 VLESS 节点会连接此地址。同一 Wi-Fi 测试请填宿主机局域网 IP（如 192.168.1.50），公网访问请填已解析的域名。</span>
+              <input id="setup-domain" type="text" class="mono" placeholder="例如 192.168.1.50 或 relay.yourdomain.com" data-i18n-placeholder="regions.setup_host_placeholder">
+            </div>
+          </div>
+
           <div id="regions-list" class="regions-stack"></div>
         </section>
 
@@ -240,8 +248,8 @@
             <div id="global-save-error" class="callout callout-danger" role="alert" hidden></div>
             <div class="form-grid">
               <div class="field">
-                <label for="g-domain" data-i18n="global.domain">公网域名 (domain)</label>
-                <input id="g-domain" type="text" required placeholder="relay.example.com" data-error="g-domain-err">
+                <label for="g-domain" data-i18n="global.domain">接入域名或局域网 IP (domain)</label>
+                <input id="g-domain" type="text" required placeholder="例如 192.168.1.50 或 relay.yourdomain.com" data-i18n-placeholder="global.domain_placeholder" data-error="g-domain-err">
                 <div id="g-domain-err" class="error-msg" data-i18n="global.domain_err">请填写有效域名。</div>
               </div>
               <div class="field">
@@ -329,6 +337,14 @@
           </div>
 
           <div id="export-content">
+            <div id="export-domain-warn" class="callout callout-warn" hidden style="display:flex;align-items:center;justify-content:space-between;gap:1rem;">
+              <div>
+                <strong data-i18n="export.domain_warn_title">当前接入地址为占位或本机回环地址</strong>
+                <span id="export-domain-warn-body"></span>
+              </div>
+              <button type="button" id="export-goto-global" class="btn btn-primary btn-sm" data-i18n="export.domain_warn_cta" style="flex-shrink:0;">去修改</button>
+            </div>
+
             <div class="panel">
               <div class="panel-head">
                 <h2 data-i18n="export.sub_title">下游公网订阅地址</h2>
