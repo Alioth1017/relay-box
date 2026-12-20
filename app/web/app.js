@@ -956,14 +956,8 @@
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-pressed", active ? "true" : "false");
     });
-    const { url, qr } = activeSubUrlAndQr();
+    const { url } = activeSubUrlAndQr();
     $("#export-sub-url").textContent = url || "--";
-    const inlineQr = $("#export-inline-qr");
-    if (inlineQr) {
-      inlineQr.innerHTML = qr
-        ? qr
-        : `<p class="muted" style="padding:0.75rem;max-width:132px;text-align:center;">${escapeHtml(t("export.qr_missing_segno"))}</p>`;
-    }
     renderCustomSubscriptions();
   }
 
@@ -990,8 +984,8 @@
         ].join("");
         return `
         <article class="custom-sub-card${sub.enabled ? "" : " is-paused"}" data-sub-id="${escapeHtml(sub.id)}">
-          <header class="custom-sub-head">
-            <div class="custom-sub-title-row">
+          <header class="sub-card-head">
+            <div class="sub-card-title-row">
               <strong>${escapeHtml(sub.name)}</strong>
               <span class="badge ${sub.enabled ? "badge-ok" : "badge-warn"}">${escapeHtml(t(sub.enabled ? "subs.badge_active" : "subs.badge_paused"))}</span>
             </div>
@@ -1000,9 +994,9 @@
               <button type="button" class="btn btn-secondary btn-sm" data-sub-action="qr" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("export.qr"))}</button>
             </div>
           </header>
-          <div class="custom-sub-content">
+          <div class="sub-card-content">
             <div class="custom-sub-tags">${tagsHtml}</div>
-            <div class="code-box mono custom-sub-url">${escapeHtml(url)}</div>
+            <div class="code-box mono sub-card-url">${escapeHtml(url)}</div>
           </div>
           <footer class="custom-sub-footer">
             <button type="button" class="btn btn-secondary btn-sm" data-sub-action="edit" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("subs.edit"))}</button>
@@ -1120,7 +1114,7 @@
         const socksUrl = `socks5h://${authPrefix}${host}:${p.port}`;
         return `
           <tr>
-            <td data-label="${escapeHtml(t("export.col_remark"))}"><span style="display:inline-flex;align-items:center;gap:0.4rem;flex-wrap:wrap;justify-content:flex-end;"><strong>${escapeHtml(p.remark)}</strong> <span class="badge mono">${escapeHtml(p.tag)}</span></span></td>
+            <td class="lan-remark-td" data-label="${escapeHtml(t("export.col_remark"))}"><span class="lan-remark-cell"><strong>${escapeHtml(p.remark)}</strong> <span class="badge mono">${escapeHtml(p.tag)}</span></span></td>
             <td class="mono" data-label="${escapeHtml(t("export.col_port"))}">:${escapeHtml(p.port)}</td>
             <td class="mono" data-label="${escapeHtml(t("export.col_socks"))}" style="word-break:break-all;font-size:var(--text-sm)">${escapeHtml(socksUrl)}</td>
             <td data-label="${escapeHtml(t("export.col_action"))}"><button type="button" class="btn btn-secondary btn-sm" data-copy-text="${escapeHtml(socksUrl)}">${escapeHtml(t("export.copy"))}</button></td>

@@ -1174,6 +1174,21 @@ input:focus, select:focus, textarea:focus {
     text-align: left;
     flex-shrink: 0;
   }
+  .data-table td.lan-remark-td[data-label] {
+    flex-direction: column;
+    align-items: flex-start;
+    text-align: left;
+    gap: 0.25rem;
+  }
+}
+
+.lan-remark-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  text-align: left;
 }
 
 /* Hairline Ports List (no nested boxes) */
@@ -1337,16 +1352,40 @@ details.advanced-box summary {
   align-items: center;
 }
 
-/* Client Export Hero (URL + inline live QR) */
-.export-hero {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 1.5rem;
-  align-items: center;
+/* Unified Subscription Card Styles (default + custom) */
+.sub-card-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  min-inline-size: 0;
 }
 
-.export-hero > div {
+.sub-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.sub-card-title-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
   min-inline-size: 0;
+}
+
+.sub-card-content {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  min-inline-size: 0;
+}
+
+.sub-card-url {
+  font-size: var(--text-sm);
+  word-break: break-all;
 }
 
 .export-format-bar {
@@ -1368,31 +1407,11 @@ details.advanced-box summary {
   color: var(--muted);
 }
 
-.export-qr-col {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.45rem;
-}
-
-.qr-inline-frame {
-  padding: 0.55rem;
-  background: #ffffff;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  line-height: 0;
-}
-
-.qr-inline-frame svg {
-  width: 132px;
-  height: 132px;
-  display: block;
-}
-
 .code-box {
   padding: 0.72rem 0.9rem;
   border-radius: var(--radius-sm);
   background: var(--surface-2);
+  border: 1px solid var(--border);
   word-break: break-all;
   font-size: var(--text-sm);
 }
@@ -1400,8 +1419,8 @@ details.advanced-box summary {
 .public-meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem 1.1rem;
-  margin-top: 0.75rem;
+  gap: 0.4rem 1.1rem;
+  margin-top: 0;
   font-size: var(--text-sm);
   color: var(--muted);
 }
@@ -1746,19 +1765,22 @@ dialog::backdrop {
   align-items: center;
   gap: 0.85rem;
   padding: 0.25rem 0;
+  width: 100%;
 }
 
 .qr-frame {
+  width: 100%;
   padding: 0.75rem;
   background: #ffffff;
-  border-radius: 8px;
+  border-radius: 10px;
   border: 1px solid var(--border);
   line-height: 0;
 }
 
 .qr-frame svg {
-  width: 220px;
-  height: 220px;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1 / 1;
   display: block;
 }
 
@@ -1966,7 +1988,6 @@ dialog::backdrop {
   }
   .sidebar.open { transform: translateX(0); }
   .nav-item.active::before { left: -0.9rem; }
-  .export-hero { grid-template-columns: 1fr; }
   .form-grid, .form-grid-3, .pw-fields-grid, .region-card-grid, .auth-row { grid-template-columns: 1fr; }
   #log-filter { width: 100%; }
   .field.span-2 { grid-column: span 1; }
@@ -2081,8 +2102,8 @@ dialog::backdrop {
 .custom-sub-card {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  padding: 0.95rem 1.05rem;
-  background: var(--surface-2);
+  padding: 1.05rem 1.15rem;
+  background: var(--surface);
   display: flex;
   flex-direction: column;
   gap: 0.7rem;
@@ -2095,40 +2116,12 @@ dialog::backdrop {
   border-style: dashed;
 }
 
-.custom-sub-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.65rem;
-  flex-wrap: wrap;
-}
-
-.custom-sub-title-row {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  flex-wrap: wrap;
-  min-inline-size: 0;
-}
-
-.custom-sub-content {
-  display: flex;
-  flex-direction: column;
-  gap: 0.55rem;
-  min-inline-size: 0;
-}
-
 .custom-sub-tags {
   display: flex;
   flex-wrap: wrap;
   flex-wrap: balance;
   align-items: center;
   gap: 0.4rem;
-}
-
-.custom-sub-url {
-  font-size: var(--text-sm);
-  word-break: break-all;
 }
 
 .custom-sub-footer {

@@ -37,7 +37,6 @@
       "topology.public": "公网 Reality",
       "topology.upstreams": "上游节点",
       "topology.sub": "订阅服务",
-      "export.scan_hint": "手机扫码直接导入",
       "export.rotate_toggle": "展开高危密钥与 Token 轮换选项",
       "topbar.logout": "退出",
 
@@ -177,7 +176,6 @@
       "export.domain_warn_cta": "去修改",
       "export.sub_title": "下游公网订阅地址",
       "export.copy_link": "复制链接",
-      "export.show_qr": "显示二维码",
       "export.meta_domain": "域名",
       "export.lan_title": "局域网代理地址（SOCKS5 / HTTP）",
       "export.lan_host": "访问主机",
@@ -517,7 +515,6 @@
       "topology.public": "Public Reality",
       "topology.upstreams": "Upstreams",
       "topology.sub": "Subscription",
-      "export.scan_hint": "Scan to import on mobile",
       "export.rotate_toggle": "Show high-risk key & token rotation",
       "topbar.logout": "Sign Out",
 
@@ -657,7 +654,6 @@
       "export.domain_warn_cta": "Edit Now",
       "export.sub_title": "Public Subscription URL",
       "export.copy_link": "Copy URL",
-      "export.show_qr": "Show QR",
       "export.meta_domain": "Domain",
       "export.lan_title": "LAN Proxy Endpoints (SOCKS5 / HTTP)",
       "export.lan_host": "Host",

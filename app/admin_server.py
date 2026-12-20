@@ -268,7 +268,16 @@ def _make_qr_svg(content: str) -> str | None:
 
         qr = segno.make(content, error="l")
         buf = io.BytesIO()
-        qr.save(buf, kind="svg", xmldecl=False, scale=5, border=2, dark="#111827", light="#ffffff")
+        qr.save(
+            buf,
+            kind="svg",
+            xmldecl=False,
+            scale=5,
+            border=2,
+            omitsize=True,
+            dark="#111827",
+            light="#ffffff",
+        )
         return buf.getvalue().decode("utf-8")
     except Exception:
         return None

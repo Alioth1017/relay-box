@@ -517,26 +517,20 @@
               </div>
             </div>
 
-            <div class="panel">
-              <div class="export-hero">
-                <div>
-                  <div class="panel-head" style="margin-bottom:0.65rem;">
-                    <div class="panel-head-title">
-                      <h2 data-i18n="export.sub_title">下游公网订阅地址</h2>
-                      <span class="badge badge-ok" data-i18n="export.default_badge">内置 · 全量</span>
-                    </div>
-                  </div>
-                  <div class="code-box mono" id="export-sub-url">--</div>
-                  <div class="public-meta" id="export-public-meta"></div>
-                  <div class="head-actions" style="margin-top:0.9rem;">
-                    <button type="button" id="btn-copy-sub-url" class="btn btn-primary btn-sm" data-i18n="export.copy_link">复制链接</button>
-                    <button type="button" id="btn-qr-sub-url" class="btn btn-secondary btn-sm" data-i18n="export.show_qr">显示二维码</button>
-                  </div>
+            <article class="panel sub-card-panel">
+              <header class="sub-card-head">
+                <div class="sub-card-title-row">
+                  <h2 data-i18n="export.sub_title">下游公网订阅地址</h2>
+                  <span class="badge badge-ok" data-i18n="export.default_badge">内置 · 全量</span>
                 </div>
-                <div class="export-qr-col">
-                  <div id="export-inline-qr" class="qr-inline-frame"></div>
-                  <span class="muted" data-i18n="export.scan_hint">手机扫码直接导入</span>
+                <div class="head-actions">
+                  <button type="button" id="btn-copy-sub-url" class="btn btn-primary btn-sm" data-i18n="export.copy_link">复制链接</button>
+                  <button type="button" id="btn-qr-sub-url" class="btn btn-secondary btn-sm" data-i18n="export.qr">二维码</button>
                 </div>
+              </header>
+              <div class="sub-card-content">
+                <div class="public-meta" id="export-public-meta"></div>
+                <div class="code-box mono sub-card-url" id="export-sub-url">--</div>
               </div>
               <details class="danger-disclosure-inline">
                 <summary data-i18n="export.rotate_toggle">展开高危密钥与 Token 轮换选项</summary>
@@ -549,7 +543,7 @@
                   </div>
                 </div>
               </details>
-            </div>
+            </article>
 
             <div class="panel">
               <div class="panel-head">
