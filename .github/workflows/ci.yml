@@ -26,18 +26,11 @@ jobs:
           node-version: "20"
 
       - name: Python syntax check
-        run: |
-          python3 -m py_compile \
-            $(find app tests -name '*.py' | sort) \
-            sub_server.py \
-            sync_from_v2rayn.py
+        run: python3 -m py_compile $(find app tests -name '*.py' | sort)
 
       - name: Shell syntax check
         run: |
           bash -n \
-            relay.sh \
-            issue_cert.sh \
-            reload_tls.sh \
             scripts/docker-issue-cert.sh \
             scripts/baremetal.sh
 

@@ -85,8 +85,6 @@ cat data/admin_password.txt
 Open **`http://127.0.0.1:20890`** (or `<ADMIN_BIND_IP>:20890`), sign in, add at least one region subscription URL under **Regions & Subs**, and click **Save & Apply**. The supervisor validates the config and starts `sing-box` and `sub_server` automatically.
 
 > **Config-file initialization**: You may also copy `data/settings.example.json` to `data/settings.json` (`chmod 600`) and edit it before starting.
->
-> **Migrating from legacy macOS native mode**: Copy your existing `auth.json`, `public_inbound.json`, and `certs/` into `data/` to keep existing Reality keys, UUIDs, and subscription tokens intact.
 
 ### 2. (Optional) Auto-Issue & Renew HTTPS Certificates via AliDNS
 
@@ -149,23 +147,6 @@ Common commands:
 ./scripts/baremetal.sh restart           # Restart service (also supports start / stop)
 ./scripts/baremetal.sh uninstall-service # Remove installed service
 ```
-
----
-
-## Option 3: Legacy macOS Native (`v2rayN` SQLite Sync)
-
-Legacy scripts (`relay.sh`, `sync_from_v2rayn.py`, `sub_server.py`, `issue_cert.sh`, `reload_tls.sh`) remain in the repository root with unchanged behavior:
-
-```bash
-chmod +x relay.sh issue_cert.sh reload_tls.sh sub_server.py sync_from_v2rayn.py
-./relay.sh init
-./relay.sh install-sing-box
-./relay.sh sync
-./relay.sh install-services
-./relay.sh status
-```
-
-Operations: `./relay.sh sync --reload`, `./relay.sh doctor`, `./relay.sh issue-cert [--wildcard]`, `./relay.sh restart`, `./relay.sh uninstall-services`.
 
 ---
 

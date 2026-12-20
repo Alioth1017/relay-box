@@ -85,8 +85,6 @@ cat data/admin_password.txt
 浏览器打开 **`http://127.0.0.1:20890`**（或你设置的 `ADMIN_BIND_IP:20890`），登录后进入「地区与订阅」填入至少 1 个地区的订阅 URL 并点击 **「保存并应用」**，容器将自动完成校验并拉起 `sing-box` 与订阅服务。
 
 > **偏好文件初始化**：也可先 `cp data/settings.example.json data/settings.json && chmod 600 data/settings.json` 编辑后再启动。
->
-> **从 macOS 原生版迁移**：将根目录原有的 `auth.json`、`public_inbound.json` 与 `certs/` 复制到 `data/` 下，容器会保留原有 Reality 密钥、UUID 与订阅 Token，下游客户端无需重新导入。
 
 ### 2. （可选）AliDNS 自动签发与续期 HTTPS 证书
 
@@ -149,23 +147,6 @@ cat data/admin_password.txt
 ./scripts/baremetal.sh restart           # 重启常驻服务（另支持 start / stop）
 ./scripts/baremetal.sh uninstall-service # 卸载常驻服务
 ```
-
----
-
-## 方式三：macOS 原生部署（旧版 `v2rayN` SQLite 同步）
-
-仓库根目录保留了原有的 `v2rayN` SQLite 同步脚本（`relay.sh`、`sync_from_v2rayn.py`、`sub_server.py`、`issue_cert.sh`、`reload_tls.sh`），行为不变：
-
-```bash
-chmod +x relay.sh issue_cert.sh reload_tls.sh sub_server.py sync_from_v2rayn.py
-./relay.sh init
-./relay.sh install-sing-box
-./relay.sh sync
-./relay.sh install-services
-./relay.sh status
-```
-
-常用运维：`./relay.sh sync --reload`、`./relay.sh doctor`、`./relay.sh issue-cert [--wildcard]`、`./relay.sh restart`、`./relay.sh uninstall-services`。
 
 ---
 
