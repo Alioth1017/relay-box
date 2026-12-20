@@ -1014,6 +1014,17 @@
       $("#tls-wildcard").checked = Boolean(data.wildcard);
     }
     $("#tls-zerossl-hint").hidden = $("#tls-ca").value !== "zerossl";
+    const emailFallbackHint = $("#tls-email-fallback-hint");
+    if (data.acme_email_placeholder && data.domain_issuable && data.effective_acme_email) {
+      emailFallbackHint.textContent = t("tls.email_fallback_hint", {
+        email: data.acme_email || "-",
+        effective: data.effective_acme_email,
+      });
+      emailFallbackHint.hidden = false;
+    } else {
+      emailFallbackHint.textContent = "";
+      emailFallbackHint.hidden = true;
+    }
     $("#tls-wildcard-label").textContent = data.wildcard_preview
       ? t("tls.wildcard_label_with", { pattern: data.wildcard_preview })
       : t("tls.wildcard_label");

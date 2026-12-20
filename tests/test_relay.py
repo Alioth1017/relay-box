@@ -752,6 +752,60 @@ class TestAcmeManager(unittest.TestCase):
         self.assertEqual(acme_mod.compute_wildcard_domain("relay.mydomain.org"), "*.mydomain.org")
         self.assertEqual(acme_mod.compute_wildcard_domain("mydomain.org"), "*.mydomain.org")
 
+    def test_placeholder_acme_email_fallback(self) -> None:
+        for placeholder in ("", "admin@example.com", "foo@sub.example.org", "a@example.net", "a@localhost"):
+            self.assertTrue(acme_mod.is_placeholder_acme_email(placeholder), msg=placeholder)
+            eff, fell_back = acme_mod.resolve_effective_acme_email(placeholder, "relay.mydomain.org")
+            self.assertTrue(fell_back)
+            self.assertEqual(eff, "admin@relay.mydomain.org")
+
+        self.assertFalse(acme_mod.is_placeholder_acme_email("ops@mydomain.org"))
+        self.assertEqual(
+            acme_mod.resolve_effective_acme_email("ops@mydomain.org", "relay.mydomain.org"),
+            ("ops@mydomain.org", False),
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_dir = root / "data"
+            data_dir.mkdir()
+            (data_dir / "settings.json").write_text(
+                json.dumps(
+                    {
+                        "domain": "relay.mydomain.org",
+                        "acme_email": "admin@example.com",
+                        "sni": "www.apple.com",
+                        "public_vless_port": 20820,
+                        "sub_port": 20880,
+                        "lan_auto_port": 20810,
+                        "lan_auto_remark": "relay-auto",
+                        "regions": [
+                            {
+                                "tag": "us",
+                                "remark": "relay-US",
+                                "lan_port": 20811,
+                                "sub_url": "https://sub.mydomain.org/feed",
+                                "protocols": ["anytls"],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (data_dir / "alidns.env").write_text(
+                "Ali_Key=MOCK_KEY_FB\nAli_Secret=MOCK_SECRET_FB\n",
+                encoding="utf-8",
+            )
+            call_log = root / "acme_calls.jsonl"
+            mock_acme = _write_mock_acme_sh(root, call_log)
+            with mock.patch.object(acme_mod, "find_acme_sh", return_value=mock_acme):
+                job = acme_mod.run_acme_certificate_job(data_dir, ca="letsencrypt", force=True)
+            self.assertEqual(job["state"], "succeeded", msg=job)
+            calls = [json.loads(ln) for ln in call_log.read_text(encoding="utf-8").splitlines()]
+            reg_args = calls[0]["args"]
+            self.assertIn("admin@relay.mydomain.org", reg_args)
+            self.assertNotIn("admin@example.com", reg_args)
+
     def test_redact_acme_line(self) -> None:
         raw = "\x1b[32mINFO\x1b[0m key=MY_SECRET_KEY_123 sec=MY_SECRET_VAL_456 Ali_Secret=OTHER"
         cleaned = acme_mod.redact_acme_line(raw, ali_key="MY_SECRET_KEY_123", ali_secret="MY_SECRET_VAL_456")

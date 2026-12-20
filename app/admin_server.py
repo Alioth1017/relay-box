@@ -28,9 +28,11 @@ from app.acme_manager import (
     SUPPORTED_CAS,
     compute_wildcard_domain,
     find_acme_sh,
+    is_placeholder_acme_email,
     load_tls_state,
     parse_alidns_env,
     parse_cert_info,
+    resolve_effective_acme_email,
     start_acme_job_async,
     update_auto_renew_config,
     validate_issuable_domain,
@@ -1055,6 +1057,10 @@ def make_admin_handler(state: AdminState):
                     pass
 
             domain_issuable, domain_issue_reason = validate_issuable_domain(domain)
+            email_placeholder = is_placeholder_acme_email(acme_email)
+            effective_email = (
+                resolve_effective_acme_email(acme_email, domain)[0] if domain_issuable else ""
+            )
             tls_state = load_tls_state(state.data_dir)
 
             self._send_json(
@@ -1063,6 +1069,8 @@ def make_admin_handler(state: AdminState):
                     "cert": _parse_cert_info(state.data_dir),
                     "domain": domain,
                     "acme_email": acme_email,
+                    "acme_email_placeholder": email_placeholder,
+                    "effective_acme_email": effective_email,
                     "acme_available": find_acme_sh() is not None,
                     "domain_issuable": domain_issuable,
                     "domain_issue_reason": domain_issue_reason,

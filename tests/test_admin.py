@@ -488,6 +488,9 @@ class TestAdminServer(unittest.TestCase):
         self.assertIn("supported_cas", tls0)
         self.assertEqual(tls0["supported_cas"], ["letsencrypt", "zerossl"])
         self.assertFalse(tls0["domain_issuable"])
+        self.assertIn("acme_email_placeholder", tls0)
+        self.assertTrue(tls0["acme_email_placeholder"])
+        self.assertEqual(tls0["effective_acme_email"], "")
 
         # Reject invalid CA / missing creds
         code, _, _ = self.client.request("PUT", "/api/tls/auto-renew", {"ca": "badca"})

@@ -34,6 +34,7 @@ TLS_STATE_FILENAME = "tls_state.json"
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 _ENV_CRED_RE = re.compile(r"((?:Ali_Key|Ali_Secret)\s*=\s*)[^\s\"']+", re.IGNORECASE)
+_RESERVED_EMAIL_DOMAINS = ("example.com", "example.org", "example.net", "localhost", "invalid", "test")
 
 _launch_lock = threading.Lock()
 _state_lock = threading.Lock()
@@ -136,6 +137,30 @@ def compute_wildcard_domain(domain: str) -> str:
     if val.count(".") >= 2:
         return f"*.{val.split('.', 1)[1]}"
     return f"*.{val}"
+
+
+def is_placeholder_acme_email(email: str) -> bool:
+    """Return True if email is empty or uses a reserved/placeholder domain rejected by CAs."""
+    val = str(email or "").strip().lower()
+    if not val or "@" not in val:
+        return True
+    _, _, host = val.rpartition("@")
+    host = host.rstrip(".")
+    if not host:
+        return True
+    for reserved in _RESERVED_EMAIL_DOMAINS:
+        if host == reserved or host.endswith(f".{reserved}"):
+            return True
+    return False
+
+
+def resolve_effective_acme_email(email: str, domain: str) -> tuple[str, bool]:
+    """Return (effective_email, used_fallback) substituting admin@<domain> for placeholder emails."""
+    clean_email = str(email or "").strip()
+    clean_domain = str(domain or "").strip().lower().rstrip(".")
+    if is_placeholder_acme_email(clean_email) and clean_domain:
+        return f"admin@{clean_domain}", True
+    return clean_email, False
 
 
 def has_tls_certs(data_dir: Path) -> bool:
@@ -578,10 +603,16 @@ def run_acme_certificate_job(
         )
 
         # Step 1: Register account (best-effort; ZeroSSL uses email for free EAB registration).
+        effective_email, email_fallback = resolve_effective_acme_email(email, domain)
+        if email_fallback:
+            _emit(
+                f"Placeholder acme_email detected; using {effective_email} for ACME account registration",
+                force_flush=True,
+            )
         reg_cmd = _build_acme_cmd(
             acme_sh,
             acme_dir,
-            ["--register-account", "-m", email, "--server", resolved_ca],
+            ["--register-account", "-m", effective_email, "--server", resolved_ca],
         )
         reg_rc = _run_step(reg_cmd, env=env, deadline=deadline, on_line=_emit)
         if reg_rc != 0:
