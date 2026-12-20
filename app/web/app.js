@@ -1060,6 +1060,21 @@
       issueBtn.textContent = cert.installed ? t("tls.renew_btn") : t("tls.issue_btn");
     }
 
+    const adminHttpsWrap = $("#tls-admin-https-wrap");
+    const adminHttpsInput = $("#tls-admin-https");
+    const adminHttpsHint = $("#tls-admin-https-hint");
+    const certReady = Boolean(cert.installed && !cert.error);
+    adminHttpsWrap.hidden = !certReady;
+    if (certReady) {
+      const enabled = Boolean(data.admin_https);
+      const port = data.admin_port || window.location.port || 20890;
+      const host = data.domain || window.location.hostname;
+      adminHttpsInput.checked = enabled;
+      adminHttpsHint.textContent = enabled
+        ? t("tls.admin_https_hint_on", { host, port })
+        : t("tls.admin_https_hint_off", { port });
+    }
+
     const jobBox = $("#tls-job-box");
     const jobBanner = $("#tls-job-banner");
     const jobText = $("#tls-job-status-text");
@@ -1655,6 +1670,43 @@
         { auto_renew: enabled },
         enabled ? t("tls.auto_renew_saved_on", { days }) : t("tls.auto_renew_saved_off")
       );
+    });
+    $("#tls-admin-https").addEventListener("change", async () => {
+      const input = $("#tls-admin-https");
+      const enable = input.checked;
+      const targetUrl = `${enable ? "https:" : "http:"}//${window.location.host}/#tls`;
+      const domain = state.lastTls?.domain || window.location.hostname;
+      const confirmed = await confirmAction(
+        enable ? t("tls.admin_https_confirm_on_title") : t("tls.admin_https_confirm_off_title"),
+        enable
+          ? t("tls.admin_https_confirm_on_body", { target: targetUrl, domain })
+          : t("tls.admin_https_confirm_off_body", { target: targetUrl })
+      );
+      if (!confirmed) {
+        input.checked = !enable;
+        return;
+      }
+      input.disabled = true;
+      try {
+        await api("/api/tls/auto-renew", {
+          method: "PUT",
+          body: { admin_https: enable },
+        });
+        stopLogPolling();
+        stopTlsJobPolling();
+        showToast(
+          enable ? t("tls.admin_https_switching_on") : t("tls.admin_https_switching_off"),
+          "ok"
+        );
+        setTimeout(() => {
+          window.location.href = targetUrl;
+        }, 350);
+      } catch (err) {
+        input.checked = !enable;
+        showToast(err.message, "error");
+      } finally {
+        input.disabled = false;
+      }
     });
     $("#btn-tls-issue").addEventListener("click", async () => {
       const ca = $("#tls-ca").value;

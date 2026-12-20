@@ -1532,6 +1532,15 @@ details.danger-disclosure summary {
   flex-wrap: wrap;
 }
 
+.tls-admin-https-box {
+  padding-top: 0.65rem;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  font-size: var(--text-sm);
+}
+
 .tls-job-box {
   display: flex;
   flex-direction: column;

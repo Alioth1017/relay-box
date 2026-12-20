@@ -1024,6 +1024,43 @@ sys.exit(0)
         )
         self.assertIn("Error adding TXT record", acme_mod._pick_acme_error_line(lines))
 
+    def test_admin_https_requires_valid_cert(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            self.assertFalse(acme_mod.is_admin_https_active(data_dir))
+            with self.assertRaises(ValueError):
+                acme_mod.update_auto_renew_config(data_dir, admin_https=True)
+
+            certs_dir = data_dir / "certs"
+            certs_dir.mkdir(parents=True)
+            subprocess.run(
+                [
+                    "openssl",
+                    "req",
+                    "-x509",
+                    "-newkey",
+                    "rsa:2048",
+                    "-nodes",
+                    "-keyout",
+                    str(certs_dir / "privkey.pem"),
+                    "-out",
+                    str(certs_dir / "fullchain.pem"),
+                    "-days",
+                    "2",
+                    "-subj",
+                    "/CN=relay.mydomain.org",
+                ],
+                check=True,
+                capture_output=True,
+            )
+            st = acme_mod.update_auto_renew_config(data_dir, admin_https=True)
+            self.assertTrue(st["admin_https"])
+            self.assertTrue(acme_mod.is_admin_https_active(data_dir))
+
+            st_off = acme_mod.update_auto_renew_config(data_dir, admin_https=False)
+            self.assertFalse(st_off["admin_https"])
+            self.assertFalse(acme_mod.is_admin_https_active(data_dir))
+
     def test_probe_alidns_zone_parses_aliyun_errors(self) -> None:
         import io
         import urllib.error

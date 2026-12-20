@@ -71,6 +71,7 @@ from app.settings import (
     redact_sensitive_text,
     validate_settings_dict,
 )
+from app.sub_server import CertReloader
 from app.version import check_latest_release
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -457,6 +458,8 @@ def make_admin_handler(state: AdminState):
                 f"{SESSION_COOKIE_NAME}={cookie_val}; HttpOnly; SameSite=Strict; "
                 f"Path=/; Max-Age={SESSION_TTL_SECONDS}"
             )
+            if isinstance(self.connection, ssl.SSLSocket):
+                cookie_header += "; Secure"
             self._send_json(
                 200,
                 {
@@ -483,6 +486,8 @@ def make_admin_handler(state: AdminState):
                     )
                     return
             cookie_header = f"{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
+            if isinstance(self.connection, ssl.SSLSocket):
+                cookie_header += "; Secure"
             self._send_json(
                 200,
                 {"authenticated": False},
@@ -1077,6 +1082,9 @@ def make_admin_handler(state: AdminState):
                     "renew_before_days": tls_state["renew_before_days"],
                     "ca": tls_state["ca"],
                     "wildcard": tls_state["wildcard"],
+                    "admin_https": bool(tls_state["admin_https"]),
+                    "admin_https_active": bool(self.server.is_tls_active()),
+                    "admin_port": int(self.server.server_address[1]),
                     "supported_cas": list(SUPPORTED_CAS),
                     "last_auto_check_at": tls_state["last_auto_check_at"],
                     "job": tls_state["last_job"],
@@ -1113,13 +1121,19 @@ def make_admin_handler(state: AdminState):
             renew_before_days = body.get("renew_before_days") if "renew_before_days" in body else None
             ca = body.get("ca") if "ca" in body else None
             wildcard = body.get("wildcard") if "wildcard" in body else None
+            admin_https = body.get("admin_https") if "admin_https" in body else None
             st = update_auto_renew_config(
                 state.data_dir,
                 auto_renew=auto_renew,
                 renew_before_days=renew_before_days,
                 ca=ca,
                 wildcard=wildcard,
+                admin_https=admin_https,
             )
+            if admin_https is not None:
+                active = self.server.set_admin_https(bool(st["admin_https"]))
+            else:
+                active = self.server.is_tls_active()
             self._send_json(
                 200,
                 {
@@ -1128,6 +1142,9 @@ def make_admin_handler(state: AdminState):
                     "renew_before_days": st["renew_before_days"],
                     "ca": st["ca"],
                     "wildcard": st["wildcard"],
+                    "admin_https": bool(st["admin_https"]),
+                    "admin_https_active": bool(active),
+                    "admin_port": int(self.server.server_address[1]),
                 },
             )
 
@@ -1271,8 +1288,112 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
 
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        RequestHandlerClass,
+        data_dir: Path,
+    ) -> None:
+        self.data_dir = data_dir
+        self.cert_reloader = CertReloader(
+            data_dir / "certs" / "fullchain.pem",
+            data_dir / "certs" / "privkey.pem",
+            check_interval=5.0,
+        )
+        self._tls_lock = threading.Lock()
+        self._admin_https = bool(load_tls_state(data_dir).get("admin_https", False))
+        super().__init__(server_address, RequestHandlerClass)
+
+    def set_admin_https(self, enabled: bool) -> bool:
+        with self._tls_lock:
+            self._admin_https = bool(enabled)
+        if enabled:
+            self.cert_reloader.refresh(force=True)
+        return self.is_tls_active()
+
+    def is_tls_active(self) -> bool:
+        with self._tls_lock:
+            enabled = self._admin_https
+        if not enabled:
+            return False
+        return self.cert_reloader.get_context() is not None
+
+    def _redirect_http_to_https(self, request: socket.socket) -> None:
+        fallback_host = f"{self.server_address[0]}:{self.server_address[1]}"
+        host = fallback_host
+        target = "/"
+        try:
+            raw = request.recv(4096).decode("latin-1", errors="ignore")
+            lines = raw.split("\r\n")
+            if lines:
+                parts = lines[0].split(" ")
+                if len(parts) >= 2 and parts[1].startswith("/"):
+                    cleaned = parts[1].replace("\r", "").replace("\n", "")
+                    if not cleaned.startswith("//"):
+                        target = cleaned
+            for line in lines[1:]:
+                if not line:
+                    break
+                if line.lower().startswith("host:"):
+                    candidate = line.split(":", 1)[1].strip()
+                    if candidate and "\r" not in candidate and "\n" not in candidate and "/" not in candidate and " " not in candidate:
+                        host = candidate
+                    break
+            location = f"https://{host}{target}"
+            resp = (
+                "HTTP/1.1 307 Temporary Redirect\r\n"
+                f"Location: {location}\r\n"
+                "Connection: close\r\n"
+                "Content-Length: 0\r\n"
+                "\r\n"
+            ).encode("latin-1")
+            request.sendall(resp)
+        except OSError:
+            pass
+        finally:
+            try:
+                request.close()
+            except OSError:
+                pass
+
     def finish_request(self, request, client_address) -> None:
         request.settimeout(15)
+        if self.is_tls_active():
+            try:
+                first = request.recv(1, socket.MSG_PEEK)
+            except OSError:
+                try:
+                    request.close()
+                except OSError:
+                    pass
+                return
+            if not first:
+                try:
+                    request.close()
+                except OSError:
+                    pass
+                return
+            if first[0] != 0x16:
+                self._redirect_http_to_https(request)
+                return
+            ssl_context = self.cert_reloader.get_context()
+            if ssl_context is not None:
+                try:
+                    wrapped = ssl_context.wrap_socket(request, server_side=True)
+                except (ssl.SSLError, OSError):
+                    try:
+                        request.close()
+                    except OSError:
+                        pass
+                    return
+                try:
+                    super().finish_request(wrapped, client_address)
+                finally:
+                    try:
+                        wrapped.close()
+                    except OSError:
+                        pass
+                return
         super().finish_request(request, client_address)
 
 
@@ -1284,7 +1405,11 @@ def create_server(
 ) -> ReusableThreadingHTTPServer:
     resolved_host = host if host is not None else get_admin_host()
     admin_state = AdminState(data_dir, sing_box_bin)
-    return ReusableThreadingHTTPServer((resolved_host, port), make_admin_handler(admin_state))
+    return ReusableThreadingHTTPServer(
+        (resolved_host, port),
+        make_admin_handler(admin_state),
+        data_dir=data_dir,
+    )
 
 
 def main() -> int:
@@ -1300,7 +1425,8 @@ def main() -> int:
     port = args.port if args.port is not None else get_admin_port()
 
     server = create_server(data_dir, sing_box_bin, host=host, port=port)
-    print(f"[admin] Listening on http://{host}:{port}", flush=True)
+    scheme = "https" if server.is_tls_active() else "http"
+    print(f"[admin] Listening on {scheme}://{host}:{port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

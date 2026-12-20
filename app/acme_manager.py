@@ -268,6 +268,7 @@ def _default_tls_state() -> dict[str, Any]:
         "renew_before_days": DEFAULT_RENEW_BEFORE_DAYS,
         "ca": DEFAULT_CA,
         "wildcard": False,
+        "admin_https": False,
         "last_auto_check_at": "",
         "last_auto_renew_error_at": "",
         "last_job": _default_job(),
@@ -317,6 +318,8 @@ def load_tls_state(data_dir: Path) -> dict[str, Any]:
                     state["ca"] = ca_val
                 if isinstance(raw.get("wildcard"), bool):
                     state["wildcard"] = raw["wildcard"]
+                if isinstance(raw.get("admin_https"), bool):
+                    state["admin_https"] = raw["admin_https"]
                 state["last_auto_check_at"] = str(raw.get("last_auto_check_at") or "")
                 state["last_auto_renew_error_at"] = str(raw.get("last_auto_renew_error_at") or "")
                 raw_job = raw.get("last_job")
@@ -360,6 +363,13 @@ def _normalize_ca(ca: str | None) -> str:
     return val
 
 
+def is_admin_https_active(data_dir: Path) -> bool:
+    """Return True iff admin HTTPS is opted in and TLS cert/key files exist."""
+    if not has_tls_certs(data_dir):
+        return False
+    return bool(load_tls_state(data_dir).get("admin_https", False))
+
+
 def update_auto_renew_config(
     data_dir: Path,
     *,
@@ -367,8 +377,9 @@ def update_auto_renew_config(
     renew_before_days: int | None = None,
     ca: str | None = None,
     wildcard: bool | None = None,
+    admin_https: bool | None = None,
 ) -> dict[str, Any]:
-    """Update and persist TLS auto-renewal preferences."""
+    """Update and persist TLS auto-renewal and Admin HTTPS preferences."""
     st = load_tls_state(data_dir)
     if auto_renew is not None:
         if not isinstance(auto_renew, bool):
@@ -388,6 +399,23 @@ def update_auto_renew_config(
         if not isinstance(wildcard, bool):
             raise ValueError("wildcard must be a boolean")
         st["wildcard"] = wildcard
+    if admin_https is not None:
+        if not isinstance(admin_https, bool):
+            raise ValueError("admin_https must be a boolean")
+        if admin_https:
+            if not has_tls_certs(data_dir):
+                raise ValueError("Cannot enable Admin HTTPS before a valid TLS certificate is installed")
+            cert_path = data_dir / "certs" / "fullchain.pem"
+            key_path = data_dir / "certs" / "privkey.pem"
+            try:
+                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+                ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+            except Exception as exc:
+                raise ValueError(
+                    f"Cannot enable Admin HTTPS: installed certificate/key is invalid ({exc})"
+                ) from exc
+        st["admin_https"] = admin_https
     save_tls_state(data_dir, st)
     return st
 

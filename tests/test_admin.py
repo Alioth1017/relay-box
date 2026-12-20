@@ -586,6 +586,95 @@ sys.exit(0)
             self.assertTrue(polled["cert"]["installed"])
             self.assertEqual(oct((self.data_dir / "certs" / "privkey.pem").stat().st_mode & 0o777), "0o600")
 
+    def test_admin_https_toggle_and_redirect(self) -> None:
+        import http.client
+        import ssl
+
+        self._login()
+
+        # Cannot enable Admin HTTPS before cert exists
+        code, _, _ = self.client.request("PUT", "/api/tls/auto-renew", {"admin_https": True})
+        self.assertEqual(code, 400)
+
+        # Generate and upload valid self-signed cert
+        cert_file = self.data_dir / "adm_fullchain.pem"
+        key_file = self.data_dir / "adm_privkey.pem"
+        subprocess.run(
+            [
+                "openssl",
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-keyout",
+                str(key_file),
+                "-out",
+                str(cert_file),
+                "-days",
+                "2",
+                "-subj",
+                "/CN=127.0.0.1",
+            ],
+            check=True,
+            capture_output=True,
+        )
+        code, up, _ = self.client.request(
+            "PUT",
+            "/api/tls/upload",
+            {
+                "fullchain_pem": cert_file.read_text(encoding="utf-8"),
+                "privkey_pem": key_file.read_text(encoding="utf-8"),
+            },
+        )
+        self.assertEqual(code, 200, msg=up)
+
+        # Enable Admin HTTPS dynamically on the same port
+        code, enabled, _ = self.client.request("PUT", "/api/tls/auto-renew", {"admin_https": True})
+        self.assertEqual(code, 200, msg=enabled)
+        self.assertTrue(enabled["admin_https"])
+        self.assertTrue(enabled["admin_https_active"])
+
+        # HTTPS request succeeds
+        port = self.server.server_address[1]
+        self.assertEqual(cli_mod._http_status(f"https://127.0.0.1:{port}/api/me", insecure=True), 200)
+
+        # Plaintext HTTP request redirects 307 -> https://
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("GET", "/#tls")
+            resp = conn.getresponse()
+            resp.read()
+            self.assertEqual(resp.status, 307)
+            self.assertEqual(resp.getheader("Location"), f"https://127.0.0.1:{port}/#tls")
+            self.assertIsNone(resp.getheader("Strict-Transport-Security"))
+        finally:
+            conn.close()
+
+        # Disable Admin HTTPS over HTTPS and verify plaintext HTTP works again
+        ctx = ssl._create_unverified_context()
+        hconn = http.client.HTTPSConnection("127.0.0.1", port, context=ctx, timeout=5)
+        try:
+            hconn.request(
+                "PUT",
+                "/api/tls/auto-renew",
+                body=json.dumps({"admin_https": False}),
+                headers={
+                    "Content-Type": "application/json",
+                    "Cookie": self.client.cookie,
+                    "X-CSRF-Token": self.client.csrf,
+                },
+            )
+            hresp = hconn.getresponse()
+            data = json.loads(hresp.read().decode("utf-8"))
+            self.assertEqual(hresp.status, 200, msg=data)
+            self.assertFalse(data["admin_https"])
+            self.assertFalse(data["admin_https_active"])
+        finally:
+            hconn.close()
+
+        self.assertEqual(cli_mod._http_status(f"http://127.0.0.1:{port}/api/me"), 200)
+
 
 if __name__ == "__main__":
     unittest.main()

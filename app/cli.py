@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from app.acme_manager import is_admin_https_active
 from app.builder import print_summary, sync_once
 from app.settings import (
     get_admin_enabled,
@@ -449,7 +450,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     print("=== Web Admin Console ===")
     if admin_enabled:
         a_state = "open" if _tcp_open("127.0.0.1", admin_port, timeout=1.0) else "closed"
-        print(f"  admin_server       :{admin_port:<6} {a_state}")
+        a_scheme = "https" if is_admin_https_active(data_dir) else "http"
+        print(f"  admin_server       :{admin_port:<6} {a_state} ({a_scheme})")
         pw_file = data_dir / "admin_password.txt"
         if os.environ.get("ADMIN_PASSWORD", "").strip():
             print("  password source    : ADMIN_PASSWORD env var")
@@ -530,7 +532,12 @@ def cmd_healthcheck(args: argparse.Namespace) -> int:
     if _is_setup_mode(data_dir):
         if not admin_enabled or _read_supervisor_pid() is None:
             return 1
-        code = _http_status(f"http://127.0.0.1:{admin_port}/api/me", timeout=3.0)
+        a_scheme = "https" if is_admin_https_active(data_dir) else "http"
+        code = _http_status(
+            f"{a_scheme}://127.0.0.1:{admin_port}/api/me",
+            insecure=(a_scheme == "https"),
+            timeout=3.0,
+        )
         return 0 if code == 200 else 1
 
     try:
@@ -549,7 +556,12 @@ def cmd_healthcheck(args: argparse.Namespace) -> int:
         return 1
 
     if admin_enabled:
-        a_code = _http_status(f"http://127.0.0.1:{admin_port}/api/me", timeout=3.0)
+        a_scheme = "https" if is_admin_https_active(data_dir) else "http"
+        a_code = _http_status(
+            f"{a_scheme}://127.0.0.1:{admin_port}/api/me",
+            insecure=(a_scheme == "https"),
+            timeout=3.0,
+        )
         if a_code != 200:
             return 1
 
