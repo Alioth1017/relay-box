@@ -208,36 +208,36 @@
             </article>
           </div>
 
+          <div class="panel dashboard-upstreams-panel">
+            <div class="panel-head">
+              <div class="panel-head-title">
+                <h2 data-i18n="dashboard.upstreams_title">当前生效上游节点</h2>
+                <span class="muted tabular" id="upstreams-count" data-i18n="dashboard.upstreams_count" data-i18n-vars='{"count":0}'>0 个地区</span>
+              </div>
+              <button type="button" id="btn-probe-all" class="btn btn-secondary btn-sm" data-i18n="dashboard.probe_all">全部测速</button>
+            </div>
+            <div tabindex="0" role="region" aria-labelledby="upstreams-caption" class="table-wrapper">
+              <table class="data-table">
+                <caption id="upstreams-caption" class="visually-hidden" data-i18n="dashboard.upstreams_caption">当前生效上游节点列表</caption>
+                <thead>
+                  <tr>
+                    <th data-i18n="dashboard.col_tag">Tag</th>
+                    <th data-i18n="dashboard.col_remark">备注</th>
+                    <th data-i18n="dashboard.col_lan_port">LAN 端口</th>
+                    <th data-i18n="dashboard.col_proto">命中协议</th>
+                    <th data-i18n="dashboard.col_upstream">上游地址</th>
+                    <th data-i18n="dashboard.col_probe">延迟 / 出口</th>
+                  </tr>
+                </thead>
+                <tbody id="upstreams-tbody">
+                  <tr><td colspan="6" class="empty-cell" data-i18n="dashboard.upstreams_empty">暂无运行中的节点配置</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
           <div class="dashboard-grid">
             <div class="dashboard-col">
-              <div class="panel">
-                <div class="panel-head">
-                  <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;">
-                    <h2 data-i18n="dashboard.upstreams_title">当前生效上游节点</h2>
-                    <span class="muted tabular" id="upstreams-count" data-i18n="dashboard.upstreams_count" data-i18n-vars='{"count":0}'>0 个地区</span>
-                  </div>
-                  <button type="button" id="btn-probe-all" class="btn btn-secondary btn-sm" data-i18n="dashboard.probe_all">全部测速</button>
-                </div>
-                <div tabindex="0" role="region" aria-labelledby="upstreams-caption" class="table-wrapper">
-                  <table class="data-table">
-                    <caption id="upstreams-caption" class="visually-hidden" data-i18n="dashboard.upstreams_caption">当前生效上游节点列表</caption>
-                    <thead>
-                      <tr>
-                        <th data-i18n="dashboard.col_tag">Tag</th>
-                        <th data-i18n="dashboard.col_remark">备注</th>
-                        <th data-i18n="dashboard.col_lan_port">LAN 端口</th>
-                        <th data-i18n="dashboard.col_proto">命中协议</th>
-                        <th data-i18n="dashboard.col_upstream">上游地址</th>
-                        <th data-i18n="dashboard.col_probe">延迟 / 出口</th>
-                      </tr>
-                    </thead>
-                    <tbody id="upstreams-tbody">
-                      <tr><td colspan="6" class="empty-cell" data-i18n="dashboard.upstreams_empty">暂无运行中的节点配置</td></tr>
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
               <div class="panel">
                 <div class="panel-head">
                   <h2 data-i18n="dashboard.doctor_title">6 项一键体检（Doctor）</h2>
@@ -412,12 +412,12 @@
               </div>
             </div>
             <div class="form-grid" style="margin-top: 0.95rem;">
-              <div class="field span-2">
+              <div class="field">
                 <label for="g-fetch-proxy" data-i18n="global.fetch_proxy">拉取上游代理（可选）</label>
                 <input id="g-fetch-proxy" type="text" class="mono" placeholder="socks5h://127.0.0.1:10808">
                 <span class="hint" data-i18n-html="global.fetch_proxy_hint_html">留空直连；支持 <code>http://...</code> 或 <code>socks5h://...</code>。</span>
               </div>
-              <div class="field span-2">
+              <div class="field">
                 <label for="g-default-sub-url" data-i18n="global.default_sub_url">默认兜底订阅 URL（可选）</label>
                 <input id="g-default-sub-url" type="text" class="mono" placeholder="当地区未填独立 sub_url 时使用" data-i18n-placeholder="global.default_sub_url_placeholder">
               </div>
@@ -442,42 +442,44 @@
             <div id="auth-users-list" class="auth-list"></div>
           </div>
 
-          <form id="admin-password-form" class="panel" novalidate>
-            <div class="panel-head">
-              <div>
-                <h2 data-i18n="global.pw_title">修改控制台登录密码</h2>
-                <p class="muted" data-i18n="global.pw_subtitle">修改后当前浏览器会话会自动更新，其他已登录会话将失效。</p>
+          <div class="global-ops-grid">
+            <form id="admin-password-form" class="panel" novalidate>
+              <div class="panel-head">
+                <div>
+                  <h2 data-i18n="global.pw_title">修改控制台登录密码</h2>
+                  <p class="muted" data-i18n="global.pw_subtitle">修改后当前浏览器会话会自动更新，其他已登录会话将失效。</p>
+                </div>
+                <button type="submit" id="btn-save-pw" class="btn btn-primary btn-sm" data-i18n="global.pw_submit">更新密码</button>
               </div>
-              <button type="submit" id="btn-save-pw" class="btn btn-primary btn-sm" data-i18n="global.pw_submit">更新密码</button>
-            </div>
-            <div id="pw-env-notice" class="callout callout-info" hidden data-i18n="global.pw_env_locked">当前密码由环境变量 ADMIN_PASSWORD 管理，无法在页面修改；请更新 .env 后重启容器。</div>
-            <div id="pw-form-fields" class="form-grid-3">
-              <div class="field">
-                <label for="pw-current" data-i18n="global.pw_current">当前密码</label>
-                <input id="pw-current" type="password" autocomplete="current-password">
+              <div id="pw-env-notice" class="callout callout-info" hidden data-i18n="global.pw_env_locked">当前密码由环境变量 ADMIN_PASSWORD 管理，无法在页面修改；请更新 .env 后重启容器。</div>
+              <div id="pw-form-fields" class="pw-fields-grid">
+                <div class="field span-2">
+                  <label for="pw-current" data-i18n="global.pw_current">当前密码</label>
+                  <input id="pw-current" type="password" autocomplete="current-password">
+                </div>
+                <div class="field">
+                  <label for="pw-new" data-i18n="global.pw_new">新密码（8–128 位）</label>
+                  <input id="pw-new" type="password" autocomplete="new-password" minlength="8" maxlength="128">
+                </div>
+                <div class="field">
+                  <label for="pw-confirm" data-i18n="global.pw_confirm">确认新密码</label>
+                  <input id="pw-confirm" type="password" autocomplete="new-password" minlength="8" maxlength="128">
+                </div>
               </div>
-              <div class="field">
-                <label for="pw-new" data-i18n="global.pw_new">新密码（8–128 位）</label>
-                <input id="pw-new" type="password" autocomplete="new-password" minlength="8" maxlength="128">
-              </div>
-              <div class="field">
-                <label for="pw-confirm" data-i18n="global.pw_confirm">确认新密码</label>
-                <input id="pw-confirm" type="password" autocomplete="new-password" minlength="8" maxlength="128">
-              </div>
-            </div>
-          </form>
+            </form>
 
-          <div class="panel">
-            <div class="panel-head">
-              <div>
-                <h2 data-i18n="global.backup_title">配置备份与恢复</h2>
-                <p class="muted" data-i18n="global.backup_subtitle">导出或恢复 settings.json、auth.json、public_inbound.json 与 TLS 偏好设置（不含证书私钥与 AliDNS 凭据）。</p>
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2 data-i18n="global.backup_title">配置备份与恢复</h2>
+                  <p class="muted" data-i18n="global.backup_subtitle">导出或恢复 settings.json、auth.json、public_inbound.json 与 TLS 偏好设置（不含证书私钥与 AliDNS 凭据）。</p>
+                </div>
               </div>
-            </div>
-            <div class="backup-actions">
-              <button type="button" id="btn-backup-export" class="btn btn-secondary btn-sm" data-i18n="global.backup_export">导出备份 JSON</button>
-              <button type="button" id="btn-backup-import" class="btn btn-primary btn-sm" data-i18n="global.backup_import">从备份恢复</button>
-              <input id="backup-file-input" type="file" accept=".json,application/json" hidden>
+              <div class="backup-actions">
+                <button type="button" id="btn-backup-export" class="btn btn-secondary btn-sm" data-i18n="global.backup_export">导出备份 JSON</button>
+                <button type="button" id="btn-backup-import" class="btn btn-primary btn-sm" data-i18n="global.backup_import">从备份恢复</button>
+                <input id="backup-file-input" type="file" accept=".json,application/json" hidden>
+              </div>
             </div>
           </div>
         </section>
@@ -506,15 +508,22 @@
               <button type="button" id="export-goto-global" class="btn btn-primary btn-sm" data-i18n="export.domain_warn_cta" style="flex-shrink:0;">去修改</button>
             </div>
 
+            <div class="export-format-bar">
+              <span class="export-format-label" data-i18n="export.format_label">导出订阅格式</span>
+              <div id="export-format-tabs" class="segmented" role="group" aria-label="Subscription format" data-i18n-aria-label="export.format_aria">
+                <button type="button" class="seg-btn active" data-export-format="v2rayn">v2rayN</button>
+                <button type="button" class="seg-btn" data-export-format="clash">Clash / Mihomo</button>
+                <button type="button" class="seg-btn" data-export-format="singbox">sing-box</button>
+              </div>
+            </div>
+
             <div class="panel">
               <div class="export-hero">
                 <div>
                   <div class="panel-head" style="margin-bottom:0.65rem;">
-                    <h2 data-i18n="export.sub_title">下游公网订阅地址</h2>
-                    <div id="export-format-tabs" class="segmented" role="group" aria-label="Subscription format" data-i18n-aria-label="export.format_aria">
-                      <button type="button" class="seg-btn active" data-export-format="v2rayn">v2rayN</button>
-                      <button type="button" class="seg-btn" data-export-format="clash">Clash / Mihomo</button>
-                      <button type="button" class="seg-btn" data-export-format="singbox">sing-box</button>
+                    <div class="panel-head-title">
+                      <h2 data-i18n="export.sub_title">下游公网订阅地址</h2>
+                      <span class="badge badge-ok" data-i18n="export.default_badge">内置 · 全量</span>
                     </div>
                   </div>
                   <div class="code-box mono" id="export-sub-url">--</div>
@@ -596,7 +605,8 @@
           </div>
 
           <div class="tls-grid">
-            <div class="panel">
+            <div class="tls-col">
+              <div class="panel">
               <div class="panel-head">
                 <h2 data-i18n="tls.cert_status_title">当前 TLS 证书状态</h2>
               </div>
@@ -665,44 +675,47 @@
                   <button type="button" id="btn-copy-issue-cmd" class="btn btn-ghost btn-sm" data-i18n="tls.copy">复制</button>
                 </div>
               </details>
+              </div>
             </div>
 
-            <form id="alidns-form" class="panel" novalidate>
-              <div class="panel-head">
-                <h2 data-i18n="tls.alidns_title">阿里云 DNS 凭据（alidns.env）</h2>
-                <button type="submit" class="btn btn-primary btn-sm" data-i18n="tls.alidns_save">保存凭据</button>
-              </div>
-              <p class="muted" id="alidns-status" data-i18n="tls.alidns_checking">检测中...</p>
-              <div class="field" style="margin-top: 0.75rem;">
-                <label for="ali-key">Ali_Key</label>
-                <input id="ali-key" type="text" class="mono" placeholder="留空则保持原有值" data-i18n-placeholder="tls.keep_existing" autocomplete="off">
-              </div>
-              <div class="field" style="margin-bottom: 0;">
-                <label for="ali-secret">Ali_Secret</label>
-                <input id="ali-secret" type="password" class="mono" placeholder="留空则保持原有值" data-i18n-placeholder="tls.keep_existing" autocomplete="off">
-              </div>
-            </form>
+            <div class="tls-col">
+              <form id="alidns-form" class="panel" novalidate>
+                <div class="panel-head">
+                  <h2 data-i18n="tls.alidns_title">阿里云 DNS 凭据（alidns.env）</h2>
+                  <button type="submit" class="btn btn-primary btn-sm" data-i18n="tls.alidns_save">保存凭据</button>
+                </div>
+                <p class="muted" id="alidns-status" data-i18n="tls.alidns_checking">检测中...</p>
+                <div class="field" style="margin-top: 0.75rem;">
+                  <label for="ali-key">Ali_Key</label>
+                  <input id="ali-key" type="text" class="mono" placeholder="留空则保持原有值" data-i18n-placeholder="tls.keep_existing" autocomplete="off">
+                </div>
+                <div class="field" style="margin-bottom: 0;">
+                  <label for="ali-secret">Ali_Secret</label>
+                  <input id="ali-secret" type="password" class="mono" placeholder="留空则保持原有值" data-i18n-placeholder="tls.keep_existing" autocomplete="off">
+                </div>
+              </form>
+
+              <form id="tls-upload-form" class="panel" novalidate>
+                <div class="panel-head">
+                  <div>
+                    <h2 data-i18n="tls.upload_title">手动上传 / 粘贴 PEM 证书</h2>
+                    <p class="muted" data-i18n="tls.upload_subtitle">提交前自动校验公私钥配对，写入后订阅服务约 5 秒自动热生效。</p>
+                  </div>
+                  <button type="submit" class="btn btn-primary btn-sm" data-i18n="tls.upload_submit">校验并安装</button>
+                </div>
+                <div class="tls-upload-fields">
+                  <div class="field" style="margin-bottom: 0;">
+                    <label for="tls-fullchain">fullchain.pem</label>
+                    <textarea id="tls-fullchain" rows="4" class="mono" placeholder="-----BEGIN CERTIFICATE-----&#10;..."></textarea>
+                  </div>
+                  <div class="field" style="margin-bottom: 0;">
+                    <label for="tls-privkey">privkey.pem</label>
+                    <textarea id="tls-privkey" rows="4" class="mono" placeholder="-----BEGIN PRIVATE KEY-----&#10;..."></textarea>
+                  </div>
+                </div>
+              </form>
+            </div>
           </div>
-
-          <form id="tls-upload-form" class="panel" novalidate>
-            <div class="panel-head">
-              <div>
-                <h2 data-i18n="tls.upload_title">手动上传 / 粘贴 PEM 证书</h2>
-                <p class="muted" data-i18n="tls.upload_subtitle">提交前自动校验公私钥配对，写入后订阅服务约 5 秒自动热生效。</p>
-              </div>
-              <button type="submit" class="btn btn-primary btn-sm" data-i18n="tls.upload_submit">校验并安装</button>
-            </div>
-            <div class="form-grid">
-              <div class="field">
-                <label for="tls-fullchain">fullchain.pem</label>
-                <textarea id="tls-fullchain" rows="6" class="mono" placeholder="-----BEGIN CERTIFICATE-----&#10;..."></textarea>
-              </div>
-              <div class="field">
-                <label for="tls-privkey">privkey.pem</label>
-                <textarea id="tls-privkey" rows="6" class="mono" placeholder="-----BEGIN PRIVATE KEY-----&#10;..."></textarea>
-              </div>
-            </div>
-          </form>
 
           <div class="panel">
             <div class="panel-head">

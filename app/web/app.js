@@ -505,12 +505,12 @@
           }
           return `
         <tr class="clickable-row" data-goto-regions="1">
-          <th class="mono" data-label="${escapeHtml(t("dashboard.col_tag"))}">${escapeHtml(u.tag)}</th>
+          <th class="mono cell-nowrap" data-label="${escapeHtml(t("dashboard.col_tag"))}">${escapeHtml(u.tag)}</th>
           <td data-label="${escapeHtml(t("dashboard.col_remark"))}">${escapeHtml(u.remark)}</td>
-          <td class="mono" data-label="${escapeHtml(t("dashboard.col_lan_port"))}">${u.lan_port ? `:${escapeHtml(u.lan_port)}` : "-"}</td>
-          <td data-label="${escapeHtml(t("dashboard.col_proto"))}"><span class="badge">${escapeHtml(u.protocol)}</span></td>
+          <td class="mono cell-nowrap" data-label="${escapeHtml(t("dashboard.col_lan_port"))}">${u.lan_port ? `:${escapeHtml(u.lan_port)}` : "-"}</td>
+          <td class="cell-nowrap" data-label="${escapeHtml(t("dashboard.col_proto"))}"><span class="badge">${escapeHtml(u.protocol)}</span></td>
           <td class="mono" data-label="${escapeHtml(t("dashboard.col_upstream"))}">${escapeHtml(u.server)}:${escapeHtml(u.server_port)}</td>
-          <td data-label="${escapeHtml(t("dashboard.col_probe"))}">
+          <td class="cell-nowrap" data-label="${escapeHtml(t("dashboard.col_probe"))}">
             <span class="probe-cell">
               ${probeHtml}
               <button type="button" class="btn btn-ghost btn-sm" data-probe-tag="${escapeHtml(u.tag)}">${escapeHtml(t("dashboard.probe_btn"))}</button>
@@ -990,7 +990,7 @@
         ].join("");
         return `
         <article class="custom-sub-card${sub.enabled ? "" : " is-paused"}" data-sub-id="${escapeHtml(sub.id)}">
-          <div class="custom-sub-head">
+          <header class="custom-sub-head">
             <div class="custom-sub-title-row">
               <strong>${escapeHtml(sub.name)}</strong>
               <span class="badge ${sub.enabled ? "badge-ok" : "badge-warn"}">${escapeHtml(t(sub.enabled ? "subs.badge_active" : "subs.badge_paused"))}</span>
@@ -998,15 +998,19 @@
             <div class="head-actions">
               <button type="button" class="btn btn-primary btn-sm" data-sub-action="copy" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("export.copy_link"))}</button>
               <button type="button" class="btn btn-secondary btn-sm" data-sub-action="qr" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("export.qr"))}</button>
-              <button type="button" class="btn btn-secondary btn-sm" data-sub-action="edit" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("subs.edit"))}</button>
-              <button type="button" class="btn btn-ghost btn-sm" data-sub-action="toggle" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t(sub.enabled ? "subs.pause" : "subs.resume"))}</button>
-              <button type="button" class="btn btn-ghost btn-sm" data-sub-action="rotate-token" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("subs.rotate_token"))}</button>
-              <button type="button" class="btn btn-ghost btn-sm" data-sub-action="rotate-uuids" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("subs.rotate_uuids"))}</button>
-              <button type="button" class="btn btn-danger-outline btn-sm" data-sub-action="delete" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("subs.delete"))}</button>
             </div>
+          </header>
+          <div class="custom-sub-content">
+            <div class="custom-sub-tags">${tagsHtml}</div>
+            <div class="code-box mono custom-sub-url">${escapeHtml(url)}</div>
           </div>
-          <div class="custom-sub-tags">${tagsHtml}</div>
-          <div class="code-box mono" style="font-size:var(--text-sm);word-break:break-all;">${escapeHtml(url)}</div>
+          <footer class="custom-sub-footer">
+            <button type="button" class="btn btn-secondary btn-sm" data-sub-action="edit" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("subs.edit"))}</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-sub-action="toggle" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t(sub.enabled ? "subs.pause" : "subs.resume"))}</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-sub-action="rotate-token" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("subs.rotate_token"))}</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-sub-action="rotate-uuids" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("subs.rotate_uuids"))}</button>
+            <button type="button" class="btn btn-danger-outline btn-sm custom-sub-footer-danger" data-sub-action="delete" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("subs.delete"))}</button>
+          </footer>
         </article>`;
       })
       .join("");

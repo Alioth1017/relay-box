@@ -440,6 +440,8 @@
 
       // Export Format Switcher
       "export.format_aria": "订阅格式",
+      "export.format_label": "导出订阅格式",
+      "export.default_badge": "内置 · 全量",
 
       // Custom Downstream Subscriptions
       "subs.panel_title": "自定义下游订阅（强隔离）",
@@ -918,6 +920,8 @@
 
       // Export Format Switcher
       "export.format_aria": "Subscription format",
+      "export.format_label": "Subscription Format",
+      "export.default_badge": "Built-in · All",
 
       // Custom Downstream Subscriptions
       "subs.panel_title": "Custom Downstream Subscriptions (Isolated)",
