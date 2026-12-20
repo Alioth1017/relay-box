@@ -1608,13 +1608,19 @@ details.danger-disclosure-inline summary {
   flex-wrap: wrap;
 }
 
-.tls-admin-https-box {
-  padding-top: 0.65rem;
+.tls-https-toggles-box {
+  padding-top: 0.7rem;
   border-top: 1px dashed var(--border);
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
+  gap: 0.65rem;
   font-size: var(--text-sm);
+}
+
+.tls-https-toggle-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
 }
 
 .tls-job-box {

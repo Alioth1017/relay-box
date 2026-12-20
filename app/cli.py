@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from app.acme_manager import is_admin_https_active
+from app.acme_manager import is_admin_https_active, is_sub_https_active
 from app.builder import print_summary, sync_once
 from app.settings import (
     get_admin_enabled,
@@ -214,7 +214,7 @@ def run_doctor_checks(
     # Step 3: TLS cert check
     step3_name = _msg("TLS 证书有效期", "TLS certificate validity")
     has_certs = _has_tls_certs(data_dir)
-    scheme = "https" if has_certs else "http"
+    scheme = "https" if is_sub_https_active(data_dir) else "http"
     if has_certs:
         cert_path = data_dir / "certs" / "fullchain.pem"
         proc = subprocess.run(
@@ -511,7 +511,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     pub_path = data_dir / "public_inbound.json"
     if pub_path.is_file():
         pub = json.loads(pub_path.read_text(encoding="utf-8"))
-        scheme = "https" if _has_tls_certs(data_dir) else "http"
+        scheme = "https" if is_sub_https_active(data_dir) else "http"
         print("=== Subscription URL ===")
         print(f"  Public: {scheme}://{pub['domain']}:{pub['sub_port']}/sub/{pub['sub_token']}")
         auth_path = data_dir / "auth.json"
@@ -550,7 +550,7 @@ def cmd_healthcheck(args: argparse.Namespace) -> int:
     if not _tcp_open("127.0.0.1", int(settings["public_vless_port"]), timeout=2.0):
         return 1
 
-    scheme = "https" if _has_tls_certs(data_dir) else "http"
+    scheme = "https" if is_sub_https_active(data_dir) else "http"
     code = _http_status(f"{scheme}://127.0.0.1:{settings['sub_port']}/", insecure=True, timeout=3.0)
     if code != 404:
         return 1

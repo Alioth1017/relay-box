@@ -1099,6 +1099,126 @@ sys.exit(0)
             sub_srv.shutdown()
             sub_srv.server_close()
 
+    def test_sub_https_toggle_export_scheme_and_live_sub_server(self) -> None:
+        if not self.sb_bin.exists():
+            self.skipTest(f"sing-box binary not found at {self.sb_bin}")
+        import app.sub_server as sub_srv_mod
+
+        self._login()
+        us_file = self.data_dir / "us_https.txt"
+        us_file.write_text("anytls://pwus@192.0.2.50:8443?sni=us.example.com&insecure=1#US-TLS\n", encoding="utf-8")
+        settings = {
+            "domain": "relay.mydomain.org",
+            "acme_email": "ops@mydomain.org",
+            "sni": "www.apple.com",
+            "public_vless_port": 20820,
+            "sub_port": 20880,
+            "lan_auto_port": 20810,
+            "lan_auto_remark": "relay-auto",
+            "regions": [
+                {"tag": "us", "remark": "relay-US", "lan_port": 20811, "sub_url": us_file.as_uri(), "protocols": ["anytls"]},
+            ],
+        }
+        code, _, _ = self.client.request("PUT", "/api/settings", {"settings": settings})
+        self.assertEqual(code, 200)
+
+        # Cannot enable sub_https before cert exists
+        code, _, _ = self.client.request("PUT", "/api/tls/auto-renew", {"sub_https": True})
+        self.assertEqual(code, 400)
+
+        # Upload valid cert -> sub_https remains OFF and export remains http://
+        cert_file = self.data_dir / "sub_fullchain.pem"
+        key_file = self.data_dir / "sub_privkey.pem"
+        subprocess.run(
+            [
+                "openssl",
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-keyout",
+                str(key_file),
+                "-out",
+                str(cert_file),
+                "-days",
+                "2",
+                "-subj",
+                "/CN=127.0.0.1",
+            ],
+            check=True,
+            capture_output=True,
+        )
+        code, _, _ = self.client.request(
+            "PUT",
+            "/api/tls/upload",
+            {
+                "fullchain_pem": cert_file.read_text(encoding="utf-8"),
+                "privkey_pem": key_file.read_text(encoding="utf-8"),
+            },
+        )
+        self.assertEqual(code, 200)
+
+        code, tls0, _ = self.client.request("GET", "/api/tls")
+        self.assertEqual(code, 200)
+        self.assertFalse(tls0["sub_https"])
+        self.assertFalse(tls0["sub_https_active"])
+
+        code, exp0, _ = self.client.request("GET", "/api/export")
+        self.assertEqual(code, 200)
+        self.assertTrue(exp0["public_sub_url"].startswith("http://"))
+
+        pub = json.loads((self.data_dir / "public_inbound.json").read_text(encoding="utf-8"))
+        tok = pub["sub_token"]
+        cert_reloader = sub_srv_mod.CertReloader(
+            self.data_dir / "certs" / "fullchain.pem",
+            self.data_dir / "certs" / "privkey.pem",
+            check_interval=0.0,
+            tls_state_path=self.data_dir / "tls_state.json",
+        )
+        reg_reloader = sub_srv_mod.SubRegistryReloader(
+            self.data_dir / "public_inbound.json",
+            self.data_dir,
+            check_interval=0.0,
+        )
+        sub_srv = sub_srv_mod.ReusableThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            sub_srv_mod.make_handler("", self.data_dir / "sub.txt", registry_reloader=reg_reloader),
+            cert_reloader,
+        )
+        port = sub_srv.server_address[1]
+        t = threading.Thread(target=sub_srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            # Plaintext HTTP works while sub_https is OFF
+            self.assertEqual(cli_mod._http_status(f"http://127.0.0.1:{port}/sub/{tok}"), 200)
+
+            # Enable sub_https -> export switches to https:// and live sub_server serves HTTPS
+            code, on_resp, _ = self.client.request("PUT", "/api/tls/auto-renew", {"sub_https": True})
+            self.assertEqual(code, 200, msg=on_resp)
+            self.assertTrue(on_resp["sub_https"])
+            self.assertTrue(on_resp["sub_https_active"])
+            code, exp1, _ = self.client.request("GET", "/api/export")
+            self.assertTrue(exp1["public_sub_url"].startswith("https://"))
+            self.assertEqual(cli_mod._http_status(f"https://127.0.0.1:{port}/sub/{tok}", insecure=True), 200)
+
+            # Backup includes tls_prefs.sub_https
+            code, bk, _ = self.client.request("GET", "/api/backup")
+            self.assertEqual(code, 200)
+            self.assertTrue(bk["tls_prefs"]["sub_https"])
+
+            # Disable sub_https -> export & live sub_server switch back to HTTP
+            code, off_resp, _ = self.client.request("PUT", "/api/tls/auto-renew", {"sub_https": False})
+            self.assertEqual(code, 200, msg=off_resp)
+            self.assertFalse(off_resp["sub_https"])
+            self.assertFalse(off_resp["sub_https_active"])
+            code, exp2, _ = self.client.request("GET", "/api/export")
+            self.assertTrue(exp2["public_sub_url"].startswith("http://"))
+            self.assertEqual(cli_mod._http_status(f"http://127.0.0.1:{port}/sub/{tok}"), 200)
+        finally:
+            sub_srv.shutdown()
+            sub_srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -642,12 +642,21 @@
                   <button type="button" id="btn-tls-issue" class="btn btn-primary btn-sm" disabled data-i18n="tls.issue_btn">一键签发证书</button>
                 </div>
 
-                <div id="tls-admin-https-wrap" class="tls-admin-https-box" hidden>
-                  <label class="checkbox-inline">
-                    <input id="tls-admin-https" type="checkbox">
-                    <span data-i18n="tls.admin_https_label">管理端启用 HTTPS 访问</span>
-                  </label>
-                  <p id="tls-admin-https-hint" class="muted tls-hint"></p>
+                <div id="tls-https-toggles-wrap" class="tls-https-toggles-box" hidden>
+                  <div class="tls-https-toggle-item">
+                    <label class="checkbox-inline">
+                      <input id="tls-sub-https" type="checkbox">
+                      <span data-i18n="tls.sub_https_label">订阅链接启用 HTTPS 访问</span>
+                    </label>
+                    <p id="tls-sub-https-hint" class="muted tls-hint"></p>
+                  </div>
+                  <div class="tls-https-toggle-item">
+                    <label class="checkbox-inline">
+                      <input id="tls-admin-https" type="checkbox">
+                      <span data-i18n="tls.admin_https_label">管理端启用 HTTPS 访问</span>
+                    </label>
+                    <p id="tls-admin-https-hint" class="muted tls-hint"></p>
+                  </div>
                 </div>
 
                 <div id="tls-job-box" class="tls-job-box" hidden>
@@ -692,7 +701,7 @@
                 <div class="panel-head">
                   <div>
                     <h2 data-i18n="tls.upload_title">手动上传 / 粘贴 PEM 证书</h2>
-                    <p class="muted" data-i18n="tls.upload_subtitle">提交前自动校验公私钥配对，写入后订阅服务约 5 秒自动热生效。</p>
+                    <p class="muted" data-i18n="tls.upload_subtitle">提交前自动校验公私钥配对，安装后可按需单独开启订阅或管理端 HTTPS。</p>
                   </div>
                   <button type="submit" class="btn btn-primary btn-sm" data-i18n="tls.upload_submit">校验并安装</button>
                 </div>

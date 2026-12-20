@@ -32,6 +32,7 @@ from app.acme_manager import (
     find_acme_sh,
     has_tls_certs,
     is_placeholder_acme_email,
+    is_sub_https_active,
     load_tls_state,
     parse_alidns_env,
     parse_cert_info,
@@ -114,12 +115,6 @@ def _tcp_open(host: str, port: int, timeout: float = 0.8) -> bool:
             return True
     except OSError:
         return False
-
-
-def _has_tls_certs(data_dir: Path) -> bool:
-    cert = data_dir / "certs" / "fullchain.pem"
-    key = data_dir / "certs" / "privkey.pem"
-    return cert.is_file() and key.is_file() and cert.stat().st_size > 0 and key.stat().st_size > 0
 
 
 def _read_supervisor_pid() -> int | None:
@@ -751,6 +746,7 @@ def make_admin_handler(state: AdminState):
                     "upstreams": upstreams,
                     "cert": cert_info,
                     "cert_warning": cert_warning,
+                    "sub_https": is_sub_https_active(state.data_dir),
                     "tls_auto_renew": bool(tls_state["auto_renew"]),
                     "tls_last_job_state": str(tls_state["last_job"].get("state") or "idle"),
                 },
@@ -1183,7 +1179,7 @@ def make_admin_handler(state: AdminState):
             all_regions = settings["regions"]
             active_regions = [r for r in all_regions if r.get("enabled", True)]
             active_tags = {str(r["tag"]) for r in active_regions}
-            scheme = "https" if _has_tls_certs(state.data_dir) else "http"
+            scheme = "https" if is_sub_https_active(state.data_dir) else "http"
             default_item = self._format_subscription_item(
                 sub_id="default",
                 is_default=True,
@@ -1359,7 +1355,7 @@ def make_admin_handler(state: AdminState):
                         )
                     ) from exc
                 reloaded = _signal_supervisor(signal.SIGUSR1) if enabled else False
-                scheme = "https" if _has_tls_certs(state.data_dir) else "http"
+                scheme = "https" if is_sub_https_active(state.data_dir) else "http"
                 self._send_json(
                     201,
                     {
@@ -1434,7 +1430,7 @@ def make_admin_handler(state: AdminState):
                         )
                     ) from exc
                 reloaded = _signal_supervisor(signal.SIGUSR1) if res.changed else False
-                scheme = "https" if _has_tls_certs(state.data_dir) else "http"
+                scheme = "https" if is_sub_https_active(state.data_dir) else "http"
                 self._send_json(
                     200,
                     {
@@ -1623,12 +1619,14 @@ def make_admin_handler(state: AdminState):
             ali_key, ali_secret, configured = parse_alidns_env(state.data_dir)
             domain = ""
             acme_email = ""
+            sub_port = 20880
             settings_path = state.data_dir / "settings.json"
             if settings_path.is_file():
                 try:
                     s = load_settings(settings_path)
                     domain = str(s["domain"])
                     acme_email = str(s["acme_email"])
+                    sub_port = int(s["sub_port"])
                 except Exception:
                     pass
 
@@ -1658,6 +1656,9 @@ def make_admin_handler(state: AdminState):
                     "renew_before_days": tls_state["renew_before_days"],
                     "ca": tls_state["ca"],
                     "wildcard": tls_state["wildcard"],
+                    "sub_https": bool(tls_state["sub_https"]),
+                    "sub_https_active": is_sub_https_active(state.data_dir),
+                    "sub_port": sub_port,
                     "admin_https": bool(tls_state["admin_https"]),
                     "admin_https_active": bool(self.server.is_tls_active()),
                     "admin_port": int(self.server.server_address[1]),
@@ -1697,6 +1698,7 @@ def make_admin_handler(state: AdminState):
             renew_before_days = body.get("renew_before_days") if "renew_before_days" in body else None
             ca = body.get("ca") if "ca" in body else None
             wildcard = body.get("wildcard") if "wildcard" in body else None
+            sub_https = body.get("sub_https") if "sub_https" in body else None
             admin_https = body.get("admin_https") if "admin_https" in body else None
             st = update_auto_renew_config(
                 state.data_dir,
@@ -1704,6 +1706,7 @@ def make_admin_handler(state: AdminState):
                 renew_before_days=renew_before_days,
                 ca=ca,
                 wildcard=wildcard,
+                sub_https=sub_https,
                 admin_https=admin_https,
             )
             if admin_https is not None:
@@ -1718,6 +1721,8 @@ def make_admin_handler(state: AdminState):
                     "renew_before_days": st["renew_before_days"],
                     "ca": st["ca"],
                     "wildcard": st["wildcard"],
+                    "sub_https": bool(st["sub_https"]),
+                    "sub_https_active": is_sub_https_active(state.data_dir),
                     "admin_https": bool(st["admin_https"]),
                     "admin_https_active": bool(active),
                     "admin_port": int(self.server.server_address[1]),
@@ -1817,8 +1822,8 @@ def make_admin_handler(state: AdminState):
                         "ok": True,
                         "cert": _parse_cert_info(state.data_dir),
                         "message": self._msg(
-                            "证书已校验并写入，订阅服务将在约 5 秒内自动热生效",
-                            "Certificate verified and installed; sub_server will hot-reload within ~5 seconds",
+                            "证书已校验并安装，可在下方按需单独开启订阅链接 HTTPS 或管理端 HTTPS",
+                            "Certificate verified and installed; you can now independently enable HTTPS for subscriptions or the Admin Console below",
                         ),
                     },
                 )
@@ -1980,6 +1985,7 @@ def make_admin_handler(state: AdminState):
                     "renew_before_days": int(tls_st["renew_before_days"]),
                     "ca": str(tls_st["ca"]),
                     "wildcard": bool(tls_st["wildcard"]),
+                    "sub_https": bool(tls_st["sub_https"]),
                     "admin_https": bool(tls_st["admin_https"]),
                     "acme_email": str(tls_st.get("acme_email") or ""),
                 },
@@ -2141,6 +2147,12 @@ def make_admin_handler(state: AdminState):
                             wildcard=raw_prefs.get("wildcard")
                             if isinstance(raw_prefs.get("wildcard"), bool)
                             else None,
+                            sub_https=(
+                                bool(raw_prefs["sub_https"])
+                                if isinstance(raw_prefs.get("sub_https"), bool)
+                                and has_tls_certs(state.data_dir)
+                                else None
+                            ),
                             admin_https=(
                                 bool(raw_prefs["admin_https"])
                                 if isinstance(raw_prefs.get("admin_https"), bool)

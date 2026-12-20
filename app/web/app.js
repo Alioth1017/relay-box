@@ -406,8 +406,9 @@
 
     if (data.cert?.installed) {
       const d = data.cert.days_left;
+      const subProto = data.sub_https ? "HTTPS" : "HTTP";
       $("#kpi-cert").textContent = d !== null ? t("dashboard.kpi_cert_days", { days: d }) : t("dashboard.kpi_cert_installed");
-      $("#kpi-cert-detail").textContent = `HTTPS · ${data.cert.not_after || ""}`;
+      $("#kpi-cert-detail").textContent = `${subProto} · ${data.cert.not_after || ""}`;
     } else {
       $("#kpi-cert").textContent = "HTTP";
       $("#kpi-cert-detail").textContent = t("dashboard.kpi_cert_none");
@@ -479,7 +480,7 @@
     $("#topo-lan-port").textContent = autoPortObj ? `:${autoPortObj.port}+` : ":20810+";
     $("#topo-pub-port").textContent = pubPortObj ? `:${pubPortObj.port}` : ":20820";
     $("#topo-regions").textContent = `${data.region_count || 0}`;
-    $("#topo-sub-mode").textContent = data.cert?.installed ? "HTTPS" : "HTTP";
+    $("#topo-sub-mode").textContent = data.sub_https ? "HTTPS" : "HTTP";
 
     // Upstreams table
     const upstreams = data.upstreams || [];
@@ -1142,8 +1143,10 @@
     const cert = data.cert || {};
     const dl = $("#tls-cert-details");
     if (cert.installed) {
+      const subHttpsOn = Boolean(data.sub_https_active);
       dl.innerHTML = `
-        <dt>${escapeHtml(t("tls.detail_status"))}</dt><dd><span class="badge badge-ok">${escapeHtml(t("tls.detail_https_on"))}</span> ${cert.days_left !== null ? escapeHtml(t("tls.detail_days_left", { days: cert.days_left })) : ""}</dd>
+        <dt>${escapeHtml(t("tls.detail_status"))}</dt><dd><span class="badge badge-ok">${escapeHtml(t("tls.detail_cert_installed"))}</span> ${cert.days_left !== null ? escapeHtml(t("tls.detail_days_left", { days: cert.days_left })) : ""}</dd>
+        <dt>${escapeHtml(t("tls.detail_sub_proto"))}</dt><dd><span class="badge ${subHttpsOn ? "badge-ok" : "badge-warn"}">${subHttpsOn ? "HTTPS" : "HTTP"}</span></dd>
         <dt>Subject</dt><dd class="mono">${escapeHtml(cert.subject || "-")}</dd>
         <dt>Issuer</dt><dd class="mono">${escapeHtml(cert.issuer || "-")}</dd>
         <dt>${escapeHtml(t("tls.detail_acme_email"))}</dt><dd class="mono">${escapeHtml(data.acme_email || "-")}</dd>
@@ -1235,19 +1238,28 @@
       issueBtn.textContent = cert.installed ? t("tls.renew_btn") : t("tls.issue_btn");
     }
 
-    const adminHttpsWrap = $("#tls-admin-https-wrap");
+    const httpsTogglesWrap = $("#tls-https-toggles-wrap");
+    const subHttpsInput = $("#tls-sub-https");
+    const subHttpsHint = $("#tls-sub-https-hint");
     const adminHttpsInput = $("#tls-admin-https");
     const adminHttpsHint = $("#tls-admin-https-hint");
     const certReady = Boolean(cert.installed && !cert.error);
-    adminHttpsWrap.hidden = !certReady;
+    httpsTogglesWrap.hidden = !certReady;
     if (certReady) {
-      const enabled = Boolean(data.admin_https);
-      const port = data.admin_port || window.location.port || 20890;
       const host = data.domain || window.location.hostname;
-      adminHttpsInput.checked = enabled;
-      adminHttpsHint.textContent = enabled
-        ? t("tls.admin_https_hint_on", { host, port })
-        : t("tls.admin_https_hint_off", { port });
+      const subEnabled = Boolean(data.sub_https);
+      const subPort = data.sub_port || 20880;
+      subHttpsInput.checked = subEnabled;
+      subHttpsHint.textContent = subEnabled
+        ? t("tls.sub_https_hint_on", { host, port: subPort })
+        : t("tls.sub_https_hint_off", { port: subPort });
+
+      const adminEnabled = Boolean(data.admin_https);
+      const adminPort = data.admin_port || window.location.port || 20890;
+      adminHttpsInput.checked = adminEnabled;
+      adminHttpsHint.textContent = adminEnabled
+        ? t("tls.admin_https_hint_on", { host, port: adminPort })
+        : t("tls.admin_https_hint_off", { port: adminPort });
     }
 
     const jobBox = $("#tls-job-box");
@@ -2148,6 +2160,36 @@
         { auto_renew: enabled },
         enabled ? t("tls.auto_renew_saved_on", { days }) : t("tls.auto_renew_saved_off")
       );
+    });
+    $("#tls-sub-https").addEventListener("change", async () => {
+      const input = $("#tls-sub-https");
+      const enable = input.checked;
+      const host = state.lastTls?.domain || window.location.hostname;
+      const port = state.lastTls?.sub_port || 20880;
+      const confirmed = await confirmAction(
+        enable ? t("tls.sub_https_confirm_on_title") : t("tls.sub_https_confirm_off_title"),
+        enable
+          ? t("tls.sub_https_confirm_on_body", { host, port })
+          : t("tls.sub_https_confirm_off_body", { port })
+      );
+      if (!confirmed) {
+        input.checked = !enable;
+        return;
+      }
+      input.disabled = true;
+      try {
+        await api("/api/tls/auto-renew", {
+          method: "PUT",
+          body: { sub_https: enable },
+        });
+        showToast(enable ? t("tls.sub_https_saved_on") : t("tls.sub_https_saved_off"), "ok");
+        await Promise.all([loadTls(), loadStatus(), loadExport()]);
+      } catch (err) {
+        input.checked = !enable;
+        showToast(err.message, "error");
+      } finally {
+        input.disabled = false;
+      }
     });
     $("#tls-admin-https").addEventListener("change", async () => {
       const input = $("#tls-admin-https");

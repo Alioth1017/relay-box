@@ -1061,6 +1061,59 @@ sys.exit(0)
             self.assertFalse(st_off["admin_https"])
             self.assertFalse(acme_mod.is_admin_https_active(data_dir))
 
+    def test_sub_https_requires_valid_cert_and_reloader_toggle(self) -> None:
+        from app.sub_server import CertReloader
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            self.assertFalse(acme_mod.is_sub_https_active(data_dir))
+            with self.assertRaises(ValueError):
+                acme_mod.update_auto_renew_config(data_dir, sub_https=True)
+
+            certs = data_dir / "certs"
+            certs.mkdir()
+            subprocess.run(
+                [
+                    "openssl",
+                    "req",
+                    "-x509",
+                    "-newkey",
+                    "rsa:2048",
+                    "-nodes",
+                    "-keyout",
+                    str(certs / "privkey.pem"),
+                    "-out",
+                    str(certs / "fullchain.pem"),
+                    "-days",
+                    "2",
+                    "-subj",
+                    "/CN=relay.mydomain.org",
+                ],
+                check=True,
+                capture_output=True,
+            )
+            # Default remains HTTP even after certs exist
+            self.assertFalse(acme_mod.is_sub_https_active(data_dir))
+            reloader = CertReloader(
+                certs / "fullchain.pem",
+                certs / "privkey.pem",
+                check_interval=0.0,
+                tls_state_path=data_dir / "tls_state.json",
+            )
+            self.assertIsNone(reloader.get_context())
+
+            # Enabling sub_https activates SSLContext dynamically
+            st_on = acme_mod.update_auto_renew_config(data_dir, sub_https=True)
+            self.assertTrue(st_on["sub_https"])
+            self.assertTrue(acme_mod.is_sub_https_active(data_dir))
+            self.assertIsNotNone(reloader.get_context())
+
+            # Disabling sub_https reverts to HTTP dynamically
+            st_off = acme_mod.update_auto_renew_config(data_dir, sub_https=False)
+            self.assertFalse(st_off["sub_https"])
+            self.assertFalse(acme_mod.is_sub_https_active(data_dir))
+            self.assertIsNone(reloader.get_context())
+
     def test_probe_alidns_zone_parses_aliyun_errors(self) -> None:
         import io
         import urllib.error

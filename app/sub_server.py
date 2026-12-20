@@ -52,15 +52,38 @@ def build_ssl_context(cert_path: Path, key_path: Path) -> ssl.SSLContext | None:
 class CertReloader:
     """Thread-safe lazy TLS certificate reloader triggered by file (mtime_ns, size) changes."""
 
-    def __init__(self, cert_path: Path, key_path: Path, check_interval: float = 5.0) -> None:
+    def __init__(
+        self,
+        cert_path: Path,
+        key_path: Path,
+        check_interval: float = 5.0,
+        *,
+        tls_state_path: Path | None = None,
+    ) -> None:
         self.cert_path = cert_path
         self.key_path = key_path
+        self.tls_state_path = tls_state_path
         self.check_interval = check_interval
         self._lock = threading.Lock()
         self._last_check = 0.0
-        self._last_sig: tuple[tuple[int, int] | None, tuple[int, int] | None] = (None, None)
+        self._last_sig: tuple[tuple[int, int] | None, tuple[int, int] | None, tuple[int, int] | None] = (
+            None,
+            None,
+            None,
+        )
         self._ssl_context: ssl.SSLContext | None = None
         self.refresh(force=True)
+
+    def _is_sub_https_enabled(self) -> bool:
+        if self.tls_state_path is None:
+            return True
+        if not self.tls_state_path.is_file():
+            return False
+        try:
+            raw = json.loads(self.tls_state_path.read_text(encoding="utf-8"))
+            return bool(isinstance(raw, dict) and raw.get("sub_https", False))
+        except (OSError, json.JSONDecodeError):
+            return False
 
     def refresh(self, *, force: bool = False) -> ssl.SSLContext | None:
         now = time.monotonic()
@@ -73,9 +96,17 @@ class CertReloader:
                 return self._ssl_context
             self._last_check = now
 
-            sig = (_file_sig(self.cert_path), _file_sig(self.key_path))
+            state_sig = _file_sig(self.tls_state_path) if self.tls_state_path is not None else None
+            sig = (_file_sig(self.cert_path), _file_sig(self.key_path), state_sig)
             if sig == self._last_sig and not force:
                 return self._ssl_context
+
+            if not self._is_sub_https_enabled():
+                if self._ssl_context is not None:
+                    print("[sub_server] Subscription HTTPS disabled; switching to HTTP mode", flush=True)
+                self._ssl_context = None
+                self._last_sig = sig
+                return None
 
             if sig[0] is None or sig[1] is None:
                 if self._ssl_context is not None:
@@ -127,13 +158,21 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
         ssl_context = self.cert_reloader.get_context()
         if ssl_context is not None:
             try:
-                request = ssl_context.wrap_socket(request, server_side=True)
+                wrapped = ssl_context.wrap_socket(request, server_side=True)
             except (ssl.SSLError, OSError):
                 try:
                     request.close()
                 except OSError:
                     pass
                 return
+            try:
+                super().finish_request(wrapped, client_address)
+            finally:
+                try:
+                    wrapped.close()
+                except OSError:
+                    pass
+            return
         super().finish_request(request, client_address)
 
 
@@ -294,7 +333,7 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=None, help="Override listen port")
     parser.add_argument("--cert", type=Path, default=None, help="Override TLS fullchain certificate path")
     parser.add_argument("--key", type=Path, default=None, help="Override TLS private key path")
-    parser.add_argument("--check-interval", type=float, default=5.0, help="TLS cert reload check interval (s)")
+    parser.add_argument("--check-interval", type=float, default=2.0, help="TLS cert/toggle reload check interval (s)")
     args = parser.parse_args()
 
     data_dir = get_data_dir(args.data_dir)
@@ -302,10 +341,16 @@ def main() -> int:
     sub_path = data_dir / "sub.txt"
     cert_path = args.cert or (data_dir / "certs" / "fullchain.pem")
     key_path = args.key or (data_dir / "certs" / "privkey.pem")
+    tls_state_path = data_dir / "tls_state.json"
 
     default_port, token = load_sub_settings(public_inbound_path)
     listen_port = args.port if args.port is not None else default_port
-    cert_reloader = CertReloader(cert_path, key_path, check_interval=args.check_interval)
+    cert_reloader = CertReloader(
+        cert_path,
+        key_path,
+        check_interval=args.check_interval,
+        tls_state_path=tls_state_path,
+    )
     registry_reloader = SubRegistryReloader(public_inbound_path, data_dir)
     expected_path = f"/sub/{token}"
 
@@ -316,6 +361,8 @@ def main() -> int:
     )
     if cert_reloader.get_context() is not None:
         print(f"[sub_server] Listening on https://0.0.0.0:{listen_port} (TLS enabled, auto-reload on)", flush=True)
+    elif cert_path.is_file() and key_path.is_file():
+        print(f"[sub_server] Listening on http://0.0.0.0:{listen_port} (TLS disabled: sub_https=false)", flush=True)
     else:
         print(f"[sub_server] Listening on http://0.0.0.0:{listen_port} (TLS pending: watching {cert_path})", flush=True)
 
