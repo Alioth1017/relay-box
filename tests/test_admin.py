@@ -675,6 +675,248 @@ sys.exit(0)
 
         self.assertEqual(cli_mod._http_status(f"http://127.0.0.1:{port}/api/me"), 200)
 
+    def test_admin_password_change_api(self) -> None:
+        self._login()
+        old_cookie = self.client.cookie
+        old_csrf = self.client.csrf
+
+        code, _, _ = self.client.request(
+            "POST",
+            "/api/admin/password",
+            {"current_password": "wrong-password", "new_password": "newPassword123"},
+        )
+        self.assertEqual(code, 403)
+
+        code, _, _ = self.client.request(
+            "POST",
+            "/api/admin/password",
+            {"current_password": self.initial_pw, "new_password": "short"},
+        )
+        self.assertEqual(code, 400)
+
+        code, resp, headers = self.client.request(
+            "POST",
+            "/api/admin/password",
+            {"current_password": self.initial_pw, "new_password": "newPassword123"},
+        )
+        self.assertEqual(code, 200, msg=resp)
+        self.assertTrue(resp["ok"])
+        self.assertTrue(resp.get("csrf_token"))
+        self.assertNotEqual(headers.get("Set-Cookie", ""), "")
+
+        # Old session cookie is invalidated
+        old_req = urllib.request.Request(
+            f"{self.client.base_url}/api/status",
+            headers={"Cookie": old_cookie, "X-CSRF-Token": old_csrf},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(old_req, timeout=5)
+        self.assertEqual(ctx.exception.code, 401)
+        ctx.exception.close()
+
+        # New session works; old password rejected; new password accepted
+        code, _, _ = self.client.request("GET", "/api/status")
+        self.assertEqual(code, 200)
+        code, _, _ = self.client.request("POST", "/api/login", {"password": self.initial_pw})
+        self.assertEqual(code, 401)
+        code, _, _ = self.client.request("POST", "/api/login", {"password": "newPassword123"})
+        self.assertEqual(code, 200)
+
+    def test_config_preview_reload_probe_and_multiformat_export(self) -> None:
+        if not self.sb_bin.exists():
+            self.skipTest(f"sing-box binary not found at {self.sb_bin}")
+        import app.admin_server as admin_srv_mod
+        import app.sub_server as sub_srv_mod
+        import http.client
+
+        self._login()
+        sub_file = self.data_dir / "multi.txt"
+        sub_file.write_text(
+            "anytls://supersecretpw@192.0.2.21:8443?sni=us.example.com&insecure=1#US-Main\n",
+            encoding="utf-8",
+        )
+        settings_payload = {
+            "domain": "relay.mydomain.org",
+            "acme_email": "ops@mydomain.org",
+            "sni": "www.apple.com",
+            "public_vless_port": 20820,
+            "sub_port": 20880,
+            "lan_auto_port": 20810,
+            "lan_auto_remark": "relay-auto",
+            "sync_interval_minutes": 30,
+            "regions": [
+                {
+                    "tag": "us",
+                    "enabled": True,
+                    "remark": "relay-US",
+                    "lan_port": 20811,
+                    "sub_url": sub_file.as_uri(),
+                    "protocols": ["anytls"],
+                },
+                {
+                    "tag": "jp",
+                    "enabled": False,
+                    "remark": "relay-JP",
+                    "lan_port": 20812,
+                    "sub_url": sub_file.as_uri(),
+                    "protocols": ["anytls"],
+                },
+            ],
+        }
+        code, saved, _ = self.client.request("PUT", "/api/settings", {"settings": settings_payload})
+        self.assertEqual(code, 200, msg=saved)
+        self.assertEqual([r["tag"] for r in saved["regions_synced"]], ["us"])
+
+        # Status includes new metadata and enabled_region_count == 1
+        code, status, _ = self.client.request("GET", "/api/status")
+        self.assertEqual(code, 200)
+        self.assertEqual(status["region_count"], 2)
+        self.assertEqual(status["enabled_region_count"], 1)
+        self.assertEqual(status["sync_interval_minutes"], 30)
+        self.assertIn("cert_warning", status)
+        self.assertIn("tls_auto_renew", status)
+
+        # Config preview redacts all secrets
+        code, preview, _ = self.client.request("GET", "/api/config/preview")
+        self.assertEqual(code, 200, msg=preview)
+        self.assertTrue(preview["ready"])
+        cfg_text = preview["config_json"]
+        self.assertIn("<redacted>", cfg_text)
+        self.assertNotIn("supersecretpw", cfg_text)
+        pub = json.loads((self.data_dir / "public_inbound.json").read_text(encoding="utf-8"))
+        self.assertNotIn(pub["private_key"], cfg_text)
+        self.assertNotIn(pub["short_id"], cfg_text)
+
+        # Reload signals supervisor
+        with mock.patch.object(admin_srv_mod, "_signal_supervisor", return_value=True) as sig_mock:
+            code, rel, _ = self.client.request("POST", "/api/reload", {"full": False})
+            self.assertEqual(code, 200)
+            self.assertTrue(rel["signaled"])
+            sig_mock.assert_called_once()
+
+        # Probe passes credentials via stdin (not argv) and parses latency/egress IP
+        mock_proc = mock.Mock(returncode=0, stdout="198.51.100.42\n", stderr="")
+        with mock.patch.object(admin_srv_mod.subprocess, "run", return_value=mock_proc) as run_mock:
+            code, probed, _ = self.client.request("POST", "/api/probe", {"tags": ["us"]})
+            self.assertEqual(code, 200, msg=probed)
+            self.assertTrue(probed["results"]["us"]["ok"])
+            self.assertEqual(probed["results"]["us"]["egress_ip"], "198.51.100.42")
+            argv = run_mock.call_args[0][0]
+            self.assertEqual(argv, ["curl", "-K", "-"])
+            stdin_cfg = run_mock.call_args.kwargs.get("input", "")
+            self.assertIn("proxy-user =", stdin_cfg)
+
+        # Export includes multi-format URLs and excludes paused jp region
+        code, exp, _ = self.client.request("GET", "/api/export")
+        self.assertEqual(code, 200, msg=exp)
+        self.assertEqual(set(exp["public_sub_urls"].keys()), {"v2rayn", "clash", "singbox"})
+        self.assertTrue(exp["public_sub_urls"]["clash"].endswith("?format=clash"))
+        self.assertTrue(exp["public_sub_urls"]["singbox"].endswith("?format=singbox"))
+        self.assertEqual([p["tag"] for p in exp["lan_proxies"]], ["auto", "us"])
+
+        # sub_server serves ?format=clash, ?format=singbox, default, and 400 on unknown format
+        sub_handler = sub_srv_mod.make_handler("/sub/testtok", self.data_dir / "sub.txt")
+        reloader = sub_srv_mod.CertReloader(
+            self.data_dir / "certs" / "fullchain.pem",
+            self.data_dir / "certs" / "privkey.pem",
+        )
+        sub_srv = sub_srv_mod.ReusableThreadingHTTPServer(("127.0.0.1", 0), sub_handler, reloader)
+        sub_port = sub_srv.server_address[1]
+        t = threading.Thread(target=sub_srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            for query, expect_code, expect_ct in (
+                ("", 200, "text/plain"),
+                ("?format=clash", 200, "text/yaml"),
+                ("?format=singbox", 200, "application/json"),
+                ("?format=unknown", 400, ""),
+            ):
+                conn = http.client.HTTPConnection("127.0.0.1", sub_port, timeout=5)
+                try:
+                    conn.request("GET", f"/sub/testtok{query}")
+                    r = conn.getresponse()
+                    r.read()
+                    self.assertEqual(r.status, expect_code, msg=query)
+                    if expect_ct:
+                        self.assertIn(expect_ct, r.getheader("Content-Type", ""))
+                finally:
+                    conn.close()
+        finally:
+            sub_srv.shutdown()
+            sub_srv.server_close()
+
+    def test_backup_restore_rollback_and_acme_email_persistence(self) -> None:
+        if not self.sb_bin.exists():
+            self.skipTest(f"sing-box binary not found at {self.sb_bin}")
+
+        self._login()
+        sub_file = self.data_dir / "bk.txt"
+        sub_file.write_text(
+            "anytls://bkpw@192.0.2.30:8443?sni=us.example.com&insecure=1#US-BK\n",
+            encoding="utf-8",
+        )
+        orig_settings = {
+            "domain": "relay.mydomain.org",
+            "acme_email": "persist@mydomain.org",
+            "sni": "www.apple.com",
+            "public_vless_port": 20820,
+            "sub_port": 20880,
+            "lan_auto_port": 20810,
+            "lan_auto_remark": "relay-auto",
+            "regions": [
+                {
+                    "tag": "us",
+                    "remark": "relay-US",
+                    "lan_port": 20811,
+                    "sub_url": sub_file.as_uri(),
+                    "protocols": ["anytls"],
+                }
+            ],
+        }
+        code, _, _ = self.client.request("PUT", "/api/settings", {"settings": orig_settings})
+        self.assertEqual(code, 200)
+        self.assertEqual(acme_mod.load_tls_state(self.data_dir)["acme_email"], "persist@mydomain.org")
+
+        # Export backup
+        code, backup, headers = self.client.request("GET", "/api/backup")
+        self.assertEqual(code, 200, msg=backup)
+        self.assertEqual(backup["schema_version"], 1)
+        self.assertIn("relay-box-backup.json", headers.get("Content-Disposition", ""))
+        self.assertEqual(backup["tls_prefs"]["acme_email"], "persist@mydomain.org")
+
+        # Restore invalid backup (missing sub file) rolls back cleanly
+        bad_backup = json.loads(json.dumps(backup))
+        bad_backup["settings"]["domain"] = "broken.mydomain.org"
+        bad_backup["settings"]["regions"][0]["sub_url"] = (self.data_dir / "nope.txt").as_uri()
+        code, _, _ = self.client.request("POST", "/api/backup/restore", {"backup": bad_backup})
+        self.assertEqual(code, 400)
+        persisted = json.loads((self.data_dir / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(persisted["domain"], "relay.mydomain.org")
+
+        # Restore valid backup succeeds
+        code, restored, _ = self.client.request("POST", "/api/backup/restore", {"backup": backup})
+        self.assertEqual(code, 200, msg=restored)
+        self.assertTrue(restored["ok"])
+
+        # Simulate settings.json losing acme_email -> fresh server still returns mirrored email
+        reset_settings = json.loads((self.data_dir / "settings.json").read_text(encoding="utf-8"))
+        reset_settings["acme_email"] = "admin@example.com"
+        (self.data_dir / "settings.json").write_text(json.dumps(reset_settings), encoding="utf-8")
+
+        srv2 = create_server(self.data_dir, self.sb_bin, host="127.0.0.1", port=0)
+        t2 = threading.Thread(target=srv2.serve_forever, daemon=True)
+        t2.start()
+        try:
+            c2 = _AdminClient(f"http://127.0.0.1:{srv2.server_address[1]}")
+            code, login2, _ = c2.request("POST", "/api/login", {"password": self.initial_pw})
+            self.assertEqual(code, 200, msg=login2)
+            code, tls2, _ = c2.request("GET", "/api/tls")
+            self.assertEqual(code, 200, msg=tls2)
+            self.assertEqual(tls2["acme_email"], "persist@mydomain.org")
+        finally:
+            srv2.shutdown()
+            srv2.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

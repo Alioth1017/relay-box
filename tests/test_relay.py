@@ -1086,5 +1086,172 @@ sys.exit(0)
         )
 
 
+class TestUXUpgradesCore(unittest.TestCase):
+    def test_disabled_region_validation_and_ip_email_fallback(self) -> None:
+        from app.settings import validate_settings_dict
+
+        base = {
+            "domain": "192.168.1.50",
+            "acme_email": "",
+            "sni": "www.apple.com",
+            "public_vless_port": 20820,
+            "sub_port": 20880,
+            "lan_auto_port": 20810,
+            "lan_auto_remark": "relay-auto",
+            "regions": [
+                {
+                    "tag": "us",
+                    "enabled": True,
+                    "remark": "relay-US",
+                    "lan_port": 20811,
+                    "sub_url": "https://example.org/us",
+                    "protocols": ["anytls"],
+                },
+                {
+                    "tag": "jp",
+                    "enabled": False,
+                    "remark": "relay-JP",
+                    "lan_port": 20812,
+                    "sub_url": "https://example.org/jp",
+                    "protocols": ["anytls"],
+                },
+            ],
+        }
+        validated = validate_settings_dict(base)
+        self.assertEqual(validated["acme_email"], "admin@example.com")
+        self.assertTrue(validated["regions"][0]["enabled"])
+        self.assertFalse(validated["regions"][1]["enabled"])
+
+        all_disabled = json.loads(json.dumps(base))
+        all_disabled["regions"][0]["enabled"] = False
+        with self.assertRaises(ValueError):
+            validate_settings_dict(all_disabled)
+
+        bad_enabled = json.loads(json.dumps(base))
+        bad_enabled["regions"][0]["enabled"] = "yes"
+        with self.assertRaises(ValueError):
+            validate_settings_dict(bad_enabled)
+
+    def test_acme_email_tls_state_persistence_and_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            st = acme_mod.update_auto_renew_config(data_dir, acme_email="ops@mydomain.org")
+            self.assertEqual(st["acme_email"], "ops@mydomain.org")
+
+            # settings.json has placeholder -> falls back to tls_state.json
+            (data_dir / "settings.json").write_text(
+                json.dumps(
+                    {
+                        "domain": "relay.mydomain.org",
+                        "acme_email": "admin@example.com",
+                        "sni": "www.apple.com",
+                        "public_vless_port": 20820,
+                        "sub_port": 20880,
+                        "lan_auto_port": 20810,
+                        "lan_auto_remark": "relay-auto",
+                        "regions": [
+                            {
+                                "tag": "us",
+                                "remark": "relay-US",
+                                "lan_port": 20811,
+                                "sub_url": "https://example.org/us",
+                                "protocols": ["anytls"],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            domain, email = acme_mod._load_domain_and_email(data_dir)
+            self.assertEqual(domain, "relay.mydomain.org")
+            self.assertEqual(email, "ops@mydomain.org")
+
+            # settings.json has new non-placeholder email -> mirrored back to tls_state.json
+            settings_data = json.loads((data_dir / "settings.json").read_text(encoding="utf-8"))
+            settings_data["acme_email"] = "new@mydomain.org"
+            (data_dir / "settings.json").write_text(json.dumps(settings_data), encoding="utf-8")
+            _, email2 = acme_mod._load_domain_and_email(data_dir)
+            self.assertEqual(email2, "new@mydomain.org")
+            self.assertEqual(acme_mod.load_tls_state(data_dir)["acme_email"], "new@mydomain.org")
+
+    def test_multi_format_subscriptions_clash_and_singbox(self) -> None:
+        import base64
+        import yaml
+        from app.builder import build_clash_yaml_subscription, build_singbox_json_subscription
+        from app.settings import get_sing_box_bin
+
+        valid_pub_key = base64.urlsafe_b64encode(bytes(range(32))).decode("ascii").rstrip("=")
+        public_cfg = {
+            "domain": "relay.mydomain.org",
+            "vless_port": 20820,
+            "sni": "www.apple.com",
+            "public_key": valid_pub_key,
+            "short_id": "1a2b3c4d",
+            "users": {
+                "auto": "11111111-1111-4111-8111-111111111111",
+                "us": "22222222-2222-4222-8222-222222222222",
+            },
+        }
+        settings = {"lan_auto_remark": "relay-auto"}
+        regions = [{"tag": "us", "remark": "relay-US"}]
+
+        clash_text = build_clash_yaml_subscription(public_cfg, settings, regions)
+        clash_doc = yaml.safe_load(clash_text)
+        self.assertEqual(len(clash_doc["proxies"]), 2)
+        self.assertEqual(clash_doc["proxies"][0]["type"], "vless")
+        self.assertEqual(clash_doc["proxies"][0]["reality-opts"]["short-id"], "1a2b3c4d")
+        self.assertEqual(clash_doc["proxy-groups"][0]["name"], "RELAY")
+
+        sb_text = build_singbox_json_subscription(public_cfg, settings, regions)
+        sb_doc = json.loads(sb_text)
+        self.assertEqual(sb_doc["route"]["default_domain_resolver"], "local-dns")
+        sb_bin = get_sing_box_bin()
+        if sb_bin.exists():
+            with tempfile.TemporaryDirectory() as tmp:
+                cfg_path = Path(tmp) / "client.json"
+                cfg_path.write_text(sb_text, encoding="utf-8")
+                proc = subprocess.run(
+                    [str(sb_bin), "check", "-c", str(cfg_path)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, msg=f"{proc.stdout}{proc.stderr}")
+
+    def test_change_admin_password_flow(self) -> None:
+        from app.admin_auth import (
+            ADMIN_PASSWORD_FILE,
+            change_admin_password,
+            ensure_admin_credentials,
+            verify_password,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            with mock.patch.dict(os.environ, {"ADMIN_PASSWORD": ""}, clear=False):
+                creds = ensure_admin_credentials(data_dir)
+                old_secret = creds["session_secret"]
+                pw_file = data_dir / ADMIN_PASSWORD_FILE
+                self.assertTrue(pw_file.is_file())
+                initial_pw = pw_file.read_text(encoding="utf-8").strip()
+
+                with self.assertRaises(PermissionError):
+                    change_admin_password(data_dir, "wrong-password", "newStrongPw1")
+                with self.assertRaises(ValueError):
+                    change_admin_password(data_dir, initial_pw, "short")
+                with self.assertRaises(ValueError):
+                    change_admin_password(data_dir, initial_pw, "  paddedpw123  ")
+
+                new_secret = change_admin_password(data_dir, initial_pw, "newStrongPw1")
+                self.assertNotEqual(new_secret, old_secret)
+                self.assertFalse(pw_file.exists())
+                self.assertFalse(verify_password(data_dir, initial_pw))
+                self.assertTrue(verify_password(data_dir, "newStrongPw1"))
+
+            with mock.patch.dict(os.environ, {"ADMIN_PASSWORD": "env-locked-password"}, clear=False):
+                with self.assertRaises(ValueError):
+                    change_admin_password(data_dir, "env-locked-password", "anotherStrong1")
+
+
 if __name__ == "__main__":
     unittest.main()

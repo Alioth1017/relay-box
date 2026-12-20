@@ -173,7 +173,16 @@
         <section id="tab-dashboard" class="tab-panel active" aria-labelledby="heading-dashboard">
           <div class="section-head">
             <h1 id="heading-dashboard" data-i18n="dashboard.title">概览仪表盘</h1>
-            <button type="button" id="btn-refresh-status" class="btn btn-secondary btn-sm" data-i18n="dashboard.refresh">刷新状态</button>
+            <div class="head-actions">
+              <button type="button" id="btn-view-config" class="btn btn-secondary btn-sm" data-i18n="dashboard.view_config">查看配置</button>
+              <button type="button" id="btn-reload-core" class="btn btn-secondary btn-sm" data-i18n="dashboard.reload_core">重载核心</button>
+              <button type="button" id="btn-refresh-status" class="btn btn-secondary btn-sm" data-i18n="dashboard.refresh">刷新状态</button>
+            </div>
+          </div>
+
+          <div id="cert-expiry-alert" class="callout callout-warn inline-alert-row" hidden>
+            <span id="cert-expiry-alert-text"></span>
+            <button type="button" id="btn-cert-alert-goto-tls" class="btn btn-secondary btn-sm" data-i18n="dashboard.cert_alert_cta">查看证书</button>
           </div>
 
           <div class="metric-strip">
@@ -203,8 +212,11 @@
             <div class="dashboard-col">
               <div class="panel">
                 <div class="panel-head">
-                  <h2 data-i18n="dashboard.upstreams_title">当前生效上游节点</h2>
-                  <span class="muted tabular" id="upstreams-count" data-i18n="dashboard.upstreams_count" data-i18n-vars='{"count":0}'>0 个地区</span>
+                  <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;">
+                    <h2 data-i18n="dashboard.upstreams_title">当前生效上游节点</h2>
+                    <span class="muted tabular" id="upstreams-count" data-i18n="dashboard.upstreams_count" data-i18n-vars='{"count":0}'>0 个地区</span>
+                  </div>
+                  <button type="button" id="btn-probe-all" class="btn btn-secondary btn-sm" data-i18n="dashboard.probe_all">全部测速</button>
                 </div>
                 <div tabindex="0" role="region" aria-labelledby="upstreams-caption" class="table-wrapper">
                   <table class="data-table">
@@ -216,10 +228,11 @@
                         <th data-i18n="dashboard.col_lan_port">LAN 端口</th>
                         <th data-i18n="dashboard.col_proto">命中协议</th>
                         <th data-i18n="dashboard.col_upstream">上游地址</th>
+                        <th data-i18n="dashboard.col_probe">延迟 / 出口</th>
                       </tr>
                     </thead>
                     <tbody id="upstreams-tbody">
-                      <tr><td colspan="5" class="empty-cell" data-i18n="dashboard.upstreams_empty">暂无运行中的节点配置</td></tr>
+                      <tr><td colspan="6" class="empty-cell" data-i18n="dashboard.upstreams_empty">暂无运行中的节点配置</td></tr>
                     </tbody>
                   </table>
                 </div>
@@ -332,7 +345,10 @@
 
           <form id="global-form" class="panel" novalidate>
             <div class="panel-head">
-              <h2 data-i18n="global.basic_title">基础与订阅拉取设置</h2>
+              <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;">
+                <h2 data-i18n="global.basic_title">基础与订阅拉取设置</h2>
+                <span id="global-dirty-hint" class="badge badge-warn" hidden data-i18n="global.dirty_hint">未保存</span>
+              </div>
               <button type="submit" class="btn btn-primary btn-sm" data-i18n="global.save">保存全局设置</button>
             </div>
             <div id="global-port-warn" class="callout callout-warn" hidden>
@@ -425,6 +441,45 @@
             </div>
             <div id="auth-users-list" class="auth-list"></div>
           </div>
+
+          <form id="admin-password-form" class="panel" novalidate>
+            <div class="panel-head">
+              <div>
+                <h2 data-i18n="global.pw_title">修改控制台登录密码</h2>
+                <p class="muted" data-i18n="global.pw_subtitle">修改后当前浏览器会话会自动更新，其他已登录会话将失效。</p>
+              </div>
+              <button type="submit" id="btn-save-pw" class="btn btn-primary btn-sm" data-i18n="global.pw_submit">更新密码</button>
+            </div>
+            <div id="pw-env-notice" class="callout callout-info" hidden data-i18n="global.pw_env_locked">当前密码由环境变量 ADMIN_PASSWORD 管理，无法在页面修改；请更新 .env 后重启容器。</div>
+            <div id="pw-form-fields" class="form-grid-3">
+              <div class="field">
+                <label for="pw-current" data-i18n="global.pw_current">当前密码</label>
+                <input id="pw-current" type="password" autocomplete="current-password">
+              </div>
+              <div class="field">
+                <label for="pw-new" data-i18n="global.pw_new">新密码（8–128 位）</label>
+                <input id="pw-new" type="password" autocomplete="new-password" minlength="8" maxlength="128">
+              </div>
+              <div class="field">
+                <label for="pw-confirm" data-i18n="global.pw_confirm">确认新密码</label>
+                <input id="pw-confirm" type="password" autocomplete="new-password" minlength="8" maxlength="128">
+              </div>
+            </div>
+          </form>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 data-i18n="global.backup_title">配置备份与恢复</h2>
+                <p class="muted" data-i18n="global.backup_subtitle">导出或恢复 settings.json、auth.json、public_inbound.json 与 TLS 偏好设置（不含证书私钥与 AliDNS 凭据）。</p>
+              </div>
+            </div>
+            <div class="backup-actions">
+              <button type="button" id="btn-backup-export" class="btn btn-secondary btn-sm" data-i18n="global.backup_export">导出备份 JSON</button>
+              <button type="button" id="btn-backup-import" class="btn btn-primary btn-sm" data-i18n="global.backup_import">从备份恢复</button>
+              <input id="backup-file-input" type="file" accept=".json,application/json" hidden>
+            </div>
+          </div>
         </section>
 
         <!-- Tab 4: Client Export -->
@@ -456,6 +511,11 @@
                 <div>
                   <div class="panel-head" style="margin-bottom:0.65rem;">
                     <h2 data-i18n="export.sub_title">下游公网订阅地址</h2>
+                    <div id="export-format-tabs" class="segmented" role="group" aria-label="Subscription format" data-i18n-aria-label="export.format_aria">
+                      <button type="button" class="seg-btn active" data-export-format="v2rayn">v2rayN</button>
+                      <button type="button" class="seg-btn" data-export-format="clash">Clash / Mihomo</button>
+                      <button type="button" class="seg-btn" data-export-format="singbox">sing-box</button>
+                    </div>
                   </div>
                   <div class="code-box mono" id="export-sub-url">--</div>
                   <div class="public-meta" id="export-public-meta"></div>
@@ -657,6 +717,22 @@
       </main>
     </div>
   </div>
+
+  <!-- Native Modal: Redacted Config Preview -->
+  <dialog id="config-dialog" closedby="any" aria-labelledby="config-dialog-title" class="modal-dialog modal-lg">
+    <div class="modal-head">
+      <h1 id="config-dialog-title" data-i18n="config.dialog_title">生效配置预览（已脱敏）</h1>
+      <div class="head-actions">
+        <button type="button" id="btn-copy-config-json" class="btn btn-secondary btn-sm" data-i18n="config.copy_btn">复制 JSON</button>
+        <form method="dialog">
+          <button type="submit" value="close" class="icon-btn" aria-label="关闭配置预览" data-i18n-aria-label="config.close">✕</button>
+        </form>
+      </div>
+    </div>
+    <div class="modal-body">
+      <pre id="config-preview-code" class="log-console mono"></pre>
+    </div>
+  </dialog>
 
   <!-- Native Modal: Subscription Preview -->
   <dialog id="preview-dialog" closedby="any" aria-labelledby="preview-dialog-title" class="modal-dialog modal-lg">

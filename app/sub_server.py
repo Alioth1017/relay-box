@@ -12,7 +12,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from app.settings import get_data_dir
 
@@ -137,22 +137,45 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
         super().finish_request(request, client_address)
 
 
+FORMAT_SPECS: dict[str, tuple[str, str]] = {
+    "v2rayn": ("sub.txt", "text/plain; charset=utf-8"),
+    "clash": ("sub_clash.yaml", "text/yaml; charset=utf-8"),
+    "mihomo": ("sub_clash.yaml", "text/yaml; charset=utf-8"),
+    "yaml": ("sub_clash.yaml", "text/yaml; charset=utf-8"),
+    "singbox": ("sub_singbox.json", "application/json; charset=utf-8"),
+    "sing-box": ("sub_singbox.json", "application/json; charset=utf-8"),
+    "json": ("sub_singbox.json", "application/json; charset=utf-8"),
+}
+
+
 def make_handler(expected_path: str, sub_path: Path):
+    data_dir = sub_path.parent
+
     class SubscriptionHandler(BaseHTTPRequestHandler):
         server_version = ""
         sys_version = ""
 
         def _handle(self, send_body: bool) -> None:
-            req_path = urlsplit(self.path).path
+            parsed = urlsplit(self.path)
+            req_path = parsed.path
             if hmac.compare_digest(req_path, expected_path):
-                if not sub_path.exists():
+                fmt_values = parse_qs(parsed.query).get("format", [""])
+                fmt_key = (fmt_values[0] or "v2rayn").strip().lower()
+                if fmt_key not in FORMAT_SPECS:
+                    self.send_response(400)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                filename, content_type = FORMAT_SPECS[fmt_key]
+                target_path = sub_path if filename == "sub.txt" else (data_dir / filename)
+                if not target_path.exists():
                     self.send_response(404)
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
-                payload = sub_path.read_bytes()
+                payload = target_path.read_bytes()
                 self.send_response(200)
-                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(payload)))
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Profile-Update-Interval", "24")

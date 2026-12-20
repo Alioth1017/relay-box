@@ -11,10 +11,14 @@ import secrets
 import signal
 import socket
 import ssl
+import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -26,6 +30,7 @@ from app.acme_manager import (
     SUPPORTED_CAS,
     compute_wildcard_domain,
     find_acme_sh,
+    has_tls_certs,
     is_placeholder_acme_email,
     load_tls_state,
     parse_alidns_env,
@@ -38,6 +43,7 @@ from app.acme_manager import (
 from app.admin_auth import (
     SESSION_TTL_SECONDS,
     LoginRateLimiter,
+    change_admin_password,
     ensure_admin_credentials,
     get_password_source,
     issue_session,
@@ -72,13 +78,17 @@ from app.settings import (
     validate_settings_dict,
 )
 from app.sub_server import CertReloader
-from app.version import check_latest_release
+from app.version import check_latest_release, get_current_version
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 SESSION_COOKIE_NAME = "relay_session"
 CLASH_PROXIES_RE = re.compile(r"(?m)^proxies\s*:")
 ALIDNS_CRED_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 MAX_BODY_BYTES = 1 * 1024 * 1024
+_REDACTED_CONFIG_KEYS = frozenset(
+    {"password", "uuid", "private_key", "short_id", "pre_shared_key", "preshared_key"}
+)
+_PROBE_URLS = ("https://api.ipify.org", "https://ifconfig.me/ip")
 
 STATIC_FILES: dict[str, tuple[str, str]] = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -155,6 +165,95 @@ def _mask_secret(val: str) -> str:
     if len(val) <= 6:
         return "*" * len(val)
     return f"{val[:3]}***{val[-3:]}"
+
+
+def _redact_config_obj(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        out: dict[str, Any] = {}
+        for k, v in obj.items():
+            if str(k).lower() in _REDACTED_CONFIG_KEYS:
+                if isinstance(v, list):
+                    out[k] = ["<redacted>" if isinstance(item, str) and item else item for item in v]
+                elif isinstance(v, str) and v:
+                    out[k] = "<redacted>"
+                else:
+                    out[k] = v
+            else:
+                out[k] = _redact_config_obj(v)
+        return out
+    if isinstance(obj, list):
+        return [_redact_config_obj(item) for item in obj]
+    return obj
+
+
+def _curl_escape(val: str) -> str:
+    return val.replace("\\", "\\\\").replace('"', '\\"').replace("\r", "").replace("\n", "")
+
+
+def _probe_single_region(
+    tag: str,
+    lan_port: int,
+    username: str,
+    password: str,
+    timeout: int = 8,
+) -> dict[str, Any]:
+    proxy_url = f"socks5h://127.0.0.1:{lan_port}"
+    last_err = ""
+    for target_url in _PROBE_URLS:
+        cfg_lines = [
+            f'proxy = "{_curl_escape(proxy_url)}"',
+            f'url = "{_curl_escape(target_url)}"',
+            f"max-time = {int(timeout)}",
+            "silent",
+            "show-error",
+            "location",
+        ]
+        if username:
+            cfg_lines.append(f'proxy-user = "{_curl_escape(f"{username}:{password}")}"')
+        cfg_data = "\n".join(cfg_lines) + "\n"
+        t0 = time.monotonic()
+        try:
+            proc = subprocess.run(
+                ["curl", "-K", "-"],
+                input=cfg_data,
+                capture_output=True,
+                text=True,
+                timeout=timeout + 3,
+                check=False,
+            )
+            elapsed_ms = int(round((time.monotonic() - t0) * 1000))
+            if proc.returncode == 0:
+                ip_text = proc.stdout.strip().splitlines()[0].strip() if proc.stdout.strip() else ""
+                if ip_text and len(ip_text) <= 64 and " " not in ip_text:
+                    return {
+                        "tag": tag,
+                        "ok": True,
+                        "latency_ms": elapsed_ms,
+                        "egress_ip": ip_text,
+                        "error": "",
+                    }
+                last_err = "Unexpected response from IP check endpoint"
+            else:
+                last_err = _redact((proc.stderr or "").strip()) or f"curl exit {proc.returncode}"
+        except subprocess.TimeoutExpired:
+            last_err = "Request timed out"
+        except FileNotFoundError:
+            return {
+                "tag": tag,
+                "ok": False,
+                "latency_ms": None,
+                "egress_ip": "",
+                "error": "curl binary not found",
+            }
+        except Exception as exc:
+            last_err = _redact(str(exc))
+    return {
+        "tag": tag,
+        "ok": False,
+        "latency_ms": None,
+        "egress_ip": "",
+        "error": last_err,
+    }
 
 
 def _make_qr_svg(content: str) -> str | None:
@@ -363,6 +462,10 @@ def make_admin_handler(state: AdminState):
                     self._handle_get_logs(parse_qs(parsed.query))
                 elif path == "/api/version":
                     self._handle_get_version(parse_qs(parsed.query))
+                elif path == "/api/config/preview":
+                    self._handle_config_preview()
+                elif path == "/api/backup":
+                    self._handle_backup()
                 else:
                     self._send_json(404, {"error": f"Unknown API endpoint: {path}"})
             except Exception as exc:
@@ -397,8 +500,18 @@ def make_admin_handler(state: AdminState):
                     self._handle_rotate()
                 elif path == "/api/tls/issue":
                     self._handle_issue_tls()
+                elif path == "/api/admin/password":
+                    self._handle_change_password()
+                elif path == "/api/probe":
+                    self._handle_probe()
+                elif path == "/api/reload":
+                    self._handle_reload()
+                elif path == "/api/backup/restore":
+                    self._handle_backup_restore()
                 else:
                     self._send_json(404, {"error": f"Unknown API endpoint: {path}"})
+            except PermissionError as exc:
+                self._send_json(403, {"error": _redact(str(exc))})
             except AcmeJobBusyError as exc:
                 self._send_json(409, {"error": _redact(str(exc))})
             except ValueError as exc:
@@ -506,17 +619,36 @@ def make_admin_handler(state: AdminState):
             sup_pid = _read_supervisor_pid()
             setup_mode = state.is_setup_mode() or bool(runtime.get("setup_mode"))
             cert_info = _parse_cert_info(state.data_dir)
+            tls_state = load_tls_state(state.data_dir)
+            cert_warning = ""
+            if cert_info.get("installed") and cert_info.get("error"):
+                cert_warning = "error"
+            elif (
+                cert_info.get("installed")
+                and cert_info.get("days_left") is not None
+                and int(cert_info["days_left"]) <= 7
+            ):
+                cert_warning = "expiring"
+            elif tls_state["last_job"].get("state") == "failed":
+                cert_warning = "job_failed"
+
             ports: list[dict[str, Any]] = []
             upstreams: list[dict[str, Any]] = []
             region_count = 0
+            enabled_region_count = 0
+            sync_interval_minutes = 60
 
             settings_path = state.data_dir / "settings.json"
             if settings_path.is_file():
                 try:
                     settings = load_settings(settings_path)
-                    region_count = len(settings["regions"])
+                    all_regions = settings["regions"]
+                    active_regions = [r for r in all_regions if r.get("enabled", True)]
+                    region_count = len(all_regions)
+                    enabled_region_count = len(active_regions)
+                    sync_interval_minutes = int(settings.get("sync_interval_minutes", 60))
                     port_defs = [("in-auto", int(settings["lan_auto_port"]), "lan")]
-                    for r in settings["regions"]:
+                    for r in active_regions:
                         port_defs.append((str(r["inbound_tag"]), int(r["lan_port"]), "lan"))
                     port_defs.append(("in-vless-public", int(settings["public_vless_port"]), "public"))
                     port_defs.append(("sub_server", int(settings["sub_port"]), "subscription"))
@@ -537,13 +669,11 @@ def make_admin_handler(state: AdminState):
                 try:
                     cfg = json.loads(config_path.read_text(encoding="utf-8"))
                     remark_map: dict[str, str] = {}
+                    port_map: dict[str, int] = {}
                     if settings_path.is_file():
                         for r in load_settings(settings_path)["regions"]:
                             remark_map[str(r["tag"])] = str(r["remark"])
-                    port_map = {
-                        str(r["tag"]): int(r["lan_port"])
-                        for r in (load_settings(settings_path)["regions"] if settings_path.is_file() else [])
-                    }
+                            port_map[str(r["tag"])] = int(r["lan_port"])
                     for ob in cfg.get("outbounds", []):
                         if ob.get("type") in {"urltest", "direct", "block"}:
                             continue
@@ -572,11 +702,16 @@ def make_admin_handler(state: AdminState):
                     "last_sync_at": runtime.get("last_sync_at"),
                     "last_sync_ok": runtime.get("last_sync_ok"),
                     "last_sync_error": runtime.get("last_sync_error", ""),
+                    "sync_interval_minutes": sync_interval_minutes,
                     "cache_fallback_tags": runtime.get("cache_fallback_tags", []),
                     "region_count": region_count,
+                    "enabled_region_count": enabled_region_count,
                     "ports": ports,
                     "upstreams": upstreams,
                     "cert": cert_info,
+                    "cert_warning": cert_warning,
+                    "tls_auto_renew": bool(tls_state["auto_renew"]),
+                    "tls_last_job_state": str(tls_state["last_job"].get("state") or "idle"),
                 },
             )
 
@@ -630,7 +765,8 @@ def make_admin_handler(state: AdminState):
                 strict_tags = {
                     str(r["tag"])
                     for r in validated["regions"]
-                    if old_urls_by_tag.get(str(r["tag"])) != str(r["sub_url"]).strip()
+                    if r.get("enabled", True)
+                    and old_urls_by_tag.get(str(r["tag"])) != str(r["sub_url"]).strip()
                 }
 
                 write_secure_file(settings_path, json.dumps(validated, indent=2, ensure_ascii=False) + "\n")
@@ -667,6 +803,11 @@ def make_admin_handler(state: AdminState):
                     _signal_supervisor(signal.SIGUSR2)
                 elif result.changed or sync_interval_changed:
                     _signal_supervisor(signal.SIGUSR1)
+
+                try:
+                    update_auto_renew_config(state.data_dir, acme_email=validated["acme_email"])
+                except Exception:
+                    pass
 
                 regions_synced = [
                     {
@@ -903,6 +1044,8 @@ def make_admin_handler(state: AdminState):
                         "ready": False,
                         "public_sub_url": "",
                         "public_sub_qr_svg": None,
+                        "public_sub_urls": {"v2rayn": "", "clash": "", "singbox": ""},
+                        "public_sub_qr_svgs": {"v2rayn": None, "clash": None, "singbox": None},
                         "lan_proxies": [],
                         "share_links": [],
                         "public_info": None,
@@ -912,8 +1055,15 @@ def make_admin_handler(state: AdminState):
 
             pub = json.loads(pub_path.read_text(encoding="utf-8"))
             settings = load_settings(settings_path)
+            active_regions = [r for r in settings["regions"] if r.get("enabled", True)]
             scheme = "https" if _has_tls_certs(state.data_dir) else "http"
             public_sub_url = f"{scheme}://{pub['domain']}:{pub['sub_port']}/sub/{pub['sub_token']}"
+            public_sub_urls = {
+                "v2rayn": public_sub_url,
+                "clash": f"{public_sub_url}?format=clash",
+                "singbox": f"{public_sub_url}?format=singbox",
+            }
+            public_sub_qr_svgs = {k: _make_qr_svg(v) for k, v in public_sub_urls.items()}
 
             auth_users = []
             if auth_path.is_file():
@@ -929,7 +1079,7 @@ def make_admin_handler(state: AdminState):
                     "password": str(u0.get("password") or ""),
                 }
             ]
-            for r in settings["regions"]:
+            for r in active_regions:
                 lan_proxies.append(
                     {
                         "tag": str(r["tag"]),
@@ -940,9 +1090,9 @@ def make_admin_handler(state: AdminState):
                     }
                 )
 
-            user_order = ["auto", *(str(r["tag"]) for r in settings["regions"])]
+            user_order = ["auto", *(str(r["tag"]) for r in active_regions)]
             remark_map = {"auto": str(settings["lan_auto_remark"])}
-            for r in settings["regions"]:
+            for r in active_regions:
                 remark_map[str(r["tag"])] = str(r["remark"])
 
             raw_links: list[str] = []
@@ -971,7 +1121,9 @@ def make_admin_handler(state: AdminState):
                 {
                     "ready": True,
                     "public_sub_url": public_sub_url,
-                    "public_sub_qr_svg": _make_qr_svg(public_sub_url),
+                    "public_sub_qr_svg": public_sub_qr_svgs["v2rayn"],
+                    "public_sub_urls": public_sub_urls,
+                    "public_sub_qr_svgs": public_sub_qr_svgs,
                     "lan_proxies": lan_proxies,
                     "share_links": share_links,
                     "public_info": {
@@ -1059,12 +1211,15 @@ def make_admin_handler(state: AdminState):
                 except Exception:
                     pass
 
+            tls_state = load_tls_state(state.data_dir)
+            mirrored_email = str(tls_state.get("acme_email") or "").strip()
+            if is_placeholder_acme_email(acme_email) and mirrored_email and not is_placeholder_acme_email(mirrored_email):
+                acme_email = mirrored_email
             domain_issuable, domain_issue_reason = validate_issuable_domain(domain)
             email_placeholder = is_placeholder_acme_email(acme_email)
             effective_email = (
                 resolve_effective_acme_email(acme_email, domain)[0] if domain_issuable else ""
             )
-            tls_state = load_tls_state(state.data_dir)
 
             self._send_json(
                 200,
@@ -1270,6 +1425,313 @@ def make_admin_handler(state: AdminState):
             force = raw_force in {"1", "true", "yes"}
             info = check_latest_release(state.data_dir, state.sing_box_bin, force=force)
             self._send_json(200, info)
+
+        def _handle_change_password(self) -> None:
+            body = self._read_json_body()
+            current_password = str(body.get("current_password") or "")
+            new_password = str(body.get("new_password") or "")
+            try:
+                new_secret = change_admin_password(state.data_dir, current_password, new_password)
+            except PermissionError:
+                raise PermissionError(
+                    self._msg("当前密码不正确", "Current password is incorrect")
+                ) from None
+            state.session_secret = new_secret
+            cookie_val, csrf_token = issue_session(state.session_secret, SESSION_TTL_SECONDS)
+            cookie_header = (
+                f"{SESSION_COOKIE_NAME}={cookie_val}; HttpOnly; SameSite=Strict; "
+                f"Path=/; Max-Age={SESSION_TTL_SECONDS}"
+            )
+            if isinstance(self.connection, ssl.SSLSocket):
+                cookie_header += "; Secure"
+            self._send_json(
+                200,
+                {"ok": True, "csrf_token": csrf_token},
+                extra_headers=[("Set-Cookie", cookie_header)],
+            )
+
+        def _handle_probe(self) -> None:
+            if state.is_setup_mode():
+                raise ValueError(
+                    self._msg(
+                        "尚未完成初始化配置，无法测速",
+                        "Setup not complete yet; unable to probe",
+                    )
+                )
+            body = self._read_json_body()
+            settings_path = state.data_dir / "settings.json"
+            settings = load_settings(settings_path)
+            active_regions = [r for r in settings["regions"] if r.get("enabled", True)]
+
+            req_tags = body.get("tags")
+            if isinstance(req_tags, list) and req_tags:
+                wanted = {str(t).strip().lower() for t in req_tags if str(t).strip()}
+                targets = [r for r in active_regions if str(r["tag"]).lower() in wanted]
+            else:
+                targets = active_regions
+
+            if not targets:
+                self._send_json(200, {"results": {}})
+                return
+
+            auth_path = state.data_dir / "auth.json"
+            username = ""
+            password = ""
+            if auth_path.is_file():
+                users = json.loads(auth_path.read_text(encoding="utf-8")).get("users", [])
+                if isinstance(users, list) and users and isinstance(users[0], dict):
+                    username = str(users[0].get("username") or "")
+                    password = str(users[0].get("password") or "")
+
+            results: dict[str, Any] = {}
+            max_workers = max(1, min(8, len(targets)))
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                futures = [
+                    pool.submit(
+                        _probe_single_region,
+                        str(r["tag"]),
+                        int(r["lan_port"]),
+                        username,
+                        password,
+                    )
+                    for r in targets
+                ]
+                for fut in futures:
+                    res = fut.result()
+                    results[str(res["tag"])] = {
+                        "ok": res["ok"],
+                        "latency_ms": res["latency_ms"],
+                        "egress_ip": res["egress_ip"],
+                        "error": res["error"],
+                    }
+            self._send_json(200, {"results": results})
+
+        def _handle_config_preview(self) -> None:
+            config_path = state.data_dir / "config.json"
+            if not config_path.is_file():
+                self._send_json(200, {"ready": False, "config_json": ""})
+                return
+            cfg = json.loads(config_path.read_text(encoding="utf-8"))
+            redacted = _redact_config_obj(cfg)
+            self._send_json(
+                200,
+                {
+                    "ready": True,
+                    "config_json": json.dumps(redacted, indent=2, ensure_ascii=False) + "\n",
+                },
+            )
+
+        def _handle_reload(self) -> None:
+            body = self._read_json_body()
+            full = bool(body.get("full", False))
+            signum = signal.SIGUSR2 if full else signal.SIGUSR1
+            signaled = _signal_supervisor(signum)
+            self._send_json(200, {"ok": True, "full": full, "signaled": signaled})
+
+        def _handle_backup(self) -> None:
+            settings_path = state.data_dir / "settings.json"
+            auth_path = state.data_dir / "auth.json"
+            pub_path = state.data_dir / "public_inbound.json"
+            tls_st = load_tls_state(state.data_dir)
+            payload: dict[str, Any] = {
+                "schema_version": 1,
+                "exported_at": datetime.now(timezone.utc)
+                .isoformat(timespec="seconds")
+                .replace("+00:00", "Z"),
+                "app_version": get_current_version(),
+                "settings": (
+                    json.loads(settings_path.read_text(encoding="utf-8"))
+                    if settings_path.is_file()
+                    else None
+                ),
+                "auth": (
+                    json.loads(auth_path.read_text(encoding="utf-8"))
+                    if auth_path.is_file()
+                    else None
+                ),
+                "public_inbound": (
+                    json.loads(pub_path.read_text(encoding="utf-8"))
+                    if pub_path.is_file()
+                    else None
+                ),
+                "tls_prefs": {
+                    "auto_renew": bool(tls_st["auto_renew"]),
+                    "renew_before_days": int(tls_st["renew_before_days"]),
+                    "ca": str(tls_st["ca"]),
+                    "wildcard": bool(tls_st["wildcard"]),
+                    "admin_https": bool(tls_st["admin_https"]),
+                    "acme_email": str(tls_st.get("acme_email") or ""),
+                },
+            }
+            self._send_json(
+                200,
+                payload,
+                extra_headers=[
+                    ("Content-Disposition", 'attachment; filename="relay-box-backup.json"')
+                ],
+            )
+
+        def _handle_backup_restore(self) -> None:
+            body = self._read_json_body()
+            backup = body.get("backup") if isinstance(body.get("backup"), dict) else body
+            if backup.get("schema_version") != 1:
+                raise ValueError(
+                    self._msg(
+                        "不支持的备份格式或 schema_version",
+                        "Unsupported backup format or schema_version",
+                    )
+                )
+            raw_settings = backup.get("settings")
+            if not isinstance(raw_settings, dict):
+                raise ValueError(
+                    self._msg("备份中缺少 settings 字段", "Backup is missing 'settings'")
+                )
+            validated_settings = validate_settings_dict(raw_settings, source_label="backup settings")
+
+            raw_auth = backup.get("auth")
+            if raw_auth is not None:
+                if not isinstance(raw_auth, dict) or not isinstance(raw_auth.get("users"), list) or not raw_auth["users"]:
+                    raise ValueError(
+                        self._msg("备份中的 auth.users 无效", "Invalid auth.users in backup")
+                    )
+                for idx, entry in enumerate(raw_auth["users"]):
+                    if (
+                        not isinstance(entry, dict)
+                        or not str(entry.get("username") or "").strip()
+                        or not str(entry.get("password") or "")
+                    ):
+                        raise ValueError(
+                            self._msg(
+                                f"备份中的 auth.users[{idx}] 无效",
+                                f"Invalid auth.users[{idx}] in backup",
+                            )
+                        )
+
+            raw_pub = backup.get("public_inbound")
+            if raw_pub is not None:
+                if not isinstance(raw_pub, dict):
+                    raise ValueError(
+                        self._msg("备份中的 public_inbound 无效", "Invalid public_inbound in backup")
+                    )
+                for key in ("sub_token", "private_key", "public_key", "short_id", "users"):
+                    if key not in raw_pub or not raw_pub[key]:
+                        raise ValueError(
+                            self._msg(
+                                f"备份中的 public_inbound 缺少字段: {key}",
+                                f"Backup public_inbound missing field: {key}",
+                            )
+                        )
+                if not isinstance(raw_pub["users"], dict):
+                    raise ValueError(
+                        self._msg(
+                            "备份中的 public_inbound.users 必须是对象",
+                            "Backup public_inbound.users must be an object",
+                        )
+                    )
+
+            raw_prefs = backup.get("tls_prefs")
+            if raw_prefs is not None and not isinstance(raw_prefs, dict):
+                raise ValueError(
+                    self._msg("备份中的 tls_prefs 无效", "Invalid tls_prefs in backup")
+                )
+
+            with state.mutation_lock:
+                snapshot_names = (
+                    "settings.json",
+                    "auth.json",
+                    "public_inbound.json",
+                    "config.json",
+                    "tls_state.json",
+                )
+                snapshots: dict[str, bytes | None] = {}
+                for name in snapshot_names:
+                    p = state.data_dir / name
+                    snapshots[name] = p.read_bytes() if p.is_file() else None
+
+                old_urls_by_tag: dict[str, str] = {}
+                if snapshots["settings.json"] is not None:
+                    try:
+                        old_raw = json.loads(snapshots["settings.json"].decode("utf-8"))  # type: ignore[union-attr]
+                        for r in old_raw.get("regions", []):
+                            if isinstance(r, dict) and r.get("tag"):
+                                old_urls_by_tag[str(r["tag"]).strip().lower()] = str(r.get("sub_url") or "").strip()
+                    except Exception:
+                        pass
+                strict_tags = {
+                    str(r["tag"])
+                    for r in validated_settings["regions"]
+                    if r.get("enabled", True)
+                    and old_urls_by_tag.get(str(r["tag"])) != str(r["sub_url"]).strip()
+                }
+
+                try:
+                    write_secure_file(
+                        state.data_dir / "settings.json",
+                        json.dumps(validated_settings, indent=2, ensure_ascii=False) + "\n",
+                    )
+                    if raw_auth is not None:
+                        write_secure_file(
+                            state.data_dir / "auth.json",
+                            json.dumps(raw_auth, indent=2, ensure_ascii=False) + "\n",
+                        )
+                    if raw_pub is not None:
+                        write_secure_file(
+                            state.data_dir / "public_inbound.json",
+                            json.dumps(raw_pub, indent=2, ensure_ascii=False) + "\n",
+                        )
+                    result = sync_once(state.data_dir, state.sing_box_bin, strict_tags=strict_tags)
+                    if isinstance(raw_prefs, dict):
+                        prefs_email = str(raw_prefs.get("acme_email") or "").strip()
+                        if not prefs_email or is_placeholder_acme_email(prefs_email):
+                            prefs_email = validated_settings["acme_email"]
+                        update_auto_renew_config(
+                            state.data_dir,
+                            auto_renew=raw_prefs.get("auto_renew")
+                            if isinstance(raw_prefs.get("auto_renew"), bool)
+                            else None,
+                            renew_before_days=raw_prefs.get("renew_before_days")
+                            if isinstance(raw_prefs.get("renew_before_days"), int)
+                            and not isinstance(raw_prefs.get("renew_before_days"), bool)
+                            else None,
+                            ca=str(raw_prefs["ca"]) if raw_prefs.get("ca") else None,
+                            wildcard=raw_prefs.get("wildcard")
+                            if isinstance(raw_prefs.get("wildcard"), bool)
+                            else None,
+                            admin_https=(
+                                bool(raw_prefs["admin_https"])
+                                if isinstance(raw_prefs.get("admin_https"), bool)
+                                and has_tls_certs(state.data_dir)
+                                else None
+                            ),
+                            acme_email=prefs_email,
+                        )
+                    else:
+                        update_auto_renew_config(
+                            state.data_dir, acme_email=validated_settings["acme_email"]
+                        )
+                except Exception as exc:
+                    for name, raw_bytes in snapshots.items():
+                        p = state.data_dir / name
+                        if raw_bytes is not None:
+                            write_secure_file(p, raw_bytes.decode("utf-8"))
+                        else:
+                            p.unlink(missing_ok=True)
+                    raise ValueError(
+                        self._msg(
+                            f"恢复备份失败（已回滚，原配置未受影响）: {_redact(str(exc))}",
+                            f"Backup restore failed (rolled back; previous config unchanged): {_redact(str(exc))}",
+                        )
+                    ) from exc
+
+                reloaded = _signal_supervisor(signal.SIGUSR2)
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "reloaded": reloaded,
+                        "regions_count": len(result.regions),
+                    },
+                )
 
         def log_message(self, fmt: str, *args: object) -> None:
             raw_path = urlsplit(getattr(self, "path", "")).path

@@ -381,6 +381,65 @@
 
       // GitHub Links
       "github.repo_title": "GitHub · Alioth1017/relay-box",
+
+      // Dashboard Upgrades
+      "dashboard.view_config": "查看配置",
+      "dashboard.reload_core": "重载核心",
+      "dashboard.reloading": "重载中...",
+      "dashboard.reload_ok": "已通知 supervisor 重载核心",
+      "dashboard.cert_alert_cta": "查看证书",
+      "dashboard.cert_alert_expiring": "TLS 证书将在 {days} 天后过期，请检查自动续期或手动续期。",
+      "dashboard.cert_alert_error": "TLS 证书文件读取异常，请立即检查证书状态。",
+      "dashboard.cert_alert_failed": "最近一次证书自动签发/续期任务失败，请前往证书页查看日志。",
+      "dashboard.kpi_sync_next": " · 下次约 {time}",
+      "dashboard.probe_all": "全部测速",
+      "dashboard.probing": "测速中...",
+      "dashboard.probe_btn": "测速",
+      "dashboard.col_probe": "延迟 / 出口",
+      "dashboard.probe_fail": "失败",
+      "dashboard.probe_done": "测速完成：{ok}/{total} 可达",
+
+      // Config Preview Modal
+      "config.dialog_title": "生效配置预览（已脱敏）",
+      "config.copy_btn": "复制 JSON",
+      "config.copy_label": "配置 JSON",
+      "config.close": "关闭配置预览",
+      "config.not_ready": "尚未生成 config.json。",
+      "config.loading": "正在加载配置...",
+
+      // Region Pause & Preview Picker
+      "regions.pause": "暂停",
+      "regions.resume": "恢复",
+      "regions.paused_badge": "已暂停",
+      "regions.min_enabled": "至少需要保留 1 个启用的地区。",
+      "preview.col_action": "操作",
+      "preview.pick_btn": "选定此节点",
+      "preview.picked_toast": "已将「{name}」写入筛选正则，请记得保存并应用。",
+
+      // Global Dirty, Admin Password Change & Backup
+      "global.dirty_hint": "未保存",
+      "global.pw_title": "修改控制台登录密码",
+      "global.pw_subtitle": "修改后当前浏览器会话会自动更新，其他已登录会话将失效。",
+      "global.pw_submit": "更新密码",
+      "global.pw_env_locked": "当前密码由环境变量 ADMIN_PASSWORD 管理，无法在页面修改；请更新 .env 后重启容器。",
+      "global.pw_current": "当前密码",
+      "global.pw_new": "新密码（8–128 位）",
+      "global.pw_confirm": "确认新密码",
+      "global.pw_mismatch": "两次输入的新密码不一致。",
+      "global.pw_length": "新密码长度需在 8–128 位之间。",
+      "global.pw_updated": "控制台密码已更新，当前会话已刷新。",
+      "global.backup_title": "配置备份与恢复",
+      "global.backup_subtitle": "导出或恢复 settings.json、auth.json、public_inbound.json 与 TLS 偏好设置（不含证书私钥与 AliDNS 凭据）。",
+      "global.backup_export": "导出备份 JSON",
+      "global.backup_import": "从备份恢复",
+      "global.backup_exported": "备份文件已导出",
+      "global.backup_restore_title": "确认恢复配置备份",
+      "global.backup_restore_body": "将使用所选备份覆盖当前设置、局域网账密与公网入站参数并重新校验。校验失败会自动回滚。",
+      "global.backup_restored": "备份已恢复并应用。",
+      "global.backup_invalid": "所选文件不是有效的 relay-box 备份 JSON。",
+
+      // Export Format Switcher
+      "export.format_aria": "订阅格式",
     },
 
     en: {
@@ -762,6 +821,65 @@
 
       // GitHub Links
       "github.repo_title": "GitHub · Alioth1017/relay-box",
+
+      // Dashboard Upgrades
+      "dashboard.view_config": "View Config",
+      "dashboard.reload_core": "Reload Core",
+      "dashboard.reloading": "Reloading...",
+      "dashboard.reload_ok": "Signaled supervisor to reload core",
+      "dashboard.cert_alert_cta": "Inspect Cert",
+      "dashboard.cert_alert_expiring": "TLS certificate expires in {days} days. Check auto-renewal or renew manually.",
+      "dashboard.cert_alert_error": "Unable to read installed TLS certificate. Please inspect it immediately.",
+      "dashboard.cert_alert_failed": "Last TLS certificate issuance/renewal task failed. Check logs in the TLS tab.",
+      "dashboard.kpi_sync_next": " · next ~{time}",
+      "dashboard.probe_all": "Probe All",
+      "dashboard.probing": "Probing...",
+      "dashboard.probe_btn": "Probe",
+      "dashboard.col_probe": "Latency / Egress",
+      "dashboard.probe_fail": "Failed",
+      "dashboard.probe_done": "Probe complete: {ok}/{total} reachable",
+
+      // Config Preview Modal
+      "config.dialog_title": "Live Config Preview (Redacted)",
+      "config.copy_btn": "Copy JSON",
+      "config.copy_label": "config JSON",
+      "config.close": "Close config preview",
+      "config.not_ready": "config.json has not been generated yet.",
+      "config.loading": "Loading configuration...",
+
+      // Region Pause & Preview Picker
+      "regions.pause": "Pause",
+      "regions.resume": "Resume",
+      "regions.paused_badge": "Paused",
+      "regions.min_enabled": "At least 1 region must remain enabled.",
+      "preview.col_action": "Action",
+      "preview.pick_btn": "Select Node",
+      "preview.picked_toast": "Set filter regex for \"{name}\". Remember to save and apply.",
+
+      // Global Dirty, Admin Password Change & Backup
+      "global.dirty_hint": "Unsaved",
+      "global.pw_title": "Change Admin Password",
+      "global.pw_subtitle": "Your current browser session will refresh automatically; other sessions will be signed out.",
+      "global.pw_submit": "Update Password",
+      "global.pw_env_locked": "Password is locked by the ADMIN_PASSWORD environment variable. Update .env and restart the container.",
+      "global.pw_current": "Current Password",
+      "global.pw_new": "New Password (8–128 chars)",
+      "global.pw_confirm": "Confirm New Password",
+      "global.pw_mismatch": "New passwords do not match.",
+      "global.pw_length": "New password must be between 8 and 128 characters.",
+      "global.pw_updated": "Admin password updated and session refreshed.",
+      "global.backup_title": "Backup & Restore",
+      "global.backup_subtitle": "Export or restore settings.json, auth.json, public_inbound.json, and TLS preferences (excludes cert private key and AliDNS creds).",
+      "global.backup_export": "Export Backup JSON",
+      "global.backup_import": "Restore from Backup",
+      "global.backup_exported": "Backup downloaded",
+      "global.backup_restore_title": "Confirm Backup Restore",
+      "global.backup_restore_body": "This will replace current settings, LAN credentials, and public inbound keys with the selected backup and validate. Failures roll back automatically.",
+      "global.backup_restored": "Backup restored and applied.",
+      "global.backup_invalid": "Selected file is not a valid relay-box backup JSON.",
+
+      // Export Format Switcher
+      "export.format_aria": "Subscription format",
     },
   };
 

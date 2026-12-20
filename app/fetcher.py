@@ -27,6 +27,8 @@ SENSITIVE_DATA_FILES = {
     "settings.json",
     "config.json",
     "sub.txt",
+    "sub_clash.yaml",
+    "sub_singbox.json",
     "share_links.txt",
     "tls_state.json",
 }

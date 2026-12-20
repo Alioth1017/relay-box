@@ -40,6 +40,8 @@ class SyncResult:
     regions: list[dict[str, Any]]
     settings: dict[str, Any]
     user_order: list[str]
+    sub_clash_path: Path | None = None
+    sub_singbox_path: Path | None = None
 
 
 def write_secure_file(path: Path, data: str) -> None:
@@ -360,6 +362,160 @@ def generate_subscription_files(
     return sub_path, share_links_path
 
 
+def _node_order_and_remarks(
+    regions: list[dict[str, Any]],
+    settings: dict[str, Any],
+) -> tuple[list[str], dict[str, str]]:
+    user_order = ["auto", *(str(r["tag"]) for r in regions)]
+    remark_map = {"auto": str(settings["lan_auto_remark"])}
+    for region in regions:
+        remark_map[str(region["tag"])] = str(region["remark"])
+    return user_order, remark_map
+
+
+def build_clash_yaml_subscription(
+    public_cfg: dict[str, Any],
+    settings: dict[str, Any],
+    regions: list[dict[str, Any]],
+) -> str:
+    """Build a Clash / Mihomo YAML subscription profile for VLESS-Reality relay nodes."""
+    import yaml
+
+    domain = str(public_cfg["domain"])
+    port = int(public_cfg["vless_port"])
+    sni = str(public_cfg["sni"])
+    pbk = str(public_cfg["public_key"])
+    sid = str(public_cfg["short_id"])
+    users_map = public_cfg["users"]
+    assert isinstance(users_map, dict)
+
+    user_order, remark_map = _node_order_and_remarks(regions, settings)
+    proxies: list[dict[str, Any]] = []
+    proxy_names: list[str] = []
+    for name in user_order:
+        display_name = remark_map[name]
+        proxy_names.append(display_name)
+        proxies.append(
+            {
+                "name": display_name,
+                "type": "vless",
+                "server": domain,
+                "port": port,
+                "uuid": str(users_map[name]),
+                "network": "tcp",
+                "tls": True,
+                "udp": True,
+                "flow": "xtls-rprx-vision",
+                "servername": sni,
+                "client-fingerprint": "chrome",
+                "reality-opts": {
+                    "public-key": pbk,
+                    "short-id": sid,
+                },
+            }
+        )
+
+    doc: dict[str, Any] = {
+        "mixed-port": 7890,
+        "allow-lan": False,
+        "mode": "rule",
+        "log-level": "info",
+        "proxies": proxies,
+        "proxy-groups": [
+            {
+                "name": "RELAY",
+                "type": "select",
+                "proxies": [*proxy_names, "DIRECT"],
+            }
+        ],
+        "rules": [
+            "GEOIP,PRIVATE,DIRECT,no-resolve",
+            "MATCH,RELAY",
+        ],
+    }
+    return yaml.safe_dump(doc, allow_unicode=True, sort_keys=False)
+
+
+def build_singbox_json_subscription(
+    public_cfg: dict[str, Any],
+    settings: dict[str, Any],
+    regions: list[dict[str, Any]],
+) -> str:
+    """Build a sing-box 1.14 client JSON subscription profile for VLESS-Reality relay nodes."""
+    domain = str(public_cfg["domain"])
+    port = int(public_cfg["vless_port"])
+    sni = str(public_cfg["sni"])
+    pbk = str(public_cfg["public_key"])
+    sid = str(public_cfg["short_id"])
+    users_map = public_cfg["users"]
+    assert isinstance(users_map, dict)
+
+    user_order, remark_map = _node_order_and_remarks(regions, settings)
+    node_outbounds: list[dict[str, Any]] = []
+    node_tags: list[str] = []
+    for name in user_order:
+        tag = remark_map[name]
+        node_tags.append(tag)
+        node_outbounds.append(
+            {
+                "type": "vless",
+                "tag": tag,
+                "server": domain,
+                "server_port": port,
+                "uuid": str(users_map[name]),
+                "flow": "xtls-rprx-vision",
+                "tls": {
+                    "enabled": True,
+                    "server_name": sni,
+                    "utls": {
+                        "enabled": True,
+                        "fingerprint": "chrome",
+                    },
+                    "reality": {
+                        "enabled": True,
+                        "public_key": pbk,
+                        "short_id": sid,
+                    },
+                },
+            }
+        )
+
+    doc: dict[str, Any] = {
+        "log": {"level": "info", "timestamp": True},
+        "dns": {
+            "servers": [{"type": "local", "tag": "local-dns"}],
+            "final": "local-dns",
+        },
+        "inbounds": [
+            {
+                "type": "mixed",
+                "tag": "mixed-in",
+                "listen": "127.0.0.1",
+                "listen_port": 2080,
+            }
+        ],
+        "outbounds": [
+            {
+                "type": "selector",
+                "tag": "proxy",
+                "outbounds": [*node_tags, "direct"],
+                "default": node_tags[0] if node_tags else "direct",
+            },
+            *node_outbounds,
+            {"type": "direct", "tag": "direct"},
+        ],
+        "route": {
+            "default_domain_resolver": "local-dns",
+            "rules": [
+                {"action": "sniff"},
+                {"ip_is_private": True, "outbound": "direct"},
+            ],
+            "final": "proxy",
+        },
+    }
+    return json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
+
+
 def validate_and_write_config(
     config: dict[str, Any],
     config_path: Path,
@@ -424,7 +580,10 @@ def sync_once(
     cache_dir.mkdir(parents=True, exist_ok=True)
 
     settings = load_settings(settings_path)
-    regions: list[dict[str, Any]] = settings["regions"]
+    all_regions: list[dict[str, Any]] = settings["regions"]
+    regions = [r for r in all_regions if r.get("enabled", True)]
+    if not regions:
+        raise ValueError("settings.json must have at least one enabled region")
     user_order = ["auto", *(str(r["tag"]) for r in regions)]
 
     users = load_or_create_auth(auth_path)
@@ -459,6 +618,10 @@ def sync_once(
     sub_path, share_links_path = generate_subscription_files(
         data_dir, public_cfg, regions, settings, user_order
     )
+    sub_clash_path = data_dir / "sub_clash.yaml"
+    write_secure_file(sub_clash_path, build_clash_yaml_subscription(public_cfg, settings, regions))
+    sub_singbox_path = data_dir / "sub_singbox.json"
+    write_secure_file(sub_singbox_path, build_singbox_json_subscription(public_cfg, settings, regions))
 
     return SyncResult(
         changed=changed,
@@ -472,6 +635,8 @@ def sync_once(
         regions=regions,
         settings=settings,
         user_order=user_order,
+        sub_clash_path=sub_clash_path,
+        sub_singbox_path=sub_singbox_path,
     )
 
 

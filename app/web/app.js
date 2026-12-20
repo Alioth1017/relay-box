@@ -18,6 +18,7 @@
   const state = {
     csrfToken: "",
     setupMode: false,
+    passwordSource: "file",
     activeTab: "dashboard",
     settings: null,
     originalPorts: null,
@@ -25,10 +26,13 @@
     globalDirty: false,
     authUsers: [],
     exportData: null,
+    exportFormat: "v2rayn",
+    probeResults: {},
     lastStatus: null,
     lastDoctor: null,
     lastTls: null,
     versionInfo: null,
+    lastConfigJson: "",
     lastLogsEmpty: null,
     lastLogsLines: [],
     lastLogsText: "",
@@ -39,6 +43,29 @@
     themePref: localStorage.getItem("relay-theme") || "auto",
     lang: window.RELAY_I18N.detectInitialLang(),
   };
+
+  function escapeRegexLiteral(str) {
+    return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+
+  function applyPasswordSourceUi() {
+    const locked = state.passwordSource === "env";
+    const notice = $("#pw-env-notice");
+    const fields = $("#pw-form-fields");
+    const btn = $("#btn-save-pw");
+    if (notice) notice.hidden = !locked;
+    if (fields) {
+      fields.hidden = locked;
+      $$("input", fields).forEach((inp) => { inp.disabled = locked; });
+    }
+    if (btn) btn.disabled = locked;
+  }
+
+  function setGlobalDirty(dirty) {
+    state.globalDirty = Boolean(dirty);
+    const hint = $("#global-dirty-hint");
+    if (hint) hint.hidden = !state.globalDirty;
+  }
 
   function readTabFromHash() {
     const raw = (location.hash || "").replace(/^#/, "").trim().toLowerCase();
@@ -397,10 +424,41 @@
         : data.last_sync_ok
           ? t("dashboard.kpi_sync_ok")
           : t("dashboard.kpi_sync_fail", { error: data.last_sync_error || "" });
-      $("#kpi-sync-detail").textContent = fallback;
+      let nextSuffix = "";
+      const intervalMin = Number(data.sync_interval_minutes || 0);
+      if (intervalMin > 0 && !Number.isNaN(dt.getTime())) {
+        const nextDt = new Date(dt.getTime() + intervalMin * 60000);
+        nextSuffix = t("dashboard.kpi_sync_next", {
+          time: nextDt.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", hour12: false }),
+        });
+      }
+      $("#kpi-sync-detail").textContent = `${fallback}${nextSuffix}`;
     } else {
       $("#kpi-sync").textContent = "--";
       $("#kpi-sync-detail").textContent = t("dashboard.kpi_sync_waiting");
+    }
+
+    // Cert expiry / failure alert banner
+    const certAlert = $("#cert-expiry-alert");
+    const certAlertText = $("#cert-expiry-alert-text");
+    if (certAlert && certAlertText) {
+      const warnKind = data.cert_warning || "";
+      if (!warnKind) {
+        certAlert.hidden = true;
+      } else {
+        certAlert.classList.remove("callout-warn", "callout-danger");
+        if (warnKind === "expiring") {
+          certAlert.classList.add("callout-warn");
+          certAlertText.textContent = t("dashboard.cert_alert_expiring", { days: data.cert?.days_left ?? "?" });
+        } else if (warnKind === "error") {
+          certAlert.classList.add("callout-danger");
+          certAlertText.textContent = t("dashboard.cert_alert_error");
+        } else {
+          certAlert.classList.add("callout-danger");
+          certAlertText.textContent = t("dashboard.cert_alert_failed");
+        }
+        certAlert.hidden = false;
+      }
     }
 
     // Live Relay Topology SVG
@@ -431,19 +489,35 @@
     $("#upstreams-count").textContent = upstreamsCountText;
     const tbody = $("#upstreams-tbody");
     if (!upstreams.length) {
-      tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">${escapeHtml(t("dashboard.upstreams_empty"))}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">${escapeHtml(t("dashboard.upstreams_empty"))}</td></tr>`;
     } else {
       tbody.innerHTML = upstreams
-        .map(
-          (u) => `
+        .map((u) => {
+          const pr = state.probeResults[u.tag];
+          let probeHtml = "";
+          if (pr) {
+            if (pr.ok) {
+              const cls = pr.latency_ms !== null && pr.latency_ms >= 800 ? "probe-warn" : "probe-ok";
+              probeHtml = `<span class="probe-badge ${cls}">${escapeHtml(pr.latency_ms)}ms${pr.egress_ip ? ` · ${escapeHtml(pr.egress_ip)}` : ""}</span>`;
+            } else {
+              probeHtml = `<span class="probe-badge probe-err" title="${escapeHtml(pr.error || "")}">${escapeHtml(t("dashboard.probe_fail"))}</span>`;
+            }
+          }
+          return `
         <tr class="clickable-row" data-goto-regions="1">
           <th class="mono" data-label="${escapeHtml(t("dashboard.col_tag"))}">${escapeHtml(u.tag)}</th>
           <td data-label="${escapeHtml(t("dashboard.col_remark"))}">${escapeHtml(u.remark)}</td>
           <td class="mono" data-label="${escapeHtml(t("dashboard.col_lan_port"))}">${u.lan_port ? `:${escapeHtml(u.lan_port)}` : "-"}</td>
           <td data-label="${escapeHtml(t("dashboard.col_proto"))}"><span class="badge">${escapeHtml(u.protocol)}</span></td>
           <td class="mono" data-label="${escapeHtml(t("dashboard.col_upstream"))}">${escapeHtml(u.server)}:${escapeHtml(u.server_port)}</td>
-        </tr>`
-        )
+          <td data-label="${escapeHtml(t("dashboard.col_probe"))}">
+            <span class="probe-cell">
+              ${probeHtml}
+              <button type="button" class="btn btn-ghost btn-sm" data-probe-tag="${escapeHtml(u.tag)}">${escapeHtml(t("dashboard.probe_btn"))}</button>
+            </span>
+          </td>
+        </tr>`;
+        })
         .join("");
     }
 
@@ -528,7 +602,7 @@
       lan_auto_port: state.settings.lan_auto_port,
     };
     state.regionsDirty = false;
-    state.globalDirty = false;
+    setGlobalDirty(false);
     $("#regions-dirty-bar").hidden = true;
     $("#regions-sticky-bar").hidden = true;
     $("#regions-save-error").hidden = true;
@@ -584,15 +658,18 @@
             </span>`;
         }).join("");
 
+        const isEnabled = r.enabled !== false;
         return `
-        <article class="region-card" data-idx="${idx}">
+        <article class="region-card${isEnabled ? "" : " is-paused"}" data-idx="${idx}">
           <div class="region-card-head">
-            <div style="display:flex;align-items:center;gap:0.5rem;">
+            <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
               <span class="badge mono">#${idx + 1}</span>
               <strong class="region-card-title">${escapeHtml(r.remark || r.tag || t("regions.new_name"))}</strong>
               <span class="muted mono region-card-port">:${escapeHtml(r.lan_port)}</span>
+              ${isEnabled ? "" : `<span class="badge badge-warn">${escapeHtml(t("regions.paused_badge"))}</span>`}
             </div>
             <div class="head-actions">
+              <button type="button" class="btn btn-ghost btn-sm" data-action="toggle-enabled" data-idx="${idx}">${escapeHtml(t(isEnabled ? "regions.pause" : "regions.resume"))}</button>
               <button type="button" class="btn btn-secondary btn-sm" data-action="preview" data-idx="${idx}">${escapeHtml(t("regions.preview"))}</button>
               <button type="button" class="btn btn-danger-outline btn-sm" data-action="delete" data-idx="${idx}">${escapeHtml(t("regions.delete"))}</button>
             </div>
@@ -719,7 +796,7 @@
       });
       state.settings = candidateSettings;
       state.regionsDirty = false;
-      state.globalDirty = false;
+      setGlobalDirty(false);
       $("#regions-dirty-bar").hidden = true;
       $("#regions-sticky-bar").hidden = true;
       state.originalPorts = {
@@ -739,9 +816,10 @@
         setTimeout(() => {
           loadStatus();
           loadExport();
+          loadTls();
         }, 1200);
       } else {
-        await Promise.all([loadStatus(), loadExport()]);
+        await Promise.all([loadStatus(), loadExport(), loadTls()]);
       }
       await loadSettings();
     } catch (err) {
@@ -807,6 +885,9 @@
               <td data-label="${escapeHtml(t("preview.col_proto"))}"><span class="badge">${escapeHtml(c.protocol)}</span></td>
               <td data-label="${escapeHtml(t("preview.col_remark"))}">${escapeHtml(c.remark)}</td>
               <td class="mono" data-label="${escapeHtml(t("preview.col_addr"))}">${escapeHtml(c.server)}:${escapeHtml(c.server_port)}</td>
+              <td class="preview-row-actions" data-label="${escapeHtml(t("preview.col_action"))}">
+                <button type="button" class="btn btn-secondary btn-sm" data-pick-remark="${escapeHtml(c.remark)}" data-pick-idx="${idx}">${escapeHtml(t("preview.pick_btn"))}</button>
+              </td>
             </tr>`;
         })
         .join("");
@@ -815,7 +896,7 @@
         <div tabindex="0" role="region" aria-label="${escapeHtml(t("preview.table_aria"))}" class="table-wrapper">
           <table class="data-table">
             <thead>
-              <tr><th>${escapeHtml(t("preview.col_status"))}</th><th>${escapeHtml(t("preview.col_proto"))}</th><th>${escapeHtml(t("preview.col_remark"))}</th><th>${escapeHtml(t("preview.col_addr"))}</th></tr>
+              <tr><th>${escapeHtml(t("preview.col_status"))}</th><th>${escapeHtml(t("preview.col_proto"))}</th><th>${escapeHtml(t("preview.col_remark"))}</th><th>${escapeHtml(t("preview.col_addr"))}</th><th>${escapeHtml(t("preview.col_action"))}</th></tr>
             </thead>
             <tbody>${rows}</tbody>
           </table>
@@ -859,6 +940,32 @@
   }
 
   /* ================= Client Export ================= */
+  function activeSubUrlAndQr(data = state.exportData) {
+    if (!data) return { url: "", qr: null };
+    const fmt = state.exportFormat || "v2rayn";
+    const urls = data.public_sub_urls || {};
+    const qrs = data.public_sub_qr_svgs || {};
+    const url = urls[fmt] || data.public_sub_url || "";
+    const qr = qrs[fmt] !== undefined ? qrs[fmt] : data.public_sub_qr_svg || null;
+    return { url, qr };
+  }
+
+  function renderExportSubFormat() {
+    $$("[data-export-format]").forEach((btn) => {
+      const active = btn.dataset.exportFormat === state.exportFormat;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+    const { url, qr } = activeSubUrlAndQr();
+    $("#export-sub-url").textContent = url || "--";
+    const inlineQr = $("#export-inline-qr");
+    if (inlineQr) {
+      inlineQr.innerHTML = qr
+        ? qr
+        : `<p class="muted" style="padding:0.75rem;max-width:132px;text-align:center;">${escapeHtml(t("export.qr_missing_segno"))}</p>`;
+    }
+  }
+
   function renderExport(data) {
     state.exportData = data;
     const ready = !!data.ready;
@@ -866,7 +973,7 @@
     $("#export-content").hidden = !ready;
     if (!ready) return;
 
-    $("#export-sub-url").textContent = data.public_sub_url || "--";
+    renderExportSubFormat();
     const pi = data.public_info || {};
     const warnBox = $("#export-domain-warn");
     if (isPlaceholderOrLoopback(pi.domain)) {
@@ -883,12 +990,6 @@
       <span>ShortID: <code class="mono">${escapeHtml(pi.short_id)}</code></span>
       <span>PublicKey: <code class="mono">${escapeHtml(String(pi.public_key || "").slice(0, 14))}…</code></span>
     `;
-    const inlineQr = $("#export-inline-qr");
-    if (inlineQr) {
-      inlineQr.innerHTML = data.public_sub_qr_svg
-        ? data.public_sub_qr_svg
-        : `<p class="muted" style="padding:0.75rem;max-width:132px;text-align:center;">${escapeHtml(t("export.qr_missing_segno"))}</p>`;
-    }
 
     if (!$("#export-lan-host").value) {
       $("#export-lan-host").value = location.hostname || "127.0.0.1";
@@ -972,6 +1073,7 @@
         <dt>${escapeHtml(t("tls.detail_status"))}</dt><dd><span class="badge badge-ok">${escapeHtml(t("tls.detail_https_on"))}</span> ${cert.days_left !== null ? escapeHtml(t("tls.detail_days_left", { days: cert.days_left })) : ""}</dd>
         <dt>Subject</dt><dd class="mono">${escapeHtml(cert.subject || "-")}</dd>
         <dt>Issuer</dt><dd class="mono">${escapeHtml(cert.issuer || "-")}</dd>
+        <dt>${escapeHtml(t("tls.detail_acme_email"))}</dt><dd class="mono">${escapeHtml(data.acme_email || "-")}</dd>
         <dt>${escapeHtml(t("tls.detail_not_before"))}</dt><dd class="mono">${escapeHtml(cert.not_before || "-")}</dd>
         <dt>${escapeHtml(t("tls.detail_not_after"))}</dt><dd class="mono">${escapeHtml(cert.not_after || "-")}</dd>
         <dt>${escapeHtml(t("tls.detail_hot_reload"))}</dt><dd>${escapeHtml(t("tls.detail_hot_reload_val"))}</dd>
@@ -1305,8 +1407,83 @@
         }
       });
     });
+    $("#btn-cert-alert-goto-tls").addEventListener("click", () => switchTab("tls"));
+    $("#btn-view-config").addEventListener("click", async () => {
+      const dialog = $("#config-dialog");
+      const code = $("#config-preview-code");
+      code.textContent = t("config.loading");
+      state.lastConfigJson = "";
+      dialog.showModal();
+      try {
+        const res = await api("/api/config/preview");
+        if (!res.ready || !res.config_json) {
+          code.textContent = t("config.not_ready");
+        } else {
+          state.lastConfigJson = res.config_json;
+          code.textContent = res.config_json;
+        }
+      } catch (err) {
+        code.textContent = err.message;
+      }
+    });
+    $("#btn-copy-config-json").addEventListener("click", () => {
+      if (state.lastConfigJson) copyText(state.lastConfigJson, t("config.copy_label"));
+    });
+    $("#btn-reload-core").addEventListener("click", async () => {
+      const btn = $("#btn-reload-core");
+      setBtnLoading(btn, true, t("dashboard.reloading"));
+      try {
+        await api("/api/reload", { method: "POST", body: { full: false } });
+        showToast(t("dashboard.reload_ok"), "ok");
+        setTimeout(() => loadStatus(), 800);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        setBtnLoading(btn, false);
+      }
+    });
+    const runProbe = async (tags, btn) => {
+      setBtnLoading(btn, true, t("dashboard.probing"));
+      try {
+        const body = Array.isArray(tags) && tags.length ? { tags } : {};
+        const res = await api("/api/probe", { method: "POST", body });
+        const map = res.results || {};
+        let okCount = 0;
+        const total = Object.keys(map).length;
+        for (const [tag, info] of Object.entries(map)) {
+          state.probeResults[tag] = info;
+          if (info.ok) okCount++;
+        }
+        if (state.lastStatus) renderStatus(state.lastStatus);
+        showToast(t("dashboard.probe_done", { ok: okCount, total }), okCount > 0 ? "ok" : "error");
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        setBtnLoading(btn, false);
+      }
+    };
+    $("#btn-probe-all").addEventListener("click", (e) => runProbe([], e.currentTarget));
     $("#upstreams-tbody").addEventListener("click", (e) => {
+      const probeBtn = e.target.closest("button[data-probe-tag]");
+      if (probeBtn) {
+        e.stopPropagation();
+        runProbe([probeBtn.dataset.probeTag], probeBtn);
+        return;
+      }
       if (e.target.closest("tr[data-goto-regions]")) switchTab("regions");
+    });
+
+    $("#preview-dialog-body").addEventListener("click", (e) => {
+      const pickBtn = e.target.closest("button[data-pick-remark]");
+      if (!pickBtn) return;
+      const idx = Number(pickBtn.dataset.pickIdx);
+      const remark = pickBtn.dataset.pickRemark || "";
+      if (Number.isNaN(idx) || !state.settings?.regions?.[idx]) return;
+      state.settings.regions[idx].node_regex = `^${escapeRegexLiteral(remark)}$`;
+      markRegionsDirty();
+      renderRegions();
+      $("#preview-dialog").close();
+      showToast(t("preview.picked_toast", { name: remark }), "ok");
     });
 
     // Login form
@@ -1371,6 +1548,7 @@
       const idx = (state.settings.regions || []).length + 1;
       state.settings.regions.push({
         tag: `region${idx}`,
+        enabled: true,
         remark: t("regions.default_remark", { idx }),
         lan_port: nextFreeLanPort(),
         sub_url: "",
@@ -1460,7 +1638,20 @@
       const action = btn.dataset.action;
       const idx = Number(btn.dataset.idx);
 
-      if (action === "preview") {
+      if (action === "toggle-enabled") {
+        const r = state.settings.regions[idx];
+        const currentlyEnabled = r.enabled !== false;
+        if (currentlyEnabled) {
+          const enabledCount = state.settings.regions.filter((x) => x.enabled !== false).length;
+          if (enabledCount <= 1) {
+            showToast(t("regions.min_enabled"), "error");
+            return;
+          }
+        }
+        r.enabled = !currentlyEnabled;
+        markRegionsDirty();
+        renderRegions();
+      } else if (action === "preview") {
         await previewRegion(idx);
       } else if (action === "delete") {
         if (state.settings.regions.length <= 1) {
@@ -1501,7 +1692,7 @@
 
     // Global form
     $("#global-form").addEventListener("input", () => {
-      state.globalDirty = true;
+      setGlobalDirty(true);
     });
     ["#g-vless-port", "#g-sub-port", "#g-auto-port"].forEach((sel) =>
       $(sel).addEventListener("input", checkPortChangedWarning)
@@ -1569,16 +1760,107 @@
       }
     });
 
+    // Admin Password Change
+    $("#admin-password-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const cur = $("#pw-current").value;
+      const next = $("#pw-new").value;
+      const confirmVal = $("#pw-confirm").value;
+      if (next.length < 8 || next.length > 128) {
+        showToast(t("global.pw_length"), "error");
+        return;
+      }
+      if (next !== confirmVal) {
+        showToast(t("global.pw_mismatch"), "error");
+        return;
+      }
+      const btn = $("#btn-save-pw");
+      setBtnLoading(btn, true, t("btn.saving"));
+      try {
+        const res = await api("/api/admin/password", {
+          method: "POST",
+          body: { current_password: cur, new_password: next },
+        });
+        if (res.csrf_token) state.csrfToken = res.csrf_token;
+        $("#pw-current").value = "";
+        $("#pw-new").value = "";
+        $("#pw-confirm").value = "";
+        showToast(t("global.pw_updated"), "ok");
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        setBtnLoading(btn, false);
+      }
+    });
+
+    // Backup & Restore
+    $("#btn-backup-export").addEventListener("click", async () => {
+      try {
+        const data = await api("/api/backup");
+        const blob = new Blob([JSON.stringify(data, null, 2) + "\n"], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "relay-box-backup.json";
+        document.body.append(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        showToast(t("global.backup_exported"), "ok");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+    $("#btn-backup-import").addEventListener("click", () => {
+      const input = $("#backup-file-input");
+      input.value = "";
+      input.click();
+    });
+    $("#backup-file-input").addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      let parsed;
+      try {
+        parsed = JSON.parse(await file.text());
+      } catch {
+        showToast(t("global.backup_invalid"), "error");
+        return;
+      }
+      if (!parsed || typeof parsed !== "object" || parsed.schema_version !== 1 || !parsed.settings) {
+        showToast(t("global.backup_invalid"), "error");
+        return;
+      }
+      const ok = await confirmAction(t("global.backup_restore_title"), t("global.backup_restore_body"));
+      if (!ok) return;
+      const btn = $("#btn-backup-import");
+      setBtnLoading(btn, true, t("btn.saving"));
+      try {
+        await api("/api/backup/restore", { method: "POST", body: { backup: parsed } });
+        showToast(t("global.backup_restored"), "ok");
+        await Promise.all([loadSettings(), loadAuthUsers(), loadStatus(), loadExport(), loadTls()]);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        setBtnLoading(btn, false);
+      }
+    });
+
     // Export
     $("#btn-refresh-export").addEventListener("click", loadExport);
     $("#export-lan-host").addEventListener("input", renderLanExportRows);
+    $("#export-format-tabs").addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-export-format]");
+      if (!btn) return;
+      state.exportFormat = btn.dataset.exportFormat;
+      renderExportSubFormat();
+    });
     $("#btn-copy-sub-url").addEventListener("click", () => {
-      if (state.exportData?.public_sub_url) copyText(state.exportData.public_sub_url, t("copy.sub_url"));
+      const { url } = activeSubUrlAndQr();
+      if (url) copyText(url, t("copy.sub_url"));
     });
     $("#btn-qr-sub-url").addEventListener("click", () => {
-      if (state.exportData?.public_sub_url) {
-        openQrModal(t("export.qr_sub_title"), state.exportData.public_sub_url, state.exportData.public_sub_qr_svg);
-      }
+      const { url, qr } = activeSubUrlAndQr();
+      if (url) openQrModal(t("export.qr_sub_title"), url, qr);
     });
     $("#qr-copy-btn").addEventListener("click", () => {
       if (state.qrCopyValue) copyText(state.qrCopyValue, t("copy.link"));
@@ -2008,6 +2290,8 @@
     try {
       const me = await api("/api/me");
       state.setupMode = !!me.setup_mode;
+      state.passwordSource = me.password_source || "file";
+      applyPasswordSourceUi();
       if (me.authenticated) {
         state.csrfToken = me.csrf_token || "";
         await showApp();

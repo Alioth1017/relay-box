@@ -186,6 +186,7 @@ def default_settings_template() -> dict[str, Any]:
         "regions": [
             {
                 "tag": "us",
+                "enabled": True,
                 "remark": "relay-US",
                 "lan_port": 20811,
                 "sub_url": "",
@@ -300,9 +301,17 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
             exclude_regex = default_exclude_regex
         _validate_regex(exclude_regex, f"regions[{idx}]({tag}).exclude_regex")
 
+        if "enabled" in item:
+            if not isinstance(item["enabled"], bool):
+                raise ValueError(f"regions[{idx}]({tag}).enabled must be a boolean")
+            enabled = item["enabled"]
+        else:
+            enabled = True
+
         regions.append(
             {
                 "tag": tag,
+                "enabled": enabled,
                 "inbound_tag": f"in-{tag}",
                 "lan_port": lan_port,
                 "remark": remark,
@@ -313,6 +322,9 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
             }
         )
 
+    if not any(r["enabled"] for r in regions):
+        raise ValueError(f"{source_label} must have at least one enabled region")
+
     sync_interval = int(raw.get("sync_interval_minutes", 60))
     if sync_interval < 0:
         raise ValueError("sync_interval_minutes must be >= 0")
@@ -322,10 +334,15 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
 
     domain = _validate_hostname(str(raw["domain"]), "domain")
     sni = _validate_hostname(str(raw["sni"]), "sni")
-    acme_email = _validate_email(
-        str(raw.get("acme_email") or "").strip() or f"admin@{domain}",
-        "acme_email",
-    )
+    raw_acme_email = str(raw.get("acme_email") or "").strip()
+    if raw_acme_email:
+        acme_email = _validate_email(raw_acme_email, "acme_email")
+    else:
+        try:
+            ipaddress.ip_address(domain)
+            acme_email = "admin@example.com"
+        except ValueError:
+            acme_email = _validate_email(f"admin@{domain}", "acme_email")
     fetch_user_agent = str(raw.get("fetch_user_agent") or "v2rayN/7.0").strip()
     if "\r" in fetch_user_agent or "\n" in fetch_user_agent:
         raise ValueError("fetch_user_agent must not contain CR/LF characters")

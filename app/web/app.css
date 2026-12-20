@@ -1914,3 +1914,64 @@ dialog::backdrop {
   .metric-cell { border-right: none; border-bottom: 1px solid var(--border); }
   .metric-cell:last-child { border-bottom: none; }
 }
+
+/* Probe, Paused Region, Inline Alerts, Backup, Preview Actions */
+.inline-alert-row {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.probe-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.probe-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.14rem 0.5rem;
+  border-radius: 6px;
+  font-size: var(--text-sm);
+  font-family: var(--font-mono);
+  font-weight: 600;
+  background: var(--surface-2);
+  color: var(--muted);
+}
+
+.probe-ok {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 13%, transparent);
+}
+
+.probe-warn {
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 13%, transparent);
+}
+
+.probe-err {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 13%, transparent);
+}
+
+.region-card.is-paused {
+  opacity: 0.72;
+  border-style: dashed;
+}
+
+.preview-row-actions {
+  white-space: nowrap;
+}
+
+.backup-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}

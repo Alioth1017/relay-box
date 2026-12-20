@@ -102,6 +102,35 @@ def verify_password(data_dir: Path, candidate: str) -> bool:
     return hmac.compare_digest(actual_hash, expected_hash)
 
 
+def change_admin_password(data_dir: Path, current_password: str, new_password: str) -> str:
+    """Change file-managed admin password, rotate session_secret, and remove plaintext password file."""
+    if get_password_source() == "env":
+        raise ValueError("Admin password is locked by the ADMIN_PASSWORD environment variable")
+    if not isinstance(current_password, str) or not verify_password(data_dir, current_password):
+        raise PermissionError("Current password is incorrect")
+    if not isinstance(new_password, str):
+        raise ValueError("New password must be a string")
+    if new_password != new_password.strip():
+        raise ValueError("New password must not start or end with whitespace")
+    if not (8 <= len(new_password) <= 128):
+        raise ValueError("New password must be between 8 and 128 characters")
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    admin_path = data_dir / ADMIN_FILE
+    pw_path = data_dir / ADMIN_PASSWORD_FILE
+
+    salt_hex = secrets.token_hex(16)
+    new_session_secret = secrets.token_hex(32)
+    cfg = {
+        "session_secret": new_session_secret,
+        "password_salt": salt_hex,
+        "password_hash": _hash_password(new_password, salt_hex),
+    }
+    write_secure_file(admin_path, json.dumps(cfg, indent=2) + "\n")
+    pw_path.unlink(missing_ok=True)
+    return new_session_secret
+
+
 def issue_session(session_secret: str, ttl_seconds: int = SESSION_TTL_SECONDS) -> tuple[str, str]:
     """Return (cookie_value, csrf_token) signed with HMAC-SHA256."""
     exp = int(time.time()) + ttl_seconds
