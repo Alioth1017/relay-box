@@ -28,6 +28,7 @@ SENSITIVE_DATA_FILES = {
     "config.json",
     "sub.txt",
     "share_links.txt",
+    "tls_state.json",
 }
 SENSITIVE_DATA_DIRS = {"certs", "acme", "cache", ".runtime"}
 

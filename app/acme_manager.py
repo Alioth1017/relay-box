@@ -1,0 +1,804 @@
+"""Built-in acme.sh AliDNS certificate issuance, validation, and auto-renewal manager."""
+
+from __future__ import annotations
+
+import fcntl
+import ipaddress
+import json
+import os
+import re
+import shutil
+import ssl
+import subprocess
+import tempfile
+import threading
+import time
+from collections import deque
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+from app.builder import write_secure_file
+from app.settings import HOSTNAME_LABEL_RE, REPO_ROOT, load_settings, redact_sensitive_text
+
+SUPPORTED_CAS = ("letsencrypt", "zerossl")
+DEFAULT_CA = "letsencrypt"
+DEFAULT_RENEW_BEFORE_DAYS = 30
+MIN_RENEW_BEFORE_DAYS = 7
+MAX_RENEW_BEFORE_DAYS = 60
+AUTO_RENEW_CHECK_INTERVAL_SECONDS = 12 * 3600
+AUTO_RENEW_ERROR_COOLDOWN_SECONDS = 6 * 3600
+ACME_SUBPROCESS_TIMEOUT_SECONDS = 180
+MAX_JOB_LOG_LINES = 80
+TLS_STATE_FILENAME = "tls_state.json"
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+_ENV_CRED_RE = re.compile(r"((?:Ali_Key|Ali_Secret)\s*=\s*)[^\s\"']+", re.IGNORECASE)
+
+_launch_lock = threading.Lock()
+_state_lock = threading.Lock()
+_active_data_dirs: set[str] = set()
+
+
+class AcmeJobBusyError(RuntimeError):
+    """Raised when a certificate issuance or renewal job is already running."""
+
+
+def _iso_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _parse_iso(value: str) -> datetime | None:
+    if not value:
+        return None
+    raw = value.strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def find_acme_sh() -> Path | None:
+    """Locate bundled or installed acme.sh script path."""
+    candidates: list[Path] = []
+    env_home = os.environ.get("ACME_SH_HOME", "").strip()
+    if env_home:
+        p = Path(env_home).expanduser()
+        candidates.append(p if p.name == "acme.sh" and p.is_file() else p / "acme.sh")
+    candidates.append(Path("/opt/acme.sh/acme.sh"))
+    candidates.append(REPO_ROOT / "bin" / "acme.sh" / "acme.sh")
+    candidates.append(Path.home() / ".acme.sh" / "acme.sh")
+    which_hit = shutil.which("acme.sh")
+    if which_hit:
+        candidates.append(Path(which_hit))
+
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate.resolve()
+    return None
+
+
+def parse_alidns_env(data_dir: Path) -> tuple[str, str, bool]:
+    """Parse Ali_Key and Ali_Secret from data/alidns.env."""
+    env_path = data_dir / "alidns.env"
+    values: dict[str, str] = {}
+    if env_path.is_file():
+        try:
+            for raw in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                values[k.strip()] = v.strip().strip('"').strip("'")
+        except OSError:
+            pass
+    ali_key = values.get("Ali_Key", "")
+    ali_secret = values.get("Ali_Secret", "")
+    configured = bool(
+        ali_key
+        and ali_secret
+        and not ali_key.startswith("PASTE_YOUR_")
+        and not ali_secret.startswith("PASTE_YOUR_")
+    )
+    return ali_key, ali_secret, configured
+
+
+def validate_issuable_domain(domain: str) -> tuple[bool, str]:
+    """Validate whether a domain is eligible for ACME DNS-01 issuance."""
+    val = str(domain or "").strip().lower().rstrip(".")
+    if not val:
+        return False, "empty"
+    try:
+        ipaddress.ip_address(val)
+        return False, "ip_address"
+    except ValueError:
+        pass
+    if val in {"localhost", "example.com", "relay.example.com"} or val.endswith(".example.com"):
+        return False, "placeholder"
+    if "." not in val or len(val) > 253:
+        return False, "invalid"
+    labels = val.split(".")
+    if not all(HOSTNAME_LABEL_RE.match(part) for part in labels):
+        return False, "invalid"
+    return True, ""
+
+
+def compute_wildcard_domain(domain: str) -> str:
+    """Compute wildcard SAN corresponding to the given domain."""
+    val = str(domain or "").strip().lower().rstrip(".")
+    if not val:
+        return ""
+    if val.count(".") >= 2:
+        return f"*.{val.split('.', 1)[1]}"
+    return f"*.{val}"
+
+
+def has_tls_certs(data_dir: Path) -> bool:
+    cert = data_dir / "certs" / "fullchain.pem"
+    key = data_dir / "certs" / "privkey.pem"
+    try:
+        return cert.is_file() and key.is_file() and cert.stat().st_size > 0 and key.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def parse_cert_info(data_dir: Path) -> dict[str, Any]:
+    """Inspect installed TLS certificate metadata via openssl."""
+    cert_path = data_dir / "certs" / "fullchain.pem"
+    empty: dict[str, Any] = {
+        "installed": False,
+        "subject": "",
+        "issuer": "",
+        "not_before": "",
+        "not_after": "",
+        "days_left": None,
+    }
+    if not has_tls_certs(data_dir):
+        return empty
+
+    proc = subprocess.run(
+        [
+            "openssl",
+            "x509",
+            "-in",
+            str(cert_path),
+            "-noout",
+            "-subject",
+            "-issuer",
+            "-startdate",
+            "-enddate",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return {
+            **empty,
+            "installed": True,
+            "error": proc.stderr.strip() or "Failed to read certificate",
+        }
+
+    info: dict[str, Any] = {**empty, "installed": True}
+    for line in proc.stdout.splitlines():
+        if line.startswith("subject="):
+            info["subject"] = line.split("=", 1)[1].strip()
+        elif line.startswith("issuer="):
+            info["issuer"] = line.split("=", 1)[1].strip()
+        elif line.startswith("notBefore="):
+            info["not_before"] = line.split("=", 1)[1].strip()
+        elif line.startswith("notAfter="):
+            val = line.split("=", 1)[1].strip()
+            info["not_after"] = val
+            try:
+                dt = datetime.strptime(val, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc)
+                delta = (dt - datetime.now(timezone.utc)).total_seconds() / 86400.0
+                info["days_left"] = max(0, int(round(delta))) if delta >= 0 else int(delta)
+            except ValueError:
+                info["days_left"] = None
+    return info
+
+
+def redact_acme_line(line: str, ali_key: str = "", ali_secret: str = "") -> str:
+    """Strip ANSI codes and redact AliDNS credentials and sensitive tokens from a log line."""
+    clean = _ANSI_RE.sub("", line).rstrip("\r\n")
+    if ali_key:
+        clean = clean.replace(ali_key, "<redacted>")
+    if ali_secret:
+        clean = clean.replace(ali_secret, "<redacted>")
+    clean = _ENV_CRED_RE.sub(r"\1<redacted>", clean)
+    return redact_sensitive_text(clean)
+
+
+def _default_job() -> dict[str, Any]:
+    return {
+        "state": "idle",
+        "action": "",
+        "domain": "",
+        "ca": DEFAULT_CA,
+        "wildcard": False,
+        "started_at": "",
+        "finished_at": "",
+        "error": "",
+        "logs": [],
+    }
+
+
+def _default_tls_state() -> dict[str, Any]:
+    return {
+        "auto_renew": True,
+        "renew_before_days": DEFAULT_RENEW_BEFORE_DAYS,
+        "ca": DEFAULT_CA,
+        "wildcard": False,
+        "last_auto_check_at": "",
+        "last_auto_renew_error_at": "",
+        "last_job": _default_job(),
+    }
+
+
+def _lock_path(data_dir: Path) -> Path:
+    return data_dir / "acme" / ".acme.lock"
+
+
+def _is_lock_held(data_dir: Path) -> bool:
+    key = str(data_dir.resolve())
+    with _launch_lock:
+        if key in _active_data_dirs:
+            return True
+    lock_file = _lock_path(data_dir)
+    if not lock_file.exists():
+        return False
+    try:
+        with open(lock_file, "a+", encoding="utf-8") as fh:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            else:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                return False
+    except OSError:
+        return False
+
+
+def load_tls_state(data_dir: Path) -> dict[str, Any]:
+    """Load persisted TLS issuance and auto-renewal state with stale-job recovery."""
+    path = data_dir / TLS_STATE_FILENAME
+    state = _default_tls_state()
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                if isinstance(raw.get("auto_renew"), bool):
+                    state["auto_renew"] = raw["auto_renew"]
+                rbd = raw.get("renew_before_days")
+                if isinstance(rbd, int) and MIN_RENEW_BEFORE_DAYS <= rbd <= MAX_RENEW_BEFORE_DAYS:
+                    state["renew_before_days"] = rbd
+                ca_val = str(raw.get("ca") or "").strip().lower()
+                if ca_val in SUPPORTED_CAS:
+                    state["ca"] = ca_val
+                if isinstance(raw.get("wildcard"), bool):
+                    state["wildcard"] = raw["wildcard"]
+                state["last_auto_check_at"] = str(raw.get("last_auto_check_at") or "")
+                state["last_auto_renew_error_at"] = str(raw.get("last_auto_renew_error_at") or "")
+                raw_job = raw.get("last_job")
+                if isinstance(raw_job, dict):
+                    job = _default_job()
+                    for field in ("state", "action", "domain", "ca", "started_at", "finished_at", "error"):
+                        if field in raw_job and isinstance(raw_job[field], str):
+                            job[field] = raw_job[field]
+                    if isinstance(raw_job.get("wildcard"), bool):
+                        job["wildcard"] = raw_job["wildcard"]
+                    if isinstance(raw_job.get("logs"), list):
+                        job["logs"] = [str(ln) for ln in raw_job["logs"][-MAX_JOB_LOG_LINES:]]
+                    state["last_job"] = job
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    if state["last_job"]["state"] == "running" and not _is_lock_held(data_dir):
+        state["last_job"]["state"] = "failed"
+        state["last_job"]["finished_at"] = _iso_now()
+        state["last_job"]["error"] = "Previous certificate task was interrupted"
+        try:
+            save_tls_state(data_dir, state)
+        except OSError:
+            pass
+
+    return state
+
+
+def save_tls_state(data_dir: Path, state_obj: dict[str, Any]) -> None:
+    path = data_dir / TLS_STATE_FILENAME
+    with _state_lock:
+        write_secure_file(path, json.dumps(state_obj, indent=2, ensure_ascii=False) + "\n")
+
+
+def _normalize_ca(ca: str | None) -> str:
+    val = str(ca or "").strip().lower()
+    if not val:
+        return DEFAULT_CA
+    if val not in SUPPORTED_CAS:
+        raise ValueError(f"Unsupported CA: {ca!r} (expected one of {', '.join(SUPPORTED_CAS)})")
+    return val
+
+
+def update_auto_renew_config(
+    data_dir: Path,
+    *,
+    auto_renew: bool | None = None,
+    renew_before_days: int | None = None,
+    ca: str | None = None,
+    wildcard: bool | None = None,
+) -> dict[str, Any]:
+    """Update and persist TLS auto-renewal preferences."""
+    st = load_tls_state(data_dir)
+    if auto_renew is not None:
+        if not isinstance(auto_renew, bool):
+            raise ValueError("auto_renew must be a boolean")
+        st["auto_renew"] = auto_renew
+    if renew_before_days is not None:
+        if isinstance(renew_before_days, bool) or not isinstance(renew_before_days, int):
+            raise ValueError("renew_before_days must be an integer")
+        if not (MIN_RENEW_BEFORE_DAYS <= renew_before_days <= MAX_RENEW_BEFORE_DAYS):
+            raise ValueError(
+                f"renew_before_days must be between {MIN_RENEW_BEFORE_DAYS} and {MAX_RENEW_BEFORE_DAYS}"
+            )
+        st["renew_before_days"] = renew_before_days
+    if ca is not None:
+        st["ca"] = _normalize_ca(ca)
+    if wildcard is not None:
+        if not isinstance(wildcard, bool):
+            raise ValueError("wildcard must be a boolean")
+        st["wildcard"] = wildcard
+    save_tls_state(data_dir, st)
+    return st
+
+
+def _load_domain_and_email(data_dir: Path) -> tuple[str, str]:
+    settings_path = data_dir / "settings.json"
+    if not settings_path.is_file():
+        raise ValueError("settings.json not found; please configure domain first")
+    s = load_settings(settings_path)
+    domain = str(s.get("domain") or "").strip()
+    email = str(s.get("acme_email") or "").strip() or (f"admin@{domain}" if domain else "")
+    return domain, email
+
+
+def _install_cert_atomically(src_fullchain: Path, src_privkey: Path, certs_dir: Path) -> None:
+    if not src_fullchain.is_file() or not src_privkey.is_file():
+        raise RuntimeError("acme.sh finished without producing certificate/key files")
+    fullchain_pem = src_fullchain.read_text(encoding="utf-8")
+    privkey_pem = src_privkey.read_text(encoding="utf-8")
+    if "BEGIN CERTIFICATE" not in fullchain_pem or "PRIVATE KEY" not in privkey_pem:
+        raise RuntimeError("Issued PEM files are invalid or incomplete")
+
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(certfile=str(src_fullchain), keyfile=str(src_privkey))
+
+    certs_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(certs_dir, 0o700)
+    dest_key = certs_dir / "privkey.pem"
+    dest_cert = certs_dir / "fullchain.pem"
+    write_secure_file(dest_key, privkey_pem.rstrip() + "\n")
+    write_secure_file(dest_cert, fullchain_pem.rstrip() + "\n")
+    os.chmod(dest_key, 0o600)
+    os.chmod(dest_cert, 0o644)
+
+
+def _run_step(
+    cmd: list[str],
+    *,
+    env: dict[str, str],
+    deadline: float,
+    on_line: Callable[[str], None],
+) -> int:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("Certificate issuance timed out")
+
+    proc = subprocess.Popen(
+        cmd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+    )
+
+    timed_out = False
+
+    def _kill_on_timeout() -> None:
+        nonlocal timed_out
+        timed_out = True
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+    timer = threading.Timer(remaining, _kill_on_timeout)
+    timer.daemon = True
+    timer.start()
+    try:
+        assert proc.stdout is not None
+        for raw in proc.stdout:
+            on_line(raw)
+        return proc.wait()
+    finally:
+        timer.cancel()
+        if proc.stdout is not None:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+        if timed_out:
+            raise TimeoutError("Certificate issuance timed out")
+
+
+def _build_acme_cmd(acme_sh: Path, acme_home_dir: Path, args: list[str]) -> list[str]:
+    prefix = [str(acme_sh)] if os.access(acme_sh, os.X_OK) else ["/bin/sh", str(acme_sh)]
+    return [
+        *prefix,
+        "--home",
+        str(acme_sh.parent),
+        "--config-home",
+        str(acme_home_dir),
+        "--cert-home",
+        str(acme_home_dir),
+        *args,
+    ]
+
+
+def _prepare_job_params(
+    data_dir: Path,
+    *,
+    ca: str | None,
+    wildcard: bool | None,
+) -> tuple[Path, str, str, str, str, str, bool]:
+    acme_sh = find_acme_sh()
+    if acme_sh is None:
+        raise ValueError("acme.sh is not installed; unable to issue certificates automatically")
+
+    ali_key, ali_secret, configured = parse_alidns_env(data_dir)
+    if not configured:
+        raise ValueError("Alibaba Cloud DNS credentials are not configured")
+
+    domain, email = _load_domain_and_email(data_dir)
+    issuable, reason = validate_issuable_domain(domain)
+    if not issuable:
+        raise ValueError(f"Domain is not eligible for ACME DNS-01 issuance ({reason}): {domain!r}")
+
+    st = load_tls_state(data_dir)
+    resolved_ca = _normalize_ca(ca if ca is not None else st["ca"])
+    resolved_wildcard = bool(wildcard) if wildcard is not None else bool(st["wildcard"])
+    return acme_sh, ali_key, ali_secret, domain, email, resolved_ca, resolved_wildcard
+
+
+def run_acme_certificate_job(
+    data_dir: Path,
+    *,
+    ca: str | None = None,
+    wildcard: bool | None = None,
+    force: bool = False,
+    action: str = "issue",
+    log_callback: Callable[[str], None] | None = None,
+    _already_registered_active: bool = False,
+) -> dict[str, Any]:
+    """Execute AliDNS ACME issuance/renewal synchronously with cross-process lock."""
+    data_key = str(data_dir.resolve())
+    acme_dir = data_dir / "acme"
+    acme_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(acme_dir, 0o700)
+    except OSError:
+        pass
+
+    lock_file = _lock_path(data_dir)
+    fh = open(lock_file, "a+", encoding="utf-8")
+    acquired = False
+    try:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            acquired = True
+        except BlockingIOError as exc:
+            raise AcmeJobBusyError("A certificate task is already running") from exc
+
+        if not _already_registered_active:
+            with _launch_lock:
+                _active_data_dirs.add(data_key)
+
+        acme_sh, ali_key, ali_secret, domain, email, resolved_ca, resolved_wildcard = (
+            _prepare_job_params(data_dir, ca=ca, wildcard=wildcard)
+        )
+
+        st = load_tls_state(data_dir)
+        st["ca"] = resolved_ca
+        st["wildcard"] = resolved_wildcard
+        log_buf: deque[str] = deque(maxlen=MAX_JOB_LOG_LINES)
+        job: dict[str, Any] = {
+            "state": "running",
+            "action": action,
+            "domain": domain,
+            "ca": resolved_ca,
+            "wildcard": resolved_wildcard,
+            "started_at": _iso_now(),
+            "finished_at": "",
+            "error": "",
+            "logs": [],
+        }
+        st["last_job"] = job
+        save_tls_state(data_dir, st)
+
+        last_flush = [time.monotonic()]
+
+        def _emit(line: str, *, force_flush: bool = False) -> None:
+            safe = redact_acme_line(line, ali_key=ali_key, ali_secret=ali_secret)
+            if not safe:
+                return
+            log_buf.append(safe)
+            job["logs"] = list(log_buf)
+            if log_callback is not None:
+                try:
+                    log_callback(f"[acme] {safe}")
+                except Exception:
+                    pass
+            now = time.monotonic()
+            if force_flush or (now - last_flush[0]) >= 1.5:
+                last_flush[0] = now
+                st["last_job"] = job
+                save_tls_state(data_dir, st)
+
+        # Credentials passed ONLY via subprocess env (never argv).
+        env = dict(os.environ)
+        env["Ali_Key"] = ali_key
+        env["Ali_Secret"] = ali_secret
+        env["LE_WORKING_DIR"] = str(acme_sh.parent)
+        env["LE_CONFIG_HOME"] = str(acme_dir)
+        env["AUTO_UPGRADE"] = "0"
+
+        domain_args = ["-d", domain]
+        if resolved_wildcard:
+            wc = compute_wildcard_domain(domain)
+            if wc and wc != domain:
+                domain_args.extend(["-d", wc])
+
+        deadline = time.monotonic() + ACME_SUBPROCESS_TIMEOUT_SECONDS
+        _emit(
+            f"Starting {action} for {domain}"
+            + (f" ({', '.join(domain_args)})" if resolved_wildcard else "")
+            + f" using CA={resolved_ca}",
+            force_flush=True,
+        )
+
+        # Step 1: Register account (best-effort; ZeroSSL uses email for free EAB registration).
+        reg_cmd = _build_acme_cmd(
+            acme_sh,
+            acme_dir,
+            ["--register-account", "-m", email, "--server", resolved_ca],
+        )
+        reg_rc = _run_step(reg_cmd, env=env, deadline=deadline, on_line=_emit)
+        if reg_rc != 0:
+            _emit(f"Account registration exited with code {reg_rc} (continuing)")
+
+        # Step 2: Issue certificate via Alibaba Cloud DNS-01.
+        issue_args = [
+            "--issue",
+            "--dns",
+            "dns_ali",
+            *domain_args,
+            "--server",
+            resolved_ca,
+            "--keylength",
+            "2048",
+        ]
+        if force:
+            issue_args.append("--force")
+        issue_cmd = _build_acme_cmd(acme_sh, acme_dir, issue_args)
+        issue_rc = _run_step(issue_cmd, env=env, deadline=deadline, on_line=_emit)
+        # acme.sh exit code 2 means cert already valid and not due for renewal (skip).
+        if issue_rc != 0 and not (issue_rc == 2 and not force):
+            raise RuntimeError(f"acme.sh --issue failed (exit {issue_rc})")
+
+        # Step 3: Install to temp files, validate keypair, then atomically replace data/certs/.
+        with tempfile.TemporaryDirectory(prefix="relay-acme-") as tmp:
+            tmp_fullchain = Path(tmp) / "fullchain.pem"
+            tmp_privkey = Path(tmp) / "privkey.pem"
+            install_cmd = _build_acme_cmd(
+                acme_sh,
+                acme_dir,
+                [
+                    "--install-cert",
+                    "-d",
+                    domain,
+                    "--fullchain-file",
+                    str(tmp_fullchain),
+                    "--key-file",
+                    str(tmp_privkey),
+                ],
+            )
+            install_rc = _run_step(install_cmd, env=env, deadline=deadline, on_line=_emit)
+            if install_rc != 0:
+                raise RuntimeError(f"acme.sh --install-cert failed (exit {install_rc})")
+
+            _install_cert_atomically(tmp_fullchain, tmp_privkey, data_dir / "certs")
+
+        job["state"] = "succeeded"
+        job["finished_at"] = _iso_now()
+        job["error"] = ""
+        st["last_auto_renew_error_at"] = ""
+        _emit("Certificate validated and installed; sub_server will hot-reload within ~5s", force_flush=True)
+        return dict(job)
+    except AcmeJobBusyError:
+        raise
+    except Exception as exc:
+        ali_key, ali_secret, _ = parse_alidns_env(data_dir)
+        err_msg = redact_acme_line(str(exc), ali_key=ali_key, ali_secret=ali_secret)
+        try:
+            st = load_tls_state(data_dir)
+            job = dict(st.get("last_job") or _default_job())
+            job["state"] = "failed"
+            job["action"] = action
+            job["finished_at"] = _iso_now()
+            job["error"] = err_msg
+            if log_callback is not None:
+                try:
+                    log_callback(f"[acme] ERROR: {err_msg}")
+                except Exception:
+                    pass
+            logs = list(job.get("logs") or [])
+            logs.append(f"ERROR: {err_msg}")
+            job["logs"] = logs[-MAX_JOB_LOG_LINES:]
+            st["last_job"] = job
+            if action == "renew":
+                st["last_auto_renew_error_at"] = _iso_now()
+            save_tls_state(data_dir, st)
+            return dict(job)
+        except Exception:
+            raise
+    finally:
+        if not _already_registered_active:
+            with _launch_lock:
+                _active_data_dirs.discard(data_key)
+        if acquired:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+        fh.close()
+
+
+def start_acme_job_async(
+    data_dir: Path,
+    *,
+    ca: str | None = None,
+    wildcard: bool | None = None,
+    force: bool = False,
+    action: str = "issue",
+) -> dict[str, Any]:
+    """Validate prerequisites and launch an async background issuance/renewal job."""
+    data_key = str(data_dir.resolve())
+    with _launch_lock:
+        if data_key in _active_data_dirs:
+            raise AcmeJobBusyError("A certificate task is already running")
+
+        # Validate lock across processes before marking active.
+        lock_file = _lock_path(data_dir)
+        if lock_file.exists():
+            try:
+                with open(lock_file, "a+", encoding="utf-8") as fh:
+                    try:
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError as exc:
+                        raise AcmeJobBusyError("A certificate task is already running") from exc
+                    else:
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+
+        _, _, _, domain, _, resolved_ca, resolved_wildcard = _prepare_job_params(
+            data_dir, ca=ca, wildcard=wildcard
+        )
+
+        st = load_tls_state(data_dir)
+        st["ca"] = resolved_ca
+        st["wildcard"] = resolved_wildcard
+        job: dict[str, Any] = {
+            "state": "running",
+            "action": action,
+            "domain": domain,
+            "ca": resolved_ca,
+            "wildcard": resolved_wildcard,
+            "started_at": _iso_now(),
+            "finished_at": "",
+            "error": "",
+            "logs": [f"Queued {action} for {domain} (CA={resolved_ca})"],
+        }
+        st["last_job"] = job
+        save_tls_state(data_dir, st)
+        _active_data_dirs.add(data_key)
+
+    def _worker() -> None:
+        try:
+            run_acme_certificate_job(
+                data_dir,
+                ca=resolved_ca,
+                wildcard=resolved_wildcard,
+                force=force,
+                action=action,
+                _already_registered_active=True,
+            )
+        finally:
+            with _launch_lock:
+                _active_data_dirs.discard(data_key)
+
+    thread = threading.Thread(target=_worker, name="acme-issue-job", daemon=True)
+    thread.start()
+    return dict(job)
+
+
+def maybe_auto_renew_certificate(
+    data_dir: Path,
+    *,
+    log_fn: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Check if installed cert is near expiry and auto-renew via AliDNS when eligible."""
+    st = load_tls_state(data_dir)
+    st["last_auto_check_at"] = _iso_now()
+    save_tls_state(data_dir, st)
+
+    if not st["auto_renew"]:
+        return {"action": "skipped", "reason": "disabled"}
+    if find_acme_sh() is None:
+        return {"action": "skipped", "reason": "acme_unavailable"}
+    _, _, configured = parse_alidns_env(data_dir)
+    if not configured:
+        return {"action": "skipped", "reason": "alidns_missing"}
+    try:
+        domain, _ = _load_domain_and_email(data_dir)
+    except Exception:
+        return {"action": "skipped", "reason": "settings_invalid"}
+    issuable, reason = validate_issuable_domain(domain)
+    if not issuable:
+        return {"action": "skipped", "reason": f"domain_{reason}"}
+
+    cert = parse_cert_info(data_dir)
+    if not cert.get("installed"):
+        return {"action": "skipped", "reason": "no_cert"}
+    days_left = cert.get("days_left")
+    if days_left is None or days_left > int(st["renew_before_days"]):
+        return {"action": "skipped", "reason": "not_due", "days_left": days_left}
+
+    err_at = _parse_iso(str(st.get("last_auto_renew_error_at") or ""))
+    if err_at is not None:
+        elapsed = (datetime.now(timezone.utc) - err_at).total_seconds()
+        if elapsed < AUTO_RENEW_ERROR_COOLDOWN_SECONDS:
+            return {"action": "skipped", "reason": "error_cooldown"}
+
+    if log_fn is not None:
+        log_fn(
+            f"[supervisor] TLS certificate for {domain} has {days_left} day(s) left "
+            f"(threshold={st['renew_before_days']}); starting auto-renewal via {st['ca']}"
+        )
+
+    try:
+        job = run_acme_certificate_job(
+            data_dir,
+            ca=st["ca"],
+            wildcard=st["wildcard"],
+            force=True,
+            action="renew",
+            log_callback=log_fn,
+        )
+    except AcmeJobBusyError:
+        return {"action": "skipped", "reason": "busy"}
+
+    if job.get("state") == "succeeded":
+        return {"action": "renewed", "job": job}
+    return {"action": "failed", "job": job}

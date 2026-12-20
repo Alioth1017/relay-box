@@ -23,6 +23,18 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from app.acme_manager import (
+    AcmeJobBusyError,
+    SUPPORTED_CAS,
+    compute_wildcard_domain,
+    find_acme_sh,
+    load_tls_state,
+    parse_alidns_env,
+    parse_cert_info,
+    start_acme_job_async,
+    update_auto_renew_config,
+    validate_issuable_domain,
+)
 from app.admin_auth import (
     SESSION_TTL_SECONDS,
     LoginRateLimiter,
@@ -118,69 +130,7 @@ def _signal_supervisor(signum: int) -> bool:
 
 
 def _parse_cert_info(data_dir: Path) -> dict[str, Any]:
-    cert_path = data_dir / "certs" / "fullchain.pem"
-    if not _has_tls_certs(data_dir):
-        return {
-            "installed": False,
-            "subject": "",
-            "issuer": "",
-            "not_before": "",
-            "not_after": "",
-            "days_left": None,
-        }
-
-    proc = subprocess.run(
-        [
-            "openssl",
-            "x509",
-            "-in",
-            str(cert_path),
-            "-noout",
-            "-subject",
-            "-issuer",
-            "-startdate",
-            "-enddate",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        return {
-            "installed": True,
-            "error": proc.stderr.strip() or "Failed to read certificate",
-            "subject": "",
-            "issuer": "",
-            "not_before": "",
-            "not_after": "",
-            "days_left": None,
-        }
-
-    info: dict[str, Any] = {
-        "installed": True,
-        "subject": "",
-        "issuer": "",
-        "not_before": "",
-        "not_after": "",
-        "days_left": None,
-    }
-    for line in proc.stdout.splitlines():
-        if line.startswith("subject="):
-            info["subject"] = line.split("=", 1)[1].strip()
-        elif line.startswith("issuer="):
-            info["issuer"] = line.split("=", 1)[1].strip()
-        elif line.startswith("notBefore="):
-            info["not_before"] = line.split("=", 1)[1].strip()
-        elif line.startswith("notAfter="):
-            val = line.split("=", 1)[1].strip()
-            info["not_after"] = val
-            try:
-                dt = datetime.strptime(val, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc)
-                delta = (dt - datetime.now(timezone.utc)).total_seconds() / 86400.0
-                info["days_left"] = max(0, int(round(delta))) if delta >= 0 else int(delta)
-            except ValueError:
-                pass
-    return info
+    return parse_cert_info(data_dir)
 
 
 def _parse_env_file(path: Path) -> dict[str, str]:
@@ -444,8 +394,12 @@ def make_admin_handler(state: AdminState):
                     self._handle_sync()
                 elif path == "/api/public-inbound/rotate":
                     self._handle_rotate()
+                elif path == "/api/tls/issue":
+                    self._handle_issue_tls()
                 else:
                     self._send_json(404, {"error": f"Unknown API endpoint: {path}"})
+            except AcmeJobBusyError as exc:
+                self._send_json(409, {"error": _redact(str(exc))})
             except ValueError as exc:
                 self._send_json(400, {"error": _redact(str(exc))})
             except Exception as exc:
@@ -463,6 +417,8 @@ def make_admin_handler(state: AdminState):
                     self._handle_put_auth()
                 elif path == "/api/tls/alidns":
                     self._handle_put_alidns()
+                elif path == "/api/tls/auto-renew":
+                    self._handle_put_auto_renew()
                 elif path == "/api/tls/upload":
                     self._handle_upload_tls()
                 else:
@@ -1086,16 +1042,7 @@ def make_admin_handler(state: AdminState):
                 self._send_json(200, {"ok": True, "target": target, "reloaded": reloaded})
 
         def _handle_get_tls(self) -> None:
-            env_path = state.data_dir / "alidns.env"
-            env_vals = _parse_env_file(env_path)
-            ali_key = env_vals.get("Ali_Key", "")
-            ali_secret = env_vals.get("Ali_Secret", "")
-            configured = bool(
-                ali_key
-                and ali_secret
-                and not ali_key.startswith("PASTE_YOUR_")
-                and not ali_secret.startswith("PASTE_YOUR_")
-            )
+            ali_key, ali_secret, configured = parse_alidns_env(state.data_dir)
             domain = ""
             acme_email = ""
             settings_path = state.data_dir / "settings.json"
@@ -1107,12 +1054,26 @@ def make_admin_handler(state: AdminState):
                 except Exception:
                     pass
 
+            domain_issuable, domain_issue_reason = validate_issuable_domain(domain)
+            tls_state = load_tls_state(state.data_dir)
+
             self._send_json(
                 200,
                 {
                     "cert": _parse_cert_info(state.data_dir),
                     "domain": domain,
                     "acme_email": acme_email,
+                    "acme_available": find_acme_sh() is not None,
+                    "domain_issuable": domain_issuable,
+                    "domain_issue_reason": domain_issue_reason,
+                    "wildcard_preview": compute_wildcard_domain(domain) if domain_issuable else "",
+                    "auto_renew": tls_state["auto_renew"],
+                    "renew_before_days": tls_state["renew_before_days"],
+                    "ca": tls_state["ca"],
+                    "wildcard": tls_state["wildcard"],
+                    "supported_cas": list(SUPPORTED_CAS),
+                    "last_auto_check_at": tls_state["last_auto_check_at"],
+                    "job": tls_state["last_job"],
                     "alidns": {
                         "configured": configured,
                         "ali_key_masked": _mask_secret(ali_key),
@@ -1120,6 +1081,47 @@ def make_admin_handler(state: AdminState):
                     },
                     "issue_command": "./scripts/docker-issue-cert.sh",
                     "issue_wildcard_command": "./scripts/docker-issue-cert.sh --wildcard",
+                },
+            )
+
+        def _handle_issue_tls(self) -> None:
+            body = self._read_json_body()
+            ca_raw = body.get("ca")
+            ca = str(ca_raw).strip().lower() if ca_raw is not None and str(ca_raw).strip() else None
+            wildcard_raw = body.get("wildcard")
+            wildcard = bool(wildcard_raw) if wildcard_raw is not None else None
+            force = bool(body.get("force", False))
+            action = "renew" if force else "issue"
+            job = start_acme_job_async(
+                state.data_dir,
+                ca=ca,
+                wildcard=wildcard,
+                force=force,
+                action=action,
+            )
+            self._send_json(202, {"ok": True, "job": job})
+
+        def _handle_put_auto_renew(self) -> None:
+            body = self._read_json_body()
+            auto_renew = body.get("auto_renew") if "auto_renew" in body else None
+            renew_before_days = body.get("renew_before_days") if "renew_before_days" in body else None
+            ca = body.get("ca") if "ca" in body else None
+            wildcard = body.get("wildcard") if "wildcard" in body else None
+            st = update_auto_renew_config(
+                state.data_dir,
+                auto_renew=auto_renew,
+                renew_before_days=renew_before_days,
+                ca=ca,
+                wildcard=wildcard,
+            )
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "auto_renew": st["auto_renew"],
+                    "renew_before_days": st["renew_before_days"],
+                    "ca": st["ca"],
+                    "wildcard": st["wildcard"],
                 },
             )
 
@@ -1248,7 +1250,7 @@ def make_admin_handler(state: AdminState):
 
         def log_message(self, fmt: str, *args: object) -> None:
             raw_path = urlsplit(getattr(self, "path", "")).path
-            if raw_path in {"/api/me", "/api/logs"}:
+            if raw_path in {"/api/me", "/api/logs", "/api/tls"}:
                 return
             addr = self.address_string()
             cmd = getattr(self, "command", "-")

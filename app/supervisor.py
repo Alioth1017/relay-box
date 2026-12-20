@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from app.acme_manager import AUTO_RENEW_CHECK_INTERVAL_SECONDS, maybe_auto_renew_certificate
 from app.admin_auth import ensure_admin_credentials
 from app.builder import print_summary, sync_once
 from app.settings import (
@@ -413,6 +414,26 @@ def main() -> int:
                 break
             _run_sync_and_maybe_reload()
 
+    def _tls_renew_loop() -> None:
+        # Delay initial check so startup sync and admin console settle first.
+        if stop_event.wait(timeout=60.0):
+            return
+        while not stop_event.is_set():
+            with state_lock:
+                in_setup = bool(state["setup_mode"])
+            if not in_setup:
+                try:
+                    res = maybe_auto_renew_certificate(data_dir, log_fn=logger.write)
+                    if res.get("action") == "renewed":
+                        logger.write("[supervisor] TLS certificate auto-renewal succeeded")
+                    elif res.get("action") == "failed":
+                        err = (res.get("job") or {}).get("error") or "unknown error"
+                        logger.write(f"[supervisor] TLS certificate auto-renewal failed: {err}")
+                except Exception as exc:
+                    logger.write(f"[supervisor] TLS auto-renewal check error: {exc}")
+            if stop_event.wait(timeout=AUTO_RENEW_CHECK_INTERVAL_SECONDS):
+                return
+
     if admin_enabled:
         admin_server_proc.start()
     if not state["setup_mode"]:
@@ -422,6 +443,8 @@ def main() -> int:
 
     sync_thread = threading.Thread(target=_sync_loop, name="sync-loop", daemon=True)
     sync_thread.start()
+    tls_renew_thread = threading.Thread(target=_tls_renew_loop, name="tls-renew-loop", daemon=True)
+    tls_renew_thread.start()
 
     try:
         while not stop_event.is_set():

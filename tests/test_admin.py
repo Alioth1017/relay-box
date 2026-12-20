@@ -15,6 +15,7 @@ from pathlib import Path
 
 from unittest import mock
 
+import app.acme_manager as acme_mod
 import app.cli as cli_mod
 import app.version as version_mod
 from app.admin_auth import LoginRateLimiter, ensure_admin_credentials
@@ -474,6 +475,113 @@ class TestAdminServer(unittest.TestCase):
                 self.assertFalse(v3["cached"])
 
             self.assertEqual(m_fetch.call_count, 2)
+
+    def test_tls_issue_and_auto_renew_api(self) -> None:
+        import time
+
+        self._login()
+
+        # Setup mode / missing AliDNS & placeholder domain
+        code, tls0, _ = self.client.request("GET", "/api/tls")
+        self.assertEqual(code, 200)
+        self.assertIn("auto_renew", tls0)
+        self.assertIn("supported_cas", tls0)
+        self.assertEqual(tls0["supported_cas"], ["letsencrypt", "zerossl"])
+        self.assertFalse(tls0["domain_issuable"])
+
+        # Reject invalid CA / missing creds
+        code, _, _ = self.client.request("PUT", "/api/tls/auto-renew", {"ca": "badca"})
+        self.assertEqual(code, 400)
+        code, _, _ = self.client.request("PUT", "/api/tls/auto-renew", {"renew_before_days": 2})
+        self.assertEqual(code, 400)
+
+        code, pref, _ = self.client.request(
+            "PUT",
+            "/api/tls/auto-renew",
+            {"auto_renew": True, "renew_before_days": 25, "ca": "zerossl", "wildcard": True},
+        )
+        self.assertEqual(code, 200, msg=pref)
+        self.assertEqual(pref["ca"], "zerossl")
+        self.assertEqual(pref["renew_before_days"], 25)
+        self.assertTrue(pref["wildcard"])
+
+        # Issue without AliDNS creds must return 400
+        mock_acme = self.data_dir / "mock_acme.sh"
+        mock_acme.write_text(
+            """#!/usr/bin/env python3
+import subprocess, sys
+args = sys.argv[1:]
+if "--install-cert" in args:
+    fc = args[args.index("--fullchain-file") + 1]
+    kf = args[args.index("--key-file") + 1]
+    subprocess.run([
+        "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+        "-keyout", kf, "-out", fc, "-days", "15", "-subj", "/CN=relay.mydomain.org",
+    ], check=True, capture_output=True)
+sys.exit(0)
+""",
+            encoding="utf-8",
+        )
+        mock_acme.chmod(0o755)
+
+        with mock.patch.object(acme_mod, "find_acme_sh", return_value=mock_acme):
+            code, _, _ = self.client.request("POST", "/api/tls/issue", {"ca": "letsencrypt"})
+            self.assertEqual(code, 400)
+
+            # Configure AliDNS and valid public domain
+            code, _, _ = self.client.request(
+                "PUT",
+                "/api/tls/alidns",
+                {"ali_key": "API_TEST_KEY_01", "ali_secret": "API_TEST_SECRET_01"},
+            )
+            self.assertEqual(code, 200)
+            (self.data_dir / "settings.json").write_text(
+                json.dumps(
+                    {
+                        "domain": "relay.mydomain.org",
+                        "acme_email": "ops@mydomain.org",
+                        "sni": "www.apple.com",
+                        "public_vless_port": 20820,
+                        "sub_port": 20880,
+                        "lan_auto_port": 20810,
+                        "lan_auto_remark": "relay-auto",
+                        "regions": [
+                            {
+                                "tag": "us",
+                                "remark": "relay-US",
+                                "lan_port": 20811,
+                                "sub_url": "https://sub.mydomain.org/feed",
+                                "protocols": ["anytls"],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # Invalid CA rejected even after creds & domain are ready
+            code, _, _ = self.client.request("POST", "/api/tls/issue", {"ca": "invalid"})
+            self.assertEqual(code, 400)
+
+            # Valid async issue returns 202 and completes cleanly
+            code, issued, _ = self.client.request(
+                "POST", "/api/tls/issue", {"ca": "letsencrypt", "wildcard": False, "force": True}
+            )
+            self.assertEqual(code, 202, msg=issued)
+            self.assertEqual(issued["job"]["state"], "running")
+
+            final_state = ""
+            for _ in range(50):
+                code, polled, _ = self.client.request("GET", "/api/tls")
+                self.assertEqual(code, 200)
+                final_state = polled["job"]["state"]
+                if final_state != "running":
+                    break
+                time.sleep(0.1)
+
+            self.assertEqual(final_state, "succeeded", msg=polled["job"])
+            self.assertTrue(polled["cert"]["installed"])
+            self.assertEqual(oct((self.data_dir / "certs" / "privkey.pem").stat().st_mode & 0o777), "0o600")
 
 
 if __name__ == "__main__":

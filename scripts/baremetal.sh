@@ -18,12 +18,14 @@ RELAY_DATA_DIR="${RELAY_DATA_DIR:-${REPO_DIR}/data}"
 RELAY_RUNTIME_DIR="${RELAY_RUNTIME_DIR:-${RELAY_DATA_DIR}/.runtime}"
 SING_BOX_BIN="${SING_BOX_BIN:-${REPO_DIR}/bin/sing-box}"
 SING_BOX_VERSION="${SING_BOX_VERSION:-1.14.9}"
+ACME_SH_VERSION="${ACME_SH_VERSION:-3.1.0}"
+ACME_SH_HOME="${ACME_SH_HOME:-${REPO_DIR}/bin/acme.sh}"
 UPDATE_CHECK_ENABLED="${UPDATE_CHECK_ENABLED:-true}"
 ADMIN_ENABLED="${ADMIN_ENABLED:-true}"
 ADMIN_HOST="${ADMIN_HOST:-127.0.0.1}"
 ADMIN_PORT="${ADMIN_PORT:-20890}"
 
-export RELAY_DATA_DIR RELAY_RUNTIME_DIR SING_BOX_BIN UPDATE_CHECK_ENABLED ADMIN_ENABLED ADMIN_HOST ADMIN_PORT
+export RELAY_DATA_DIR RELAY_RUNTIME_DIR SING_BOX_BIN ACME_SH_HOME UPDATE_CHECK_ENABLED ADMIN_ENABLED ADMIN_HOST ADMIN_PORT
 export PYTHONPATH="${REPO_DIR}"
 export PYTHONUNBUFFERED=1
 
@@ -95,8 +97,8 @@ detect_platform() {
 
 ensure_dirs() {
   mkdir -p "${RELAY_DATA_DIR}" "${RELAY_DATA_DIR}/cache" "${REPO_DIR}/bin"
-  mkdir -p -m 700 "${RELAY_DATA_DIR}/certs" "${RELAY_RUNTIME_DIR}"
-  chmod 700 "${RELAY_DATA_DIR}/certs" "${RELAY_RUNTIME_DIR}"
+  mkdir -p -m 700 "${RELAY_DATA_DIR}/certs" "${RELAY_DATA_DIR}/acme" "${RELAY_RUNTIME_DIR}"
+  chmod 700 "${RELAY_DATA_DIR}/certs" "${RELAY_DATA_DIR}/acme" "${RELAY_RUNTIME_DIR}"
 }
 
 install_sing_box() {
@@ -143,6 +145,50 @@ install_sing_box() {
   "${SING_BOX_BIN}" version | head -n 2
 }
 
+install_acme_sh() {
+  local force="$1"
+  if [[ "${force}" != "true" ]] && [[ -f "${ACME_SH_HOME}/acme.sh" ]] && [[ -f "${ACME_SH_HOME}/dnsapi/dns_ali.sh" ]]; then
+    echo "Preserved existing acme.sh at ${ACME_SH_HOME}/acme.sh"
+    return 0
+  fi
+
+  local url="https://github.com/acmesh-official/acme.sh/archive/refs/tags/${ACME_SH_VERSION}.tar.gz"
+  local tmp_dir extracted
+  tmp_dir="$(mktemp -d)"
+  _RELAY_TMP_DIR="${tmp_dir}"
+  trap 'rm -rf "${_RELAY_TMP_DIR:-}"; unset _RELAY_TMP_DIR' EXIT
+
+  echo "Downloading acme.sh ${ACME_SH_VERSION} from ${url} ..."
+  if ! curl -fsSL --retry 3 -o "${tmp_dir}/acme.tar.gz" "${url}"; then
+    echo "Warning: failed to download acme.sh (skipping; Web UI AliDNS issuance will be unavailable)." >&2
+    rm -rf "${tmp_dir}"
+    trap - EXIT
+    unset _RELAY_TMP_DIR
+    return 0
+  fi
+
+  tar -xzf "${tmp_dir}/acme.tar.gz" -C "${tmp_dir}"
+  extracted="${tmp_dir}/acme.sh-${ACME_SH_VERSION}"
+  if [[ ! -f "${extracted}/acme.sh" ]] || [[ ! -d "${extracted}/dnsapi" ]]; then
+    echo "Warning: unexpected acme.sh archive layout (skipping)." >&2
+    rm -rf "${tmp_dir}"
+    trap - EXIT
+    unset _RELAY_TMP_DIR
+    return 0
+  fi
+
+  rm -rf "${ACME_SH_HOME}"
+  mkdir -p "${ACME_SH_HOME}"
+  cp "${extracted}/acme.sh" "${ACME_SH_HOME}/acme.sh"
+  cp -R "${extracted}/dnsapi" "${ACME_SH_HOME}/dnsapi"
+  chmod +x "${ACME_SH_HOME}/acme.sh"
+
+  rm -rf "${tmp_dir}"
+  trap - EXIT
+  unset _RELAY_TMP_DIR
+  echo "Installed acme.sh at ${ACME_SH_HOME}/acme.sh"
+}
+
 cmd_install() {
   local force="false"
   if [[ "${1:-}" == "--force" ]]; then
@@ -175,6 +221,7 @@ cmd_install() {
   "${VENV_DIR}/bin/python3" -m pip install -r "${REPO_DIR}/requirements.txt"
 
   install_sing_box "${force}"
+  install_acme_sh "${force}"
 
   echo "Done. Next steps:"
   echo "  - Foreground test:   ./scripts/baremetal.sh run"

@@ -530,13 +530,61 @@
                 <h2 data-i18n="tls.cert_status_title">当前 TLS 证书状态</h2>
               </div>
               <dl id="tls-cert-details" class="detail-list"></dl>
-              <div class="callout callout-info" style="margin-top: 1rem; margin-bottom: 0;">
-                <strong data-i18n="tls.issue_cmd_title">宿主机签发命令（AliDNS + acme.sh）</strong>
+
+              <div class="tls-issue-box">
+                <div class="tls-issue-head">
+                  <strong data-i18n="tls.auto_issue_title">自动签发与续期（AliDNS + acme.sh）</strong>
+                  <span id="tls-auto-renew-badge" class="badge badge-ok" hidden></span>
+                </div>
+
+                <div id="tls-issue-prereq" class="callout callout-warn tls-prereq" hidden>
+                  <span id="tls-issue-prereq-text"></span>
+                  <button type="button" id="btn-tls-goto-global" class="btn btn-secondary btn-sm" hidden data-i18n="tls.goto_global">去修改域名</button>
+                </div>
+
+                <div class="tls-issue-controls">
+                  <div class="field inline-ca-field">
+                    <label for="tls-ca" data-i18n="tls.ca_label">证书颁发机构 (CA)</label>
+                    <select id="tls-ca" class="input-sm">
+                      <option value="letsencrypt">Let's Encrypt</option>
+                      <option value="zerossl">ZeroSSL</option>
+                    </select>
+                  </div>
+                  <p id="tls-zerossl-hint" class="muted tls-hint" hidden data-i18n="tls.zerossl_hint">ZeroSSL 免费签发会自动使用 settings.json 中的 acme_email 注册账户；如遇频率限制可切回 Let's Encrypt。</p>
+                  <div class="tls-checkbox-row">
+                    <label class="checkbox-inline">
+                      <input id="tls-wildcard" type="checkbox">
+                      <span id="tls-wildcard-label" data-i18n="tls.wildcard_label">同时签发泛域名</span>
+                    </label>
+                    <label class="checkbox-inline">
+                      <input id="tls-auto-renew" type="checkbox" checked>
+                      <span id="tls-auto-renew-label" data-i18n="tls.auto_renew_label">到期前 30 天自动续期</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="tls-issue-actions">
+                  <button type="button" id="btn-tls-issue" class="btn btn-primary btn-sm" disabled data-i18n="tls.issue_btn">一键签发证书</button>
+                </div>
+
+                <div id="tls-job-box" class="tls-job-box" hidden>
+                  <div id="tls-job-banner" class="callout callout-info">
+                    <span id="tls-job-status-text"></span>
+                  </div>
+                  <details id="tls-job-logs-details" class="tls-job-logs-details">
+                    <summary data-i18n="tls.job_logs_toggle">查看签发进度日志</summary>
+                    <pre id="tls-job-logs" class="tls-job-logs mono"></pre>
+                  </details>
+                </div>
+              </div>
+
+              <details class="tls-cli-disclosure">
+                <summary data-i18n="tls.issue_cmd_title">宿主机签发命令（AliDNS + acme.sh）</summary>
                 <div class="cmd-row">
                   <code id="tls-issue-cmd" class="mono">./scripts/docker-issue-cert.sh</code>
                   <button type="button" id="btn-copy-issue-cmd" class="btn btn-ghost btn-sm" data-i18n="tls.copy">复制</button>
                 </div>
-              </div>
+              </details>
             </div>
 
             <form id="alidns-form" class="panel" novalidate>

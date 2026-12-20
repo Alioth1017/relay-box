@@ -13,6 +13,7 @@ from pathlib import Path
 
 from unittest import mock
 
+import app.acme_manager as acme_mod
 import app.fetcher as fetcher_mod
 import app.version as version_mod
 from app.builder import build_config, select_node_for_region, sync_once, validate_and_write_config
@@ -694,6 +695,210 @@ class TestVersionChecker(unittest.TestCase):
             self.assertTrue(info["no_release"])
             self.assertFalse(info["has_update"])
             self.assertEqual(info["error"], "")
+
+
+def _write_mock_acme_sh(directory: Path, log_file: Path) -> Path:
+    """Create an executable mock acme.sh that records argv/env and generates real PEM certs."""
+    script = directory / "acme.sh"
+    script.write_text(
+        f"""#!/usr/bin/env python3
+import json, os, subprocess, sys
+args = sys.argv[1:]
+with open({str(log_file)!r}, "a", encoding="utf-8") as f:
+    f.write(json.dumps({{
+        "args": args,
+        "has_ali_key_env": bool(os.environ.get("Ali_Key")),
+        "has_ali_secret_env": bool(os.environ.get("Ali_Secret")),
+        "ali_key_in_args": os.environ.get("Ali_Key", "__NO__") in " ".join(args),
+        "ali_secret_in_args": os.environ.get("Ali_Secret", "__NO__") in " ".join(args),
+    }}) + "\\n")
+if "--install-cert" in args:
+    fc = args[args.index("--fullchain-file") + 1]
+    kf = args[args.index("--key-file") + 1]
+    subprocess.run([
+        "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+        "-keyout", kf, "-out", fc, "-days", "10", "-subj", "/CN=relay.mydomain.org",
+    ], check=True, capture_output=True)
+elif "--issue" in args:
+    print("Mock DNS-01 txt record ok, Ali_Key=" + os.environ.get("Ali_Key", ""))
+sys.exit(0)
+""",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    return script
+
+
+class TestAcmeManager(unittest.TestCase):
+    def test_domain_validation_and_wildcard(self) -> None:
+        for bad, expected_reason in (
+            ("", "empty"),
+            ("192.168.1.50", "ip_address"),
+            ("::1", "ip_address"),
+            ("localhost", "placeholder"),
+            ("relay.example.com", "placeholder"),
+            ("sub.example.com", "placeholder"),
+            ("notadomain", "invalid"),
+        ):
+            ok, reason = acme_mod.validate_issuable_domain(bad)
+            self.assertFalse(ok, msg=f"Expected reject for {bad!r}")
+            self.assertEqual(reason, expected_reason, msg=f"Unexpected reason for {bad!r}")
+
+        for good in ("relay.mydomain.org", "mydomain.org", "a.b.mydomain.io"):
+            ok, reason = acme_mod.validate_issuable_domain(good)
+            self.assertTrue(ok, msg=f"Expected accept for {good!r}")
+            self.assertEqual(reason, "")
+
+        self.assertEqual(acme_mod.compute_wildcard_domain("relay.mydomain.org"), "*.mydomain.org")
+        self.assertEqual(acme_mod.compute_wildcard_domain("mydomain.org"), "*.mydomain.org")
+
+    def test_redact_acme_line(self) -> None:
+        raw = "\x1b[32mINFO\x1b[0m key=MY_SECRET_KEY_123 sec=MY_SECRET_VAL_456 Ali_Secret=OTHER"
+        cleaned = acme_mod.redact_acme_line(raw, ali_key="MY_SECRET_KEY_123", ali_secret="MY_SECRET_VAL_456")
+        self.assertNotIn("\x1b[", cleaned)
+        self.assertNotIn("MY_SECRET_KEY_123", cleaned)
+        self.assertNotIn("MY_SECRET_VAL_456", cleaned)
+        self.assertNotIn("OTHER", cleaned)
+        self.assertIn("<redacted>", cleaned)
+
+    def test_run_acme_job_letsencrypt_and_zerossl_mock(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_dir = root / "data"
+            data_dir.mkdir()
+            (data_dir / "settings.json").write_text(
+                json.dumps(
+                    {
+                        "domain": "relay.mydomain.org",
+                        "acme_email": "ops@mydomain.org",
+                        "sni": "www.apple.com",
+                        "public_vless_port": 20820,
+                        "sub_port": 20880,
+                        "lan_auto_port": 20810,
+                        "lan_auto_remark": "relay-auto",
+                        "regions": [
+                            {
+                                "tag": "us",
+                                "remark": "relay-US",
+                                "lan_port": 20811,
+                                "sub_url": "https://sub.mydomain.org/feed",
+                                "protocols": ["anytls"],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (data_dir / "alidns.env").write_text(
+                "Ali_Key=MOCK_KEY_ABC123\nAli_Secret=MOCK_SECRET_XYZ789\n",
+                encoding="utf-8",
+            )
+            call_log = root / "acme_calls.jsonl"
+            mock_acme = _write_mock_acme_sh(root, call_log)
+
+            for ca_name in ("letsencrypt", "zerossl"):
+                call_log.unlink(missing_ok=True)
+                with mock.patch.object(acme_mod, "find_acme_sh", return_value=mock_acme):
+                    job = acme_mod.run_acme_certificate_job(
+                        data_dir,
+                        ca=ca_name,
+                        wildcard=True,
+                        force=True,
+                        action="issue",
+                    )
+                self.assertEqual(job["state"], "succeeded", msg=job)
+                self.assertEqual(job["ca"], ca_name)
+                self.assertNotIn("MOCK_KEY_ABC123", json.dumps(job))
+                self.assertNotIn("MOCK_SECRET_XYZ789", json.dumps(job))
+
+                calls = [json.loads(ln) for ln in call_log.read_text(encoding="utf-8").splitlines()]
+                self.assertEqual(len(calls), 3)
+                for c in calls:
+                    self.assertTrue(c["has_ali_key_env"])
+                    self.assertTrue(c["has_ali_secret_env"])
+                    self.assertFalse(c["ali_key_in_args"])
+                    self.assertFalse(c["ali_secret_in_args"])
+                issue_args = calls[1]["args"]
+                self.assertIn("dns_ali", issue_args)
+                self.assertIn("*.mydomain.org", issue_args)
+                self.assertIn(ca_name, issue_args)
+
+            self.assertEqual(oct((data_dir / "certs" / "fullchain.pem").stat().st_mode & 0o777), "0o644")
+            self.assertEqual(oct((data_dir / "certs" / "privkey.pem").stat().st_mode & 0o777), "0o600")
+            self.assertEqual(oct((data_dir / "tls_state.json").stat().st_mode & 0o777), "0o600")
+
+    def test_maybe_auto_renew_logic_and_cooldown(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_dir = root / "data"
+            data_dir.mkdir()
+            (data_dir / "settings.json").write_text(
+                json.dumps(
+                    {
+                        "domain": "relay.mydomain.org",
+                        "acme_email": "ops@mydomain.org",
+                        "sni": "www.apple.com",
+                        "public_vless_port": 20820,
+                        "sub_port": 20880,
+                        "lan_auto_port": 20810,
+                        "lan_auto_remark": "relay-auto",
+                        "regions": [
+                            {
+                                "tag": "us",
+                                "remark": "relay-US",
+                                "lan_port": 20811,
+                                "sub_url": "https://sub.mydomain.org/feed",
+                                "protocols": ["anytls"],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (data_dir / "alidns.env").write_text(
+                "Ali_Key=MOCK_KEY_1\nAli_Secret=MOCK_SECRET_1\n",
+                encoding="utf-8",
+            )
+            mock_acme = root / "acme.sh"
+            mock_acme.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            mock_acme.chmod(0o755)
+
+            with mock.patch.object(acme_mod, "find_acme_sh", return_value=mock_acme):
+                # Disabled -> skip
+                acme_mod.update_auto_renew_config(data_dir, auto_renew=False)
+                res_off = acme_mod.maybe_auto_renew_certificate(data_dir)
+                self.assertEqual(res_off["reason"], "disabled")
+
+                # Re-enable, cert valid for 60 days -> skip
+                acme_mod.update_auto_renew_config(data_dir, auto_renew=True, renew_before_days=30)
+                with mock.patch.object(
+                    acme_mod, "parse_cert_info", return_value={"installed": True, "days_left": 60}
+                ):
+                    res_ok = acme_mod.maybe_auto_renew_certificate(data_dir)
+                self.assertEqual(res_ok["reason"], "not_due")
+
+                # Cert expiring in 15 days -> triggers renew
+                with mock.patch.object(
+                    acme_mod, "parse_cert_info", return_value={"installed": True, "days_left": 15}
+                ):
+                    with mock.patch.object(
+                        acme_mod,
+                        "run_acme_certificate_job",
+                        return_value={"state": "succeeded"},
+                    ) as m_run:
+                        res_renew = acme_mod.maybe_auto_renew_certificate(data_dir)
+                self.assertEqual(res_renew["action"], "renewed")
+                m_run.assert_called_once()
+
+                # Error cooldown skips retry
+                st = acme_mod.load_tls_state(data_dir)
+                st["last_auto_renew_error_at"] = acme_mod._iso_now()
+                acme_mod.save_tls_state(data_dir, st)
+                with mock.patch.object(
+                    acme_mod, "parse_cert_info", return_value={"installed": True, "days_left": 5}
+                ):
+                    res_cool = acme_mod.maybe_auto_renew_certificate(data_dir)
+                self.assertEqual(res_cool["reason"], "error_cooldown")
 
 
 if __name__ == "__main__":

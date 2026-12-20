@@ -33,6 +33,8 @@
     lastLogsLines: [],
     lastLogsText: "",
     logTimer: null,
+    tlsJobTimer: null,
+    lastTlsJobState: "",
     qrCopyValue: "",
     themePref: localStorage.getItem("relay-theme") || "auto",
     lang: window.RELAY_I18N.detectInitialLang(),
@@ -259,6 +261,7 @@
   function showLogin(setupMode) {
     state.setupMode = !!setupMode;
     stopLogPolling();
+    stopTlsJobPolling();
     $("#app-shell").hidden = true;
     $("#login-view").hidden = false;
     $("#login-setup-banner").hidden = !setupMode;
@@ -987,6 +990,129 @@
     $("#alidns-status").textContent = ali.configured
       ? t("tls.alidns_configured", { masked: ali.ali_key_masked })
       : t("tls.alidns_missing");
+
+    const job = data.job || { state: "idle", logs: [] };
+    const prevJobState = state.lastTlsJobState;
+    state.lastTlsJobState = job.state || "idle";
+
+    const renewDays = data.renew_before_days || 30;
+    const autoBadge = $("#tls-auto-renew-badge");
+    autoBadge.hidden = false;
+    autoBadge.classList.remove("badge-ok", "badge-warn");
+    if (data.auto_renew) {
+      autoBadge.classList.add("badge-ok");
+      autoBadge.textContent = t("tls.auto_renew_badge_on");
+    } else {
+      autoBadge.classList.add("badge-warn");
+      autoBadge.textContent = t("tls.auto_renew_badge_off");
+    }
+    $("#tls-auto-renew").checked = Boolean(data.auto_renew);
+    $("#tls-auto-renew-label").textContent = t("tls.auto_renew_label", { days: renewDays });
+
+    if (job.state !== "running") {
+      $("#tls-ca").value = data.ca === "zerossl" ? "zerossl" : "letsencrypt";
+      $("#tls-wildcard").checked = Boolean(data.wildcard);
+    }
+    $("#tls-zerossl-hint").hidden = $("#tls-ca").value !== "zerossl";
+    $("#tls-wildcard-label").textContent = data.wildcard_preview
+      ? t("tls.wildcard_label_with", { pattern: data.wildcard_preview })
+      : t("tls.wildcard_label");
+
+    const prereqBox = $("#tls-issue-prereq");
+    const prereqText = $("#tls-issue-prereq-text");
+    const gotoGlobalBtn = $("#btn-tls-goto-global");
+    let prereqMsg = "";
+    let showGotoGlobal = false;
+    if (!data.acme_available) {
+      prereqMsg = t("tls.prereq_no_acme");
+    } else if (!ali.configured) {
+      prereqMsg = t("tls.prereq_no_alidns");
+    } else if (!data.domain_issuable) {
+      const reason = data.domain_issue_reason;
+      showGotoGlobal = true;
+      if (reason === "ip_address") prereqMsg = t("tls.prereq_domain_ip");
+      else if (reason === "placeholder") prereqMsg = t("tls.prereq_domain_placeholder");
+      else if (reason === "empty") prereqMsg = t("tls.prereq_domain_empty");
+      else prereqMsg = t("tls.prereq_domain_invalid");
+    }
+    prereqBox.hidden = !prereqMsg;
+    prereqText.textContent = prereqMsg;
+    gotoGlobalBtn.hidden = !showGotoGlobal;
+
+    const issueBtn = $("#btn-tls-issue");
+    const isRunning = job.state === "running";
+    issueBtn.disabled = Boolean(prereqMsg) || isRunning;
+    issueBtn.classList.toggle("is-loading", isRunning);
+    if (isRunning) {
+      issueBtn.textContent = t("tls.issuing_btn");
+    } else {
+      issueBtn.textContent = cert.installed ? t("tls.renew_btn") : t("tls.issue_btn");
+    }
+
+    const jobBox = $("#tls-job-box");
+    const jobBanner = $("#tls-job-banner");
+    const jobText = $("#tls-job-status-text");
+    const jobLogsDetails = $("#tls-job-logs-details");
+    const jobLogsEl = $("#tls-job-logs");
+    if (job.state && job.state !== "idle") {
+      jobBox.hidden = false;
+      jobBanner.classList.remove("callout-info", "callout-ok", "callout-danger", "callout-warn");
+      const caName = job.ca === "zerossl" ? "ZeroSSL" : "Let's Encrypt";
+      if (job.state === "running") {
+        jobBanner.classList.add("callout-info");
+        jobText.textContent = t("tls.job_running", { domain: job.domain || data.domain || "", ca: caName });
+        jobLogsDetails.open = true;
+      } else if (job.state === "succeeded") {
+        jobBanner.classList.add("callout-ok");
+        const finTime = job.finished_at
+          ? (() => {
+              const dt = new Date(job.finished_at);
+              return Number.isNaN(dt.getTime())
+                ? job.finished_at
+                : dt.toLocaleTimeString(state.lang === "en" ? "en-US" : "zh-CN", { hour12: false });
+            })()
+          : "";
+        jobText.textContent = t("tls.job_succeeded", { domain: job.domain || data.domain || "", ca: caName, time: finTime });
+      } else {
+        jobBanner.classList.add("callout-danger");
+        jobText.textContent = t("tls.job_failed", { error: job.error || "" });
+        jobLogsDetails.open = true;
+      }
+      const logsArr = Array.isArray(job.logs) ? job.logs : [];
+      jobLogsEl.textContent = logsArr.join("\n");
+      jobLogsEl.scrollTop = jobLogsEl.scrollHeight;
+    } else {
+      jobBox.hidden = true;
+      jobLogsEl.textContent = "";
+    }
+
+    if (prevJobState === "running" && job.state === "succeeded") {
+      showToast(t("tls.issue_done"), "ok");
+      loadStatus();
+      loadExport();
+    } else if (prevJobState === "running" && job.state === "failed") {
+      showToast(t("tls.issue_failed", { error: job.error || "" }), "error");
+    }
+
+    if (isRunning) {
+      startTlsJobPolling();
+    } else {
+      stopTlsJobPolling();
+    }
+  }
+
+  function startTlsJobPolling() {
+    if (state.tlsJobTimer) return;
+    state.tlsJobTimer = setInterval(() => {
+      loadTls();
+    }, 2000);
+  }
+
+  function stopTlsJobPolling() {
+    if (state.tlsJobTimer) {
+      clearInterval(state.tlsJobTimer);
+      state.tlsJobTimer = null;
+    }
   }
 
   async function loadTls() {
@@ -1489,6 +1615,55 @@
     $("#btn-copy-issue-cmd").addEventListener("click", () =>
       copyText($("#tls-issue-cmd").textContent, t("copy.issue_cmd"))
     );
+    $("#btn-tls-goto-global").addEventListener("click", () => {
+      switchTab("global");
+      $("#g-domain").focus();
+    });
+    const saveTlsPrefs = async (payload, toastMsg) => {
+      try {
+        await api("/api/tls/auto-renew", { method: "PUT", body: payload });
+        if (toastMsg) showToast(toastMsg, "ok");
+        await loadTls();
+      } catch (err) {
+        showToast(err.message, "error");
+        await loadTls();
+      }
+    };
+    $("#tls-ca").addEventListener("change", () => {
+      const ca = $("#tls-ca").value;
+      $("#tls-zerossl-hint").hidden = ca !== "zerossl";
+      saveTlsPrefs({ ca });
+    });
+    $("#tls-wildcard").addEventListener("change", () => {
+      saveTlsPrefs({ wildcard: $("#tls-wildcard").checked });
+    });
+    $("#tls-auto-renew").addEventListener("change", () => {
+      const enabled = $("#tls-auto-renew").checked;
+      const days = state.lastTls?.renew_before_days || 30;
+      saveTlsPrefs(
+        { auto_renew: enabled },
+        enabled ? t("tls.auto_renew_saved_on", { days }) : t("tls.auto_renew_saved_off")
+      );
+    });
+    $("#btn-tls-issue").addEventListener("click", async () => {
+      const ca = $("#tls-ca").value;
+      const wildcard = $("#tls-wildcard").checked;
+      const force = Boolean(state.lastTls?.cert?.installed);
+      const btn = $("#btn-tls-issue");
+      btn.disabled = true;
+      try {
+        await api("/api/tls/issue", {
+          method: "POST",
+          body: { ca, wildcard, force },
+        });
+        state.lastTlsJobState = "running";
+        showToast(t("tls.issue_started"), "ok");
+        await loadTls();
+      } catch (err) {
+        showToast(err.message, "error");
+        await loadTls();
+      }
+    });
     $("#alidns-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const btn = e.submitter || e.target.querySelector("button[type='submit']");
