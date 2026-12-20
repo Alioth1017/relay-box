@@ -6,6 +6,7 @@ import sys
 from typing import Any
 
 from app.parsers.models import (
+    ALLOWED_SS_PLUGINS,
     ParsedNode,
     build_tls_config,
     build_transport_config,
@@ -197,7 +198,7 @@ def _convert_clash_proxy(proxy: dict[str, Any]) -> ParsedNode | None:
             "password": password,
         }
         plugin = str(proxy.get("plugin") or "").strip()
-        if plugin:
+        if plugin and plugin.lower() in ALLOWED_SS_PLUGINS:
             outbound["plugin"] = plugin
             plugin_opts = proxy.get("plugin-opts")
             if isinstance(plugin_opts, str) and plugin_opts.strip():

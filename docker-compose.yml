@@ -8,6 +8,10 @@ services:
     image: relay-box:local
     container_name: relay-box
     restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
       - TZ=${TZ:-Asia/Shanghai}
       - RELAY_DATA_DIR=/data

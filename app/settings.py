@@ -9,6 +9,7 @@ import re
 import shutil
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -37,19 +38,50 @@ TAG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 RESERVED_TAGS = {"auto", "direct", "block", "dns", "dns-out"}
 HOSTNAME_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 EMAIL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._%+-]*@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
+MAX_REGEX_LENGTH = 512
+ALLOWED_PROXY_SCHEMES = {"http", "https", "socks5", "socks5h"}
 _SUB_TOKEN_RE = re.compile(r"/sub/[^/\s?#\"'&]+")
 _QUERY_SECRET_RE = re.compile(
     r"([?&](?:token|key|secret|password|pass|auth|access_token|api_key)=)[^&\s\"'#]+",
     re.IGNORECASE,
 )
 _URL_AUTH_RE = re.compile(r"((?:https?|socks5h?|socks4a?)://)[^\s/@\"']+:[^\s/@\"']+@")
+_AUTH_HEADER_RE = re.compile(r"(Authorization:\s*(?:Bearer|Basic)\s+)\S+", re.IGNORECASE)
+_SESSION_COOKIE_RE = re.compile(r"(relay_session=)[^;\s\"']+", re.IGNORECASE)
+_PEM_PRIVATE_KEY_RE = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"
+)
+
+
+def curl_escape(val: str) -> str:
+    """Escape a value for safe embedding inside a double-quoted curl -K config string."""
+    return val.replace("\\", "\\\\").replace('"', '\\"').replace("\r", "").replace("\n", "")
+
+
+def validate_proxy_url(proxy_url: str, label: str = "fetch_proxy") -> str:
+    """Validate an optional HTTP(S) or SOCKS5(H) proxy URL."""
+    val = str(proxy_url or "").strip()
+    if not val:
+        return ""
+    if val.startswith("-") or any(ch.isspace() for ch in val):
+        raise ValueError(f"{label} must not start with '-' or contain whitespace")
+    parsed = urlsplit(val)
+    scheme = parsed.scheme.lower()
+    if scheme not in ALLOWED_PROXY_SCHEMES or not parsed.hostname:
+        raise ValueError(
+            f"{label} must use one of {sorted(ALLOWED_PROXY_SCHEMES)} with a valid host"
+        )
+    return val
 
 
 def redact_sensitive_text(text: str) -> str:
-    """Redact subscription path tokens, sensitive query parameters, and URL credentials."""
-    redacted = _SUB_TOKEN_RE.sub("/sub/<redacted>", text)
+    """Redact subscription path tokens, sensitive query parameters, URL creds, auth headers, cookies, and keys."""
+    redacted = _PEM_PRIVATE_KEY_RE.sub("<redacted-private-key>", text)
+    redacted = _SUB_TOKEN_RE.sub("/sub/<redacted>", redacted)
     redacted = _QUERY_SECRET_RE.sub(r"\1<redacted>", redacted)
     redacted = _URL_AUTH_RE.sub(r"\1<redacted>@", redacted)
+    redacted = _AUTH_HEADER_RE.sub(r"\1<redacted>", redacted)
+    redacted = _SESSION_COOKIE_RE.sub(r"\1<redacted>", redacted)
     return redacted
 
 
@@ -158,6 +190,8 @@ def _parse_port(value: Any, label: str) -> int:
 
 def _validate_regex(pattern: str, label: str) -> str:
     if pattern:
+        if len(pattern) > MAX_REGEX_LENGTH:
+            raise ValueError(f"{label} exceeds maximum length ({MAX_REGEX_LENGTH} chars)")
         try:
             re.compile(pattern)
         except re.error as exc:
@@ -329,8 +363,9 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
     if sync_interval < 0:
         raise ValueError("sync_interval_minutes must be >= 0")
     fetch_timeout = int(raw.get("fetch_timeout_seconds", 15))
-    if fetch_timeout <= 0:
-        raise ValueError("fetch_timeout_seconds must be > 0")
+    if not (1 <= fetch_timeout <= 120):
+        raise ValueError("fetch_timeout_seconds must be between 1 and 120")
+    fetch_proxy = validate_proxy_url(str(raw.get("fetch_proxy") or "").strip(), "fetch_proxy")
 
     domain = _validate_hostname(str(raw["domain"]), "domain")
     sni = _validate_hostname(str(raw["sni"]), "sni")
@@ -364,7 +399,7 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         "sync_interval_minutes": sync_interval,
         "fetch_timeout_seconds": fetch_timeout,
         "fetch_user_agent": fetch_user_agent,
-        "fetch_proxy": str(raw.get("fetch_proxy") or "").strip(),
+        "fetch_proxy": fetch_proxy,
         "default_protocols": default_protocols,
         "default_sub_url": default_sub_url,
         "default_exclude_regex": default_exclude_regex,

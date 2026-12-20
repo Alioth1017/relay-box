@@ -14,11 +14,12 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
 
 from app.acme_manager import is_admin_https_active, is_sub_https_active
+from app.admin_auth import clear_admin_lockout
 from app.builder import print_summary, sync_once
 from app.settings import (
+    curl_escape,
     get_admin_enabled,
     get_admin_port,
     get_data_dir,
@@ -354,24 +355,27 @@ def run_doctor_checks(
     step6_name = _msg("认证代理出口连通性", "Authenticated proxy egress")
     if auth_path.is_file():
         user = json.loads(auth_path.read_text(encoding="utf-8"))["users"][0]
-        encoded_user = quote(str(user["username"]), safe="")
-        encoded_pass = quote(str(user["password"]), safe="")
+        raw_user = str(user["username"])
+        raw_pass = str(user["password"])
+        proxy_url = f"socks5h://127.0.0.1:{auto_port}"
         egress_ip = ""
         used_ep = ""
         for ep in ("https://ifconfig.me", "https://api.ipify.org"):
+            cfg_lines = [
+                "ipv4",
+                "silent",
+                "show-error",
+                "max-time = 15",
+                f'proxy = "{curl_escape(proxy_url)}"',
+                f'proxy-user = "{curl_escape(f"{raw_user}:{raw_pass}")}"',
+                f'url = "{curl_escape(ep)}"',
+            ]
             proc = subprocess.run(
-                [
-                    "curl",
-                    "-4",
-                    "-sS",
-                    "--max-time",
-                    "15",
-                    "-x",
-                    f"socks5h://{encoded_user}:{encoded_pass}@127.0.0.1:{auto_port}",
-                    ep,
-                ],
+                ["curl", "-K", "-"],
+                input="\n".join(cfg_lines) + "\n",
                 capture_output=True,
                 text=True,
+                timeout=20,
                 check=False,
             )
             if proc.returncode == 0 and proc.stdout.strip():
@@ -588,6 +592,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_unlock_admin(args: argparse.Namespace) -> int:
+    data_dir = get_data_dir(args.data_dir)
+    removed = clear_admin_lockout(data_dir)
+    if removed:
+        print(f"Cleared admin login lockout state in {data_dir}")
+    else:
+        print(f"No active admin login lockout file in {data_dir}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="relay-cli", description="Manage the relay-box container.")
     parser.add_argument("--data-dir", type=Path, default=None, help="Override runtime data directory")
@@ -606,6 +620,9 @@ def main() -> int:
 
     p_hc = sub.add_parser("healthcheck", help="Fast Docker HEALTHCHECK command")
     p_hc.set_defaults(func=cmd_healthcheck)
+
+    p_unlock = sub.add_parser("unlock-admin", help="Clear persisted Web Admin login lockout state")
+    p_unlock.set_defaults(func=cmd_unlock_admin)
 
     args = parser.parse_args()
     return int(args.func(args))

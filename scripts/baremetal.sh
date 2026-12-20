@@ -8,6 +8,18 @@ ENV_EXAMPLE="${REPO_DIR}/data/baremetal.env.example"
 VENV_DIR="${VENV_DIR:-${REPO_DIR}/.venv}"
 
 if [[ -f "${ENV_FILE}" ]]; then
+  env_mode="$(python3 - "${ENV_FILE}" <<'PY'
+import os, stat, sys
+p = sys.argv[1]
+st = os.stat(p)
+if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+    print("insecure")
+PY
+)"
+  if [[ "${env_mode}" == "insecure" ]]; then
+    echo "Error: ${ENV_FILE} is group- or world-writable; run: chmod 600 '${ENV_FILE}'" >&2
+    exit 1
+  fi
   set -a
   # shellcheck disable=SC1090
   source "${ENV_FILE}"
@@ -101,6 +113,27 @@ ensure_dirs() {
   chmod 700 "${RELAY_DATA_DIR}/certs" "${RELAY_DATA_DIR}/acme" "${RELAY_RUNTIME_DIR}"
 }
 
+verify_sha256_optional() {
+  local file_path="$1"
+  local expected="${2:-}"
+  if [[ -z "${expected}" ]]; then
+    return 0
+  fi
+  local actual=""
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum "${file_path}" | awk '{print $1}')"
+  elif command -v shasum >/dev/null 2>&1; then
+    actual="$(shasum -a 256 "${file_path}" | awk '{print $1}')"
+  else
+    echo "Error: sha256sum/shasum not found to verify ${file_path}" >&2
+    return 1
+  fi
+  if [[ "${actual}" != "${expected}" ]]; then
+    echo "Error: SHA-256 mismatch for ${file_path} (expected ${expected}, got ${actual})" >&2
+    return 1
+  fi
+}
+
 install_sing_box() {
   local force="$1"
   if [[ "${force}" != "true" ]] && [[ -x "${SING_BOX_BIN}" ]]; then
@@ -121,7 +154,8 @@ install_sing_box() {
   trap 'rm -rf "${_RELAY_TMP_DIR:-}"; unset _RELAY_TMP_DIR' EXIT
 
   echo "Downloading ${url} ..."
-  curl -fsSL --retry 3 -o "${tmp_dir}/${archive}" "${url}"
+  curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "${tmp_dir}/${archive}" "${url}"
+  verify_sha256_optional "${tmp_dir}/${archive}" "${SING_BOX_SHA256:-}"
   tar -xzf "${tmp_dir}/${archive}" -C "${tmp_dir}"
   extracted="${tmp_dir}/sing-box-${SING_BOX_VERSION}-${PLATFORM_OS}-${PLATFORM_ARCH}/sing-box"
   if [[ ! -f "${extracted}" ]]; then
@@ -159,13 +193,14 @@ install_acme_sh() {
   trap 'rm -rf "${_RELAY_TMP_DIR:-}"; unset _RELAY_TMP_DIR' EXIT
 
   echo "Downloading acme.sh ${ACME_SH_VERSION} from ${url} ..."
-  if ! curl -fsSL --retry 3 -o "${tmp_dir}/acme.tar.gz" "${url}"; then
+  if ! curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "${tmp_dir}/acme.tar.gz" "${url}"; then
     echo "Warning: failed to download acme.sh (skipping; Web UI AliDNS issuance will be unavailable)." >&2
     rm -rf "${tmp_dir}"
     trap - EXIT
     unset _RELAY_TMP_DIR
     return 0
   fi
+  verify_sha256_optional "${tmp_dir}/acme.tar.gz" "${ACME_SH_SHA256:-}"
 
   tar -xzf "${tmp_dir}/acme.tar.gz" -C "${tmp_dir}"
   extracted="${tmp_dir}/acme.sh-${ACME_SH_VERSION}"
@@ -385,8 +420,10 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=${REPO_DIR}
-ExecStart=${REPO_DIR}/scripts/baremetal.sh run
+WorkingDirectory="${REPO_DIR}"
+ExecStart="${REPO_DIR}/scripts/baremetal.sh" run
+NoNewPrivileges=true
+UMask=0077
 Restart=always
 RestartSec=3
 LimitNOFILE=65536

@@ -19,6 +19,12 @@ SUPPORTED_PROTOCOLS = {
     "vmess",
     "shadowsocks",
 }
+ALLOWED_SS_PLUGINS = frozenset({"obfs-local", "v2ray-plugin", "obfs"})
+
+
+def strip_ctrl_chars(val: str) -> str:
+    """Strip CR, LF, and NUL characters from untrusted subscription strings."""
+    return val.replace("\r", "").replace("\n", "").replace("\x00", "")
 
 
 @dataclass
@@ -104,18 +110,18 @@ def build_tls_config(
         return None
 
     tls_cfg: dict[str, Any] = {"enabled": True}
-    sni = server_name.strip()
+    sni = strip_ctrl_chars(server_name).strip()
     if sni:
         tls_cfg["server_name"] = sni
     if insecure:
         tls_cfg["insecure"] = True
     if alpn:
-        cleaned_alpn = [str(a).strip() for a in alpn if str(a).strip()]
+        cleaned_alpn = [strip_ctrl_chars(str(a)).strip() for a in alpn if strip_ctrl_chars(str(a)).strip()]
         if cleaned_alpn:
             tls_cfg["alpn"] = cleaned_alpn
 
-    pbk = reality_public_key.strip()
-    fp = fingerprint.strip()
+    pbk = strip_ctrl_chars(reality_public_key).strip()
+    fp = strip_ctrl_chars(fingerprint).strip()
     if pbk:
         # sing-box 1.14 requires uTLS when Reality is enabled.
         tls_cfg["utls"] = {"enabled": True, "fingerprint": fp or "chrome"}
@@ -123,7 +129,7 @@ def build_tls_config(
             "enabled": True,
             "public_key": pbk,
         }
-        sid = reality_short_id.strip()
+        sid = strip_ctrl_chars(reality_short_id).strip()
         if sid:
             reality_cfg["short_id"] = sid
         tls_cfg["reality"] = reality_cfg
@@ -146,9 +152,13 @@ def build_transport_config(
     if net in {"", "tcp", "raw", "none"}:
         return None
 
+    clean_host = strip_ctrl_chars(host).strip()
+    clean_service_name = strip_ctrl_chars(service_name).strip()
+    clean_path = strip_ctrl_chars(path).strip()
+
     if net == "ws":
         transport: dict[str, Any] = {"type": "ws"}
-        ws_path = path.strip() or "/"
+        ws_path = clean_path or "/"
         # Extract ?ed=<num> early data parameter if present in WS path.
         if "?" in ws_path:
             split = urlsplit(ws_path)
@@ -174,34 +184,38 @@ def build_transport_config(
         transport["path"] = ws_path
         merged_headers: dict[str, str] = {}
         if headers:
-            merged_headers.update({str(k): str(v) for k, v in headers.items() if str(v)})
-        if host.strip() and not any(k.lower() == "host" for k in merged_headers):
-            merged_headers["Host"] = host.strip()
+            for k, v in headers.items():
+                ck = strip_ctrl_chars(str(k)).strip()
+                cv = strip_ctrl_chars(str(v)).strip()
+                if ck and cv:
+                    merged_headers[ck] = cv
+        if clean_host and not any(k.lower() == "host" for k in merged_headers):
+            merged_headers["Host"] = clean_host
         if merged_headers:
             transport["headers"] = merged_headers
         return transport
 
     if net == "grpc":
         transport = {"type": "grpc"}
-        if service_name.strip():
-            transport["service_name"] = service_name.strip()
+        if clean_service_name:
+            transport["service_name"] = clean_service_name
         return transport
 
     if net in {"http", "h2"}:
         transport = {"type": "http"}
-        hosts = split_csv(host)
+        hosts = [strip_ctrl_chars(h).strip() for h in split_csv(clean_host) if strip_ctrl_chars(h).strip()]
         if hosts:
             transport["host"] = hosts
-        if path.strip():
-            transport["path"] = path.strip()
+        if clean_path:
+            transport["path"] = clean_path
         return transport
 
     if net == "httpupgrade":
         transport = {"type": "httpupgrade"}
-        if host.strip():
-            transport["host"] = host.strip()
-        if path.strip():
-            transport["path"] = path.strip()
+        if clean_host:
+            transport["host"] = clean_host
+        if clean_path:
+            transport["path"] = clean_path
         return transport
 
     raise ValueError(f"Unsupported transport network: {network!r}")
@@ -236,7 +250,7 @@ def parse_bandwidth_mbps(raw: Any) -> int | None:
 
 
 __all__ = [
-    "PROTOCOL_ALIASES",
+    "ALLOWED_SS_PLUGINS",
     "ParsedNode",
     "SUPPORTED_PROTOCOLS",
     "build_tls_config",
@@ -246,4 +260,5 @@ __all__ = [
     "normalize_protocol",
     "parse_bandwidth_mbps",
     "split_csv",
+    "strip_ctrl_chars",
 ]

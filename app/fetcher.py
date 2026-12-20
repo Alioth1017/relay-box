@@ -2,23 +2,39 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
 import urllib.request
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 from app.parsers import parse_subscription
 from app.parsers.models import ParsedNode
-from app.settings import redact_sensitive_text
+from app.settings import (
+    curl_escape,
+    get_admin_enabled,
+    get_admin_port,
+    redact_sensitive_text,
+    validate_proxy_url,
+)
 
 
 MAX_SUB_BYTES = 10 * 1024 * 1024  # 10 MB
+MAX_REDIRECTS = 5
+_METADATA_HOSTS = {"metadata.google.internal", "metadata.goog"}
+_METADATA_IPS = {
+    ipaddress.ip_address("169.254.169.254"),
+    ipaddress.ip_address("169.254.170.2"),
+    ipaddress.ip_address("fd00:ec2::254"),
+}
 SENSITIVE_DATA_FILES = {
     "admin.json",
+    "admin_lockout.json",
     "admin_password.txt",
     "auth.json",
     "public_inbound.json",
@@ -35,13 +51,62 @@ SENSITIVE_DATA_FILES = {
 SENSITIVE_DATA_DIRS = {"certs", "acme", "cache", "subs", ".runtime"}
 
 
+def _check_resolved_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address, port: int) -> bool:
+    norm_ip = getattr(ip_obj, "ipv4_mapped", None) or ip_obj
+    if norm_ip in _METADATA_IPS or norm_ip.is_link_local:
+        raise ValueError(f"Blocked request to metadata/link-local IP: {norm_ip}")
+    if (norm_ip.is_loopback or norm_ip.is_unspecified) and get_admin_enabled() and port == get_admin_port():
+        raise ValueError("Blocked request targeting local Admin Console port")
+    return bool(norm_ip.is_loopback or norm_ip.is_unspecified)
+
+
+def _validate_remote_url_target(url: str, *, allow_proxy: bool = False) -> None:
+    parsed = urlsplit(url)
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"}:
+        raise ValueError(f"Unsupported URL scheme: {scheme!r}")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise ValueError("Subscription URL is missing a hostname")
+    if host in _METADATA_HOSTS:
+        raise ValueError(f"Blocked request to metadata host: {host!r}")
+
+    port = parsed.port if parsed.port is not None else (443 if scheme == "https" else 80)
+    if host == "localhost" and get_admin_enabled() and port == get_admin_port():
+        raise ValueError("Blocked request targeting local Admin Console port")
+    try:
+        ip_obj = ipaddress.ip_address(host)
+    except ValueError:
+        ip_obj = None
+    if ip_obj is not None:
+        _check_resolved_ip(ip_obj, port)
+
+    if not allow_proxy and ip_obj is None:
+        try:
+            infos = socket.getaddrinfo(host, None)
+        except OSError:
+            return
+        for info in infos:
+            addr_str = str(info[4][0]).split("%", 1)[0]
+            try:
+                resolved_ip = ipaddress.ip_address(addr_str)
+            except ValueError:
+                continue
+            _check_resolved_ip(resolved_ip, port)
+
+
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Allow HTTP redirects only to http:// or https:// targets."""
+    """Allow HTTP redirects only to validated http:// or https:// targets."""
+
+    def __init__(self, *, has_proxy: bool = False) -> None:
+        super().__init__()
+        self._has_proxy = has_proxy
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         scheme = urlsplit(newurl).scheme.lower()
         if scheme not in {"http", "https"}:
             raise ValueError(f"Blocked redirect to unsupported URL scheme: {scheme!r}")
+        _validate_remote_url_target(newurl, allow_proxy=self._has_proxy)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -101,42 +166,77 @@ def fetch_text(
     if not url.lower().startswith(("http://", "https://")):
         return _read_local_sub_file(Path(url), allowed_file_root=allowed_file_root)
 
-    if proxy_url and proxy_url.lower().startswith("socks"):
-        if proxy_url.startswith("-") or any(ch.isspace() for ch in proxy_url):
-            raise ValueError("Invalid proxy_url")
-        proc = subprocess.run(
-            [
-                "curl",
-                "-fsSL",
-                "--proto",
-                "=http,https",
-                "--proto-redir",
-                "=http,https",
-                "--max-time",
-                str(timeout),
-                "--max-filesize",
-                str(MAX_SUB_BYTES),
-                "-A",
-                user_agent,
-                "--proxy",
-                proxy_url,
-                "--",
-                url,
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proc.returncode != 0:
-            err_detail = redact_sensitive_text(proc.stderr.strip())
-            raise RuntimeError(f"curl fetch failed (exit {proc.returncode}): {err_detail}")
-        if len(proc.stdout.encode("utf-8")) > MAX_SUB_BYTES:
-            raise ValueError(f"Subscription response exceeds size limit ({MAX_SUB_BYTES} bytes)")
-        return proc.stdout
+    proxy_clean = validate_proxy_url(proxy_url, "proxy_url")
+    _validate_remote_url_target(url, allow_proxy=bool(proxy_clean))
 
-    handlers: list[urllib.request.BaseHandler] = [_SafeRedirectHandler()]
-    if proxy_url:
-        handlers.append(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
+    if proxy_clean and proxy_clean.lower().startswith("socks"):
+        current_url = url
+        with tempfile.TemporaryDirectory(prefix="relay-curl-") as tmp_dir:
+            headers_path = Path(tmp_dir) / "headers.txt"
+            for hop in range(MAX_REDIRECTS + 1):
+                if headers_path.exists():
+                    headers_path.unlink(missing_ok=True)
+                cfg_lines = [
+                    "silent",
+                    "show-error",
+                    'proto = "=http,https"',
+                    f"max-time = {int(timeout)}",
+                    f"max-filesize = {int(MAX_SUB_BYTES)}",
+                    f'dump-header = "{curl_escape(str(headers_path))}"',
+                    f'user-agent = "{curl_escape(user_agent)}"',
+                    f'proxy = "{curl_escape(proxy_clean)}"',
+                    f'url = "{curl_escape(current_url)}"',
+                ]
+                cfg_data = "\n".join(cfg_lines) + "\n"
+                proc = subprocess.run(
+                    ["curl", "-K", "-"],
+                    input=cfg_data,
+                    capture_output=True,
+                    text=True,
+                    timeout=max(5, int(timeout) + 5),
+                    check=False,
+                )
+                if proc.returncode != 0:
+                    err_detail = redact_sensitive_text(proc.stderr.strip())
+                    raise RuntimeError(f"curl fetch failed (exit {proc.returncode}): {err_detail}")
+
+                status = 0
+                location = ""
+                if headers_path.is_file():
+                    raw_hdrs = headers_path.read_text(encoding="latin-1", errors="replace")
+                    blocks = [
+                        b.strip()
+                        for b in raw_hdrs.replace("\r\n", "\n").split("\n\n")
+                        if b.strip() and "HTTP/" in b
+                    ]
+                    if blocks:
+                        hdr_lines = blocks[-1].splitlines()
+                        parts = hdr_lines[0].split()
+                        if len(parts) >= 2 and parts[1].isdigit():
+                            status = int(parts[1])
+                        for hline in hdr_lines[1:]:
+                            if ":" in hline:
+                                hk, hv = hline.split(":", 1)
+                                if hk.strip().lower() == "location":
+                                    location = hv.strip()
+
+                if status in {301, 302, 303, 307, 308} and location:
+                    if hop >= MAX_REDIRECTS:
+                        raise ValueError(f"Too many HTTP redirects (>{MAX_REDIRECTS})")
+                    next_url = urljoin(current_url, location)
+                    _validate_remote_url_target(next_url, allow_proxy=True)
+                    current_url = next_url
+                    continue
+                if status >= 400:
+                    raise RuntimeError(f"curl fetch failed (HTTP {status})")
+                if len(proc.stdout.encode("utf-8")) > MAX_SUB_BYTES:
+                    raise ValueError(f"Subscription response exceeds size limit ({MAX_SUB_BYTES} bytes)")
+                return proc.stdout
+        raise ValueError(f"Too many HTTP redirects (>{MAX_REDIRECTS})")
+
+    handlers: list[urllib.request.BaseHandler] = [_SafeRedirectHandler(has_proxy=bool(proxy_clean))]
+    if proxy_clean:
+        handlers.append(urllib.request.ProxyHandler({"http": proxy_clean, "https": proxy_clean}))
     opener = urllib.request.build_opener(*handlers)
     req = urllib.request.Request(url, headers={"User-Agent": user_agent, "Accept": "*/*"})
     try:

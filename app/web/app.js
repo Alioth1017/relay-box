@@ -38,6 +38,8 @@
     lastLogsText: "",
     logTimer: null,
     tlsJobTimer: null,
+    loginLockTimer: null,
+    loginLockUntil: 0,
     lastTlsJobState: "",
     qrCopyValue: "",
     themePref: localStorage.getItem("relay-theme") || "auto",
@@ -282,9 +284,59 @@
       throw new Error(data.error || t("err.session_expired"));
     }
     if (!res.ok) {
-      throw new Error(data.error || t("err.request_failed", { status: res.status }));
+      const err = new Error(data.error || t("err.request_failed", { status: res.status }));
+      err.status = res.status;
+      err.data = data;
+      throw err;
     }
     return data;
+  }
+
+  function formatWaitShort(seconds) {
+    const total = Math.max(1, Math.ceil(Number(seconds) || 0));
+    const mins = Math.floor(total / 60);
+    const secs = total % 60;
+    if (state.lang === "en") {
+      if (mins && secs === 0) return `${mins}m`;
+      if (mins) return `${mins}m ${secs}s`;
+      return `${secs}s`;
+    }
+    if (mins && secs === 0) return `${mins} 分钟`;
+    if (mins) return `${mins} 分 ${secs} 秒`;
+    return `${secs} 秒`;
+  }
+
+  function stopLoginLockCountdown() {
+    if (state.loginLockTimer) {
+      clearInterval(state.loginLockTimer);
+      state.loginLockTimer = null;
+    }
+    state.loginLockUntil = 0;
+    const btn = $("#login-submit");
+    if (btn) btn.disabled = false;
+  }
+
+  function startLoginLockCountdown(seconds) {
+    stopLoginLockCountdown();
+    const waitSec = Math.max(1, Math.ceil(Number(seconds) || 0));
+    state.loginLockUntil = Date.now() + waitSec * 1000;
+    const btn = $("#login-submit");
+    const box = $("#login-api-error");
+    if (btn) btn.disabled = true;
+    const tick = () => {
+      const remaining = Math.ceil((state.loginLockUntil - Date.now()) / 1000);
+      if (remaining <= 0) {
+        stopLoginLockCountdown();
+        if (box) box.hidden = true;
+        return;
+      }
+      if (box) {
+        box.textContent = t("login.locked_countdown", { wait: formatWaitShort(remaining) });
+        box.hidden = false;
+      }
+    };
+    tick();
+    state.loginLockTimer = setInterval(tick, 1000);
   }
 
   function showLogin(setupMode) {
@@ -299,6 +351,7 @@
   }
 
   async function showApp() {
+    stopLoginLockCountdown();
     $("#login-view").hidden = true;
     $("#app-shell").hidden = false;
     $("#setup-alert").hidden = !state.setupMode;
@@ -1604,13 +1657,20 @@
         state.csrfToken = res.csrf_token;
         state.setupMode = !!res.setup_mode;
         pwInput.value = "";
+        stopLoginLockCountdown();
         await showApp();
       } catch (err) {
         const box = $("#login-api-error");
         box.textContent = err.message;
         box.hidden = false;
+        const retryAfter = Number(err.data?.retry_after || 0);
+        if (retryAfter > 0) {
+          startLoginLockCountdown(retryAfter);
+        }
       } finally {
-        $("#login-submit").disabled = false;
+        if (!state.loginLockTimer) {
+          $("#login-submit").disabled = false;
+        }
       }
     });
 

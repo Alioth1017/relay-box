@@ -5,7 +5,13 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from app.parsers.models import ParsedNode, SUPPORTED_PROTOCOLS, normalize_protocol
+from app.parsers.models import (
+    ALLOWED_SS_PLUGINS,
+    ParsedNode,
+    SUPPORTED_PROTOCOLS,
+    normalize_protocol,
+    strip_ctrl_chars,
+)
 
 
 HOST_DIALER_FIELDS = {
@@ -17,14 +23,43 @@ HOST_DIALER_FIELDS = {
 }
 
 
+_CTRL_STR_FIELDS = {"server_name", "path", "service_name"}
+
+
 def _sanitize_outbound(obj: Any) -> Any:
-    """Recursively strip local *_path references and host-level dialer fields."""
+    """Recursively strip local *_path references, host dialer fields, and CR/LF/NUL in transport/TLS strings."""
     if isinstance(obj, dict):
-        return {
-            k: _sanitize_outbound(v)
-            for k, v in obj.items()
-            if not (isinstance(k, str) and (k.lower().endswith("_path") or k in HOST_DIALER_FIELDS))
-        }
+        cleaned: dict[str, Any] = {}
+        for k, v in obj.items():
+            if isinstance(k, str) and (k.lower().endswith("_path") or k in HOST_DIALER_FIELDS):
+                continue
+            if k in _CTRL_STR_FIELDS and isinstance(v, str):
+                cleaned[k] = strip_ctrl_chars(v)
+            elif k == "host":
+                if isinstance(v, str):
+                    cleaned[k] = strip_ctrl_chars(v)
+                elif isinstance(v, list):
+                    cleaned[k] = [strip_ctrl_chars(x) if isinstance(x, str) else _sanitize_outbound(x) for x in v]
+                else:
+                    cleaned[k] = _sanitize_outbound(v)
+            elif k == "headers" and isinstance(v, dict):
+                hdrs: dict[str, Any] = {}
+                for hk, hv in v.items():
+                    if not isinstance(hk, str):
+                        continue
+                    ck = strip_ctrl_chars(hk).strip()
+                    if not ck:
+                        continue
+                    if isinstance(hv, str):
+                        cv = strip_ctrl_chars(hv).strip()
+                        if cv:
+                            hdrs[ck] = cv
+                    else:
+                        hdrs[ck] = _sanitize_outbound(hv)
+                cleaned[k] = hdrs
+            else:
+                cleaned[k] = _sanitize_outbound(v)
+        return cleaned
     if isinstance(obj, list):
         return [_sanitize_outbound(item) for item in obj]
     return obj
@@ -53,6 +88,11 @@ def parse_singbox_json(data: dict[str, Any]) -> list[ParsedNode]:
         remark = str(cloned.pop("tag", "") or f"{cloned['server']}:{cloned['server_port']}")
         cloned = _sanitize_outbound(cloned)
         cloned["type"] = protocol
+        if protocol == "shadowsocks" and "plugin" in cloned:
+            plugin_name = str(cloned.get("plugin") or "").strip().lower()
+            if plugin_name not in ALLOWED_SS_PLUGINS:
+                cloned.pop("plugin", None)
+                cloned.pop("plugin_opts", None)
         nodes.append(ParsedNode(protocol=protocol, remark=remark, outbound=cloned))
 
     return nodes

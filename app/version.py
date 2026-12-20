@@ -16,7 +16,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from app import GITHUB_REPO, __version__
-from app.settings import redact_sensitive_text
+from app.settings import curl_escape, redact_sensitive_text, validate_proxy_url
 
 GITHUB_REPO_URL = f"https://github.com/{GITHUB_REPO}"
 GITHUB_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
@@ -182,29 +182,29 @@ def _fetch_latest_release_json(proxy_url: str, user_agent: str) -> dict[str, Any
         "X-GitHub-Api-Version": "2022-11-28",
     }
 
-    if proxy_url and proxy_url.lower().startswith("socks"):
-        if proxy_url.startswith("-") or any(ch.isspace() for ch in proxy_url):
-            raise ValueError("Invalid fetch_proxy")
-        cmd = [
-            "curl",
-            "-sS",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--max-time",
-            str(REQUEST_TIMEOUT_SECONDS),
-            "--max-filesize",
-            str(MAX_RESPONSE_BYTES),
-            "-w",
-            "\n%{http_code}",
-            "--proxy",
-            proxy_url,
+    proxy_clean = validate_proxy_url(proxy_url, "fetch_proxy") if proxy_url else ""
+    if proxy_clean and proxy_clean.lower().startswith("socks"):
+        cfg_lines = [
+            "silent",
+            "show-error",
+            'proto = "=https"',
+            'proto-redir = "=https"',
+            f"max-time = {int(REQUEST_TIMEOUT_SECONDS)}",
+            f"max-filesize = {int(MAX_RESPONSE_BYTES)}",
+            'write-out = "\\n%{http_code}"',
+            f'proxy = "{curl_escape(proxy_clean)}"',
         ]
         for k, v in headers.items():
-            cmd.extend(["-H", f"{k}: {v}"])
-        cmd.extend(["--", GITHUB_API_URL])
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            cfg_lines.append(f'header = "{curl_escape(f"{k}: {v}")}"')
+        cfg_lines.append(f'url = "{curl_escape(GITHUB_API_URL)}"')
+        proc = subprocess.run(
+            ["curl", "-K", "-"],
+            input="\n".join(cfg_lines) + "\n",
+            capture_output=True,
+            text=True,
+            timeout=int(REQUEST_TIMEOUT_SECONDS) + 5,
+            check=False,
+        )
         if proc.returncode != 0:
             detail = redact_sensitive_text(proc.stderr.strip())
             raise RuntimeError(f"curl failed (exit {proc.returncode}): {detail}")
@@ -220,8 +220,8 @@ def _fetch_latest_release_json(proxy_url: str, user_agent: str) -> dict[str, Any
         return data
 
     handlers: list[urllib.request.BaseHandler] = [_HttpsOnlyRedirectHandler()]
-    if proxy_url:
-        handlers.append(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
+    if proxy_clean:
+        handlers.append(urllib.request.ProxyHandler({"http": proxy_clean, "https": proxy_clean}))
     opener = urllib.request.build_opener(*handlers)
     req = urllib.request.Request(GITHUB_API_URL, headers=headers)
     try:

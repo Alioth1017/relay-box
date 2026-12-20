@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 from app.settings import get_data_dir
 
 SUB_TOKEN_RE = re.compile(r"/sub/[^/\s?#]+")
+_SUB_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 
 
 def load_sub_settings(public_inbound_path: Path) -> tuple[int, str]:
@@ -223,13 +224,16 @@ class SubRegistryReloader:
                 if default_tok:
                     routes.append((f"/sub/{default_tok}", self.data_dir))
                 subs_root = self.data_dir / "subs"
+                subs_root_resolved = subs_root.resolve()
                 for sub in pub.get("subscriptions") or []:
                     if not isinstance(sub, dict) or not sub.get("enabled", True):
                         continue
                     sub_id = str(sub.get("id") or "").strip()
                     tok = str(sub.get("token") or "").strip()
-                    if sub_id and tok:
-                        routes.append((f"/sub/{tok}", subs_root / sub_id))
+                    if sub_id and tok and _SUB_ID_RE.match(sub_id):
+                        candidate_dir = subs_root / sub_id
+                        if candidate_dir.resolve().parent == subs_root_resolved:
+                            routes.append((f"/sub/{tok}", candidate_dir))
                 self._routes = routes
                 self._last_sig = sig
             except Exception as exc:
@@ -287,6 +291,7 @@ def make_handler(
                     return
                 payload = target_path.read_bytes()
                 self.send_response(200)
+                self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(payload)))
                 self.send_header("Cache-Control", "no-store")

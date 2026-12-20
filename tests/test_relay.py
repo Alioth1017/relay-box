@@ -368,6 +368,7 @@ class TestSelectionAndCache(unittest.TestCase):
 
             # Sensitive internal files blocked
             for rel in (
+                "admin_lockout.json",
                 "admin_password.txt",
                 "public_inbound.json",
                 "certs/privkey.pem",
@@ -1451,6 +1452,250 @@ class TestUXUpgradesCore(unittest.TestCase):
             public_cfg["subscriptions"][0]["enabled"] = False
             pub_file.write_text(json.dumps(public_cfg) + "\n", encoding="utf-8")
             self.assertIsNone(reloader.resolve("/sub/tokenA12345678901234567890123456"))
+
+    def test_security_ssrf_redaction_regex_and_ss_plugin_allowlist(self) -> None:
+        from app.fetcher import fetch_text
+        from app.settings import redact_sensitive_text, validate_proxy_url, validate_settings_dict
+
+        # SSRF blocks cloud metadata endpoints
+        with self.assertRaises(ValueError):
+            fetch_text("http://169.254.169.254/latest/meta-data/")
+        with self.assertRaises(ValueError):
+            fetch_text("http://metadata.google.internal/computeMetadata/v1/")
+        with self.assertRaises(ValueError):
+            fetch_text("http://127.0.0.1:20890/api/me")
+
+        # Proxy URL allowlist
+        self.assertEqual(validate_proxy_url(""), "")
+        self.assertEqual(validate_proxy_url("socks5h://127.0.0.1:10808"), "socks5h://127.0.0.1:10808")
+        with self.assertRaises(ValueError):
+            validate_proxy_url("file:///etc/passwd")
+        with self.assertRaises(ValueError):
+            validate_proxy_url("--config=/tmp/evil")
+
+        # Regex length cap & fetch_timeout bounds
+        base_settings = {
+            "domain": "relay.example.com",
+            "sni": "www.apple.com",
+            "public_vless_port": 20820,
+            "sub_port": 20880,
+            "lan_auto_port": 20810,
+            "lan_auto_remark": "auto",
+            "regions": [
+                {
+                    "tag": "us",
+                    "lan_port": 20811,
+                    "remark": "us",
+                    "sub_url": "https://example.invalid/sub",
+                    "node_regex": "x" * 513,
+                }
+            ],
+        }
+        with self.assertRaises(ValueError):
+            validate_settings_dict(base_settings)
+        base_settings["regions"][0]["node_regex"] = ""
+        base_settings["fetch_timeout_seconds"] = 999
+        with self.assertRaises(ValueError):
+            validate_settings_dict(base_settings)
+
+        # Extended redaction
+        sample = (
+            "Authorization: Bearer super_secret_token_123\n"
+            "Cookie: relay_session=abc.def; other=1\n"
+            "-----BEGIN PRIVATE KEY-----\nMIIE...\n-----END PRIVATE KEY-----"
+        )
+        safe = redact_sensitive_text(sample)
+        self.assertNotIn("super_secret_token_123", safe)
+        self.assertNotIn("abc.def", safe)
+        self.assertNotIn("MIIE", safe)
+        self.assertIn("<redacted-private-key>", safe)
+
+        # Unknown Shadowsocks plugins are stripped while obfs-local/obfs are allowed
+        evil_ss = "ss://YWVzLTI1Ni1nY206cGFzcw@ss.example.com:8388?plugin=sh%3B-c%20id#Evil"
+        evil_nodes = parse_subscription(evil_ss)
+        self.assertEqual(len(evil_nodes), 1)
+        self.assertNotIn("plugin", evil_nodes[0].outbound)
+        self.assertNotIn("plugin_opts", evil_nodes[0].outbound)
+
+        clash_evil = """
+proxies:
+  - name: "Evil-SS"
+    type: ss
+    server: uk.example.com
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+    plugin: custom-exec
+    plugin-opts:
+      cmd: id
+"""
+        clash_nodes = parse_subscription(clash_evil)
+        self.assertEqual(len(clash_nodes), 1)
+        self.assertNotIn("plugin", clash_nodes[0].outbound)
+        self.assertNotIn("plugin_opts", clash_nodes[0].outbound)
+
+    def test_security_pass2_ssrf_parsers_subserver_acme_and_logs(self) -> None:
+        import json
+        import os
+        import stat
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        from app.acme_manager import resolve_effective_acme_email
+        from app.fetcher import fetch_text
+        from app.parsers.models import build_tls_config, build_transport_config
+        from app.parsers.singbox_json import parse_singbox_json
+        from app.sub_server import SubRegistryReloader
+        from app.supervisor import LogTee
+
+        # IPv4-mapped IPv6, unspecified addresses, and link-local IPs are blocked
+        for blocked_url in (
+            "http://[::ffff:169.254.169.254]/latest/meta-data/",
+            "http://[::ffff:127.0.0.1]:20890/api/me",
+            "http://0.0.0.0:20890/api/me",
+            "http://[::]:20890/api/me",
+            "http://169.254.1.2/",
+        ):
+            with self.assertRaises(ValueError, msg=f"Should block {blocked_url}"):
+                fetch_text(blocked_url)
+
+        # DNS resolving to loopback on Admin port or link-local IP is blocked
+        with mock.patch(
+            "app.fetcher.socket.getaddrinfo",
+            return_value=[(2, 1, 6, "", ("127.0.0.1", 0))],
+        ):
+            with self.assertRaises(ValueError):
+                fetch_text("http://evil-rebind.example.invalid:20890/api/me")
+
+        with mock.patch(
+            "app.fetcher.socket.getaddrinfo",
+            return_value=[(2, 1, 6, "", ("169.254.10.10", 0))],
+        ):
+            with self.assertRaises(ValueError):
+                fetch_text("http://meta-rebind.example.invalid/sub")
+
+        # SOCKS curl redirect loop blocks redirect to metadata endpoint
+        def fake_curl_run(cmd, input="", capture_output=True, text=True, timeout=0, check=False):
+            dump_path = ""
+            for line in input.splitlines():
+                if line.startswith('dump-header = "'):
+                    dump_path = line.split('"', 2)[1]
+            if dump_path:
+                Path(dump_path).write_text(
+                    "HTTP/1.1 302 Found\r\n"
+                    "Location: http://169.254.169.254/latest/meta-data/\r\n"
+                    "\r\n",
+                    encoding="latin-1",
+                )
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with mock.patch("app.fetcher.subprocess.run", side_effect=fake_curl_run):
+            with self.assertRaises(ValueError):
+                fetch_text("https://safe.example.invalid/sub", proxy_url="socks5h://127.0.0.1:10808")
+
+        # sing-box JSON parser strips disallowed SS plugins and CR/LF/NUL in TLS/transport fields
+        sb_doc = {
+            "outbounds": [
+                {
+                    "tag": "ss-bad",
+                    "type": "shadowsocks",
+                    "server": "198.51.100.1",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret",
+                    "plugin": "sh",
+                    "plugin_opts": "-c id",
+                },
+                {
+                    "tag": "ss-good",
+                    "type": "shadowsocks",
+                    "server": "198.51.100.2",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret",
+                    "plugin": "obfs-local",
+                    "plugin_opts": "obfs=http;obfs-host=example.com",
+                },
+                {
+                    "tag": "vless-ctrl",
+                    "type": "vless",
+                    "server": "198.51.100.3",
+                    "server_port": 443,
+                    "uuid": "11111111-1111-4111-8111-111111111111",
+                    "tls": {"enabled": True, "server_name": "a.com\r\nX:1\x00"},
+                    "transport": {
+                        "type": "ws",
+                        "path": "/ws\r\n\x00",
+                        "host": ["h1.com\r\n", "h2.com\x00"],
+                        "headers": {"Host\r\n": "evil.com\r\n", "\r\n": "drop", "X-Ok": "val\x00"},
+                    },
+                },
+            ]
+        }
+        sb_nodes = parse_singbox_json(sb_doc)
+        self.assertEqual(len(sb_nodes), 3)
+        self.assertNotIn("plugin", sb_nodes[0].outbound)
+        self.assertNotIn("plugin_opts", sb_nodes[0].outbound)
+        self.assertEqual(sb_nodes[1].outbound["plugin"], "obfs-local")
+        self.assertEqual(sb_nodes[2].outbound["tls"]["server_name"], "a.comX:1")
+        self.assertEqual(sb_nodes[2].outbound["transport"]["path"], "/ws")
+        self.assertEqual(sb_nodes[2].outbound["transport"]["host"], ["h1.com", "h2.com"])
+        self.assertEqual(sb_nodes[2].outbound["transport"]["headers"], {"Host": "evil.com", "X-Ok": "val"})
+
+        # build_tls_config / build_transport_config strip CR/LF/NUL
+        tls_cfg = build_tls_config(server_name="sni.test\r\n\x00", alpn=["h2\r\n"], fingerprint="chrome\n")
+        assert tls_cfg is not None
+        self.assertEqual(tls_cfg["server_name"], "sni.test")
+        self.assertEqual(tls_cfg["alpn"], ["h2"])
+        self.assertEqual(tls_cfg["utls"]["fingerprint"], "chrome")
+
+        ws_cfg = build_transport_config(
+            network="ws",
+            path="/p\r\n\x00",
+            host="h.test\r\n",
+            headers={"X-Test\r\n": "v\r\n\x00", "\n": "ignored"},
+        )
+        assert ws_cfg is not None
+        self.assertEqual(ws_cfg["path"], "/p")
+        self.assertEqual(ws_cfg["headers"], {"X-Test": "v", "Host": "h.test"})
+
+        grpc_cfg = build_transport_config(network="grpc", service_name="svc\r\n\x00")
+        assert grpc_cfg is not None
+        self.assertEqual(grpc_cfg["service_name"], "svc")
+
+        # SubRegistryReloader rejects path-traversal subscription IDs
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            (data_dir / "subs" / "sub_12345678").mkdir(parents=True)
+            pub_path = data_dir / "public_inbound.json"
+            pub_path.write_text(
+                json.dumps(
+                    {
+                        "sub_token": "defaulttoken1234567890",
+                        "subscriptions": [
+                            {"id": "../../etc", "token": "eviltoken123456789012", "enabled": True},
+                            {"id": "sub_12345678", "token": "goodtoken123456789012", "enabled": True},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            reg = SubRegistryReloader(pub_path, data_dir, check_interval=0.0)
+            self.assertIsNone(reg.resolve("/sub/eviltoken123456789012"))
+            self.assertEqual(reg.resolve("/sub/goodtoken123456789012"), data_dir / "subs" / "sub_12345678")
+
+            # LogTee creates log files with 0600 permissions
+            log_path = data_dir / "relay.log"
+            tee = LogTee(log_path=log_path)
+            tee.write("hello security test")
+            mode = stat.S_IMODE(os.stat(log_path).st_mode)
+            self.assertEqual(mode, 0o600)
+
+        # Malformed / option-like ACME emails fall back to admin@<domain>
+        eff, used_fb = resolve_effective_acme_email("--evil@example.org", "k.example.net")
+        self.assertEqual(eff, "admin@k.example.net")
+        self.assertTrue(used_fb)
 
 
 if __name__ == "__main__":

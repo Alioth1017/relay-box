@@ -14,6 +14,7 @@
       "login.password_placeholder": "输入控制台密码",
       "login.password_error": "请输入管理密码。",
       "login.submit": "登录控制台",
+      "login.locked_countdown": "已触发防暴力破解锁定，请 {wait} 后再试",
 
       // Sidebar & Topbar
       "nav.aria_main": "主导航",
@@ -503,6 +504,7 @@
       "login.password_placeholder": "Enter console password",
       "login.password_error": "Please enter the admin password.",
       "login.submit": "Sign In",
+      "login.locked_countdown": "Login temporarily locked — try again in {wait}",
 
       // Sidebar & Topbar
       "nav.aria_main": "Main navigation",

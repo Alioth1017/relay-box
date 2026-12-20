@@ -16,7 +16,7 @@ from typing import Any
 
 from app.acme_manager import AUTO_RENEW_CHECK_INTERVAL_SECONDS, maybe_auto_renew_certificate
 from app.admin_auth import ensure_admin_credentials
-from app.builder import print_summary, sync_once
+from app.builder import print_summary, sync_once, write_secure_file
 from app.settings import (
     get_admin_enabled,
     get_admin_host,
@@ -62,7 +62,10 @@ class LogTee:
             sys.stdout.write(line)
             sys.stdout.flush()
             try:
-                with open(self.log_path, "a", encoding="utf-8") as f:
+                flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+                fd = os.open(self.log_path, flags, 0o600)
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
                     f.write(line)
                 if self.log_path.stat().st_size > LOG_MAX_BYTES:
                     self._truncate_unlocked()
@@ -307,7 +310,7 @@ def main() -> int:
             f"[supervisor] {settings_path} not found; starting in Web Setup Mode on {admin_host}:{admin_port}"
         )
 
-    pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
+    write_secure_file(pid_file, f"{os.getpid()}\n")
 
     stop_event = threading.Event()
     restart_sb_event = threading.Event()

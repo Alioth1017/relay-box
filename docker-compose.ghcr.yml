@@ -3,6 +3,10 @@ services:
     image: ghcr.io/${GHCR_OWNER:-alioth1017}/relay-box:${IMAGE_TAG:-latest}
     container_name: relay-box
     restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
       - TZ=${TZ:-Asia/Shanghai}
       - RELAY_DATA_DIR=/data

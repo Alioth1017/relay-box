@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -42,6 +43,7 @@ from app.acme_manager import (
     validate_issuable_domain,
 )
 from app.admin_auth import (
+    ADMIN_LOCKOUT_FILE,
     SESSION_TTL_SECONDS,
     LoginRateLimiter,
     change_admin_password,
@@ -67,6 +69,10 @@ from app.parsers.uri import SUPPORTED_URI_SCHEMES
 from app.settings import (
     DEFAULT_EXCLUDE_REGEX,
     DEFAULT_PROTOCOLS,
+    MAX_REGEX_LENGTH,
+    _parse_port,
+    _validate_hostname,
+    curl_escape,
     default_settings_template,
     get_admin_host,
     get_admin_port,
@@ -78,6 +84,7 @@ from app.settings import (
     load_settings,
     normalize_protocol_name,
     redact_sensitive_text,
+    validate_proxy_url,
     validate_settings_dict,
 )
 from app.sub_server import CertReloader
@@ -93,8 +100,18 @@ _REDACTED_CONFIG_KEYS = frozenset(
 )
 _PROBE_URLS = ("https://api.ipify.org", "https://ifconfig.me/ip")
 _MAX_CUSTOM_SUBS = 50
+_SUB_TOKEN_VALUE_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+_SHORT_ID_RE = re.compile(r"^[0-9a-fA-F]{1,16}$")
 _SUB_ITEM_PATH_RE = re.compile(r"^/api/subscriptions/([A-Za-z0-9_-]+)$")
 _SUB_ROTATE_PATH_RE = re.compile(r"^/api/subscriptions/([A-Za-z0-9_-]+)/rotate$")
+
+
+def _validate_lan_credential(u: str, p: str) -> str | None:
+    if len(u) > 128 or any(ch in u for ch in (":", "\r", "\n", "\x00")):
+        return "invalid_username"
+    if len(p) > 256 or any(ch in p for ch in ("\r", "\n", "\x00")):
+        return "invalid_password"
+    return None
 
 STATIC_FILES: dict[str, tuple[str, str]] = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -189,8 +206,59 @@ def _redact_config_obj(obj: Any) -> Any:
     return obj
 
 
-def _curl_escape(val: str) -> str:
-    return val.replace("\\", "\\\\").replace('"', '\\"').replace("\r", "").replace("\n", "")
+def _is_allowed_redirect_host(candidate: str, data_dir: Path) -> bool:
+    if not candidate or any(ch.isspace() for ch in candidate):
+        return False
+    if any(bad in candidate for bad in ("\r", "\n", "/", "\\", "@", "?", "#")):
+        return False
+    host_part = candidate
+    port_part: str | None = None
+    if candidate.startswith("["):
+        end_bracket = candidate.find("]")
+        if end_bracket == -1:
+            return False
+        host_part = candidate[1:end_bracket]
+        rest = candidate[end_bracket + 1 :]
+        if rest:
+            if not rest.startswith(":"):
+                return False
+            port_part = rest[1:]
+    elif candidate.count(":") == 1:
+        host_part, port_part = candidate.rsplit(":", 1)
+    elif candidate.count(":") > 1:
+        return False
+
+    if port_part is not None:
+        try:
+            port_num = int(port_part)
+        except ValueError:
+            return False
+        if not (1 <= port_num <= 65535):
+            return False
+
+    clean_host = host_part.strip().lower().rstrip(".")
+    if not clean_host:
+        return False
+    if clean_host == "localhost":
+        return True
+    try:
+        ip_obj = ipaddress.ip_address(clean_host)
+        ip_obj = getattr(ip_obj, "ipv4_mapped", None) or ip_obj
+        return not ip_obj.is_unspecified and (
+            ip_obj.is_loopback or ip_obj.is_private or ip_obj.is_link_local
+        )
+    except ValueError:
+        pass
+
+    settings_path = data_dir / "settings.json"
+    if settings_path.is_file():
+        try:
+            configured = str(load_settings(settings_path).get("domain") or "").strip().lower().rstrip(".")
+            if configured and clean_host == configured:
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def _probe_single_region(
@@ -204,15 +272,15 @@ def _probe_single_region(
     last_err = ""
     for target_url in _PROBE_URLS:
         cfg_lines = [
-            f'proxy = "{_curl_escape(proxy_url)}"',
-            f'url = "{_curl_escape(target_url)}"',
+            f'proxy = "{curl_escape(proxy_url)}"',
+            f'url = "{curl_escape(target_url)}"',
             f"max-time = {int(timeout)}",
             "silent",
             "show-error",
             "location",
         ]
         if username:
-            cfg_lines.append(f'proxy-user = "{_curl_escape(f"{username}:{password}")}"')
+            cfg_lines.append(f'proxy-user = "{curl_escape(f"{username}:{password}")}"')
         cfg_data = "\n".join(cfg_lines) + "\n"
         t0 = time.monotonic()
         try:
@@ -306,13 +374,29 @@ def _detect_sub_format(raw_text: str) -> str:
         return "unknown"
 
 
+def _format_wait_duration(seconds: int, lang: str) -> str:
+    secs_total = max(1, int(seconds))
+    mins, secs = divmod(secs_total, 60)
+    if lang == "en":
+        if mins and secs == 0:
+            return f"{mins}m"
+        if mins:
+            return f"{mins}m {secs}s"
+        return f"{secs}s"
+    if mins and secs == 0:
+        return f"{mins} 分钟"
+    if mins:
+        return f"{mins} 分 {secs} 秒"
+    return f"{secs} 秒"
+
+
 class AdminState:
     def __init__(self, data_dir: Path, sing_box_bin: Path) -> None:
         self.data_dir = data_dir
         self.sing_box_bin = sing_box_bin
         creds = ensure_admin_credentials(data_dir)
         self.session_secret = str(creds["session_secret"])
-        self.rate_limiter = LoginRateLimiter()
+        self.rate_limiter = LoginRateLimiter(state_path=data_dir / ADMIN_LOCKOUT_FILE)
         self.mutation_lock = threading.Lock()
 
     def is_setup_mode(self) -> bool:
@@ -451,9 +535,25 @@ def make_admin_handler(state: AdminState):
                     "setup_mode": state.is_setup_mode(),
                     "password_source": get_password_source(),
                 }
+                extra_headers: list[tuple[str, str]] | None = None
                 if csrf is not None:
                     resp["csrf_token"] = csrf
-                self._send_json(200, resp)
+                    if isinstance(self.connection, ssl.SSLSocket):
+                        jar = SimpleCookie()
+                        try:
+                            jar.load(self.headers.get("Cookie", ""))
+                            morsel = jar.get(SESSION_COOKIE_NAME)
+                            if morsel is not None and morsel.value:
+                                extra_headers = [
+                                    (
+                                        "Set-Cookie",
+                                        f"{SESSION_COOKIE_NAME}={morsel.value}; HttpOnly; SameSite=Strict; "
+                                        f"Path=/; Max-Age={SESSION_TTL_SECONDS}; Secure",
+                                    )
+                                ]
+                        except Exception:
+                            pass
+                self._send_json(200, resp, extra_headers=extra_headers)
                 return
 
             if self._require_auth(check_csrf=False) is None:
@@ -581,18 +681,33 @@ def make_admin_handler(state: AdminState):
             except Exception as exc:
                 self._send_json(500, {"error": _redact(str(exc))})
 
+        def _send_rate_limited(self, retry_after: int, scope: str) -> None:
+            wait_str = _format_wait_duration(retry_after, self._req_lang())
+            if scope == "global":
+                msg = self._msg(
+                    f"全局登录失败次数过多，已临时锁定，请 {wait_str} 后再试",
+                    f"Too many failed attempts globally; login locked for {wait_str}",
+                )
+            else:
+                msg = self._msg(
+                    f"失败次数过多，已触发防暴力破解锁定，请 {wait_str} 后再试",
+                    f"Too many failed attempts; please try again in {wait_str}",
+                )
+            self._send_json(
+                429,
+                {
+                    "error": msg,
+                    "retry_after": retry_after,
+                    "locked_scope": scope,
+                },
+                extra_headers=[("Retry-After", str(retry_after))],
+            )
+
         def _handle_login(self) -> None:
             client_ip = self.client_address[0]
-            if state.rate_limiter.is_blocked(client_ip):
-                self._send_json(
-                    429,
-                    {
-                        "error": self._msg(
-                            "失败次数过多，请 5 分钟后再试",
-                            "Too many failed attempts; please try again in 5 minutes",
-                        )
-                    },
-                )
+            blocked, retry_after, scope = state.rate_limiter.check_block(client_ip)
+            if blocked:
+                self._send_rate_limited(retry_after, scope)
                 return
             try:
                 body = self._read_json_body()
@@ -601,8 +716,48 @@ def make_admin_handler(state: AdminState):
                 return
             password = str(body.get("password") or "")
             if not verify_password(state.data_dir, password):
-                state.rate_limiter.record_failure(client_ip)
-                self._send_json(401, {"error": self._msg("密码错误", "Incorrect password")})
+                info = state.rate_limiter.record_failure(client_ip)
+                if info["locked"]:
+                    sys.stdout.write(
+                        f"[admin] Auth lockout triggered from {client_ip} "
+                        f"(scope={info['scope']}, retry_after={info['retry_after']}s, strikes={info['strikes']})\n"
+                    )
+                else:
+                    sys.stdout.write(
+                        f"[admin] Failed login from {client_ip} "
+                        f"(ip_fails={info['ip_failures']}/{state.rate_limiter.max_failures}, "
+                        f"global_fails={info['global_failures']}/{state.rate_limiter.global_max_failures})\n"
+                    )
+                sys.stdout.flush()
+                if info["delay_seconds"] > 0:
+                    time.sleep(info["delay_seconds"])
+                if info["locked"]:
+                    wait_str = _format_wait_duration(info["retry_after"], self._req_lang())
+                    self._send_json(
+                        401,
+                        {
+                            "error": self._msg(
+                                f"密码错误，已触发防暴力破解保护，请 {wait_str} 后再试",
+                                f"Incorrect password; login locked for {wait_str}",
+                            ),
+                            "remaining_attempts": 0,
+                            "retry_after": info["retry_after"],
+                            "locked_scope": info["scope"],
+                        },
+                        extra_headers=[("Retry-After", str(info["retry_after"]))],
+                    )
+                else:
+                    rem = min(info["ip_remaining"], info["global_remaining"])
+                    self._send_json(
+                        401,
+                        {
+                            "error": self._msg(
+                                f"密码错误（还可尝试 {rem} 次）",
+                                f"Incorrect password ({rem} attempt(s) remaining)",
+                            ),
+                            "remaining_attempts": rem,
+                        },
+                    )
                 return
             state.rate_limiter.record_success(client_ip)
             cookie_val, csrf_token = issue_session(state.session_secret, SESSION_TTL_SECONDS)
@@ -892,6 +1047,13 @@ def make_admin_handler(state: AdminState):
 
             for label, pat in (("node_regex", node_regex), ("exclude_regex", exclude_regex)):
                 if pat:
+                    if len(pat) > MAX_REGEX_LENGTH:
+                        raise ValueError(
+                            self._msg(
+                                f"{label} 正则长度不能超过 {MAX_REGEX_LENGTH}",
+                                f"{label} regex exceeds maximum length ({MAX_REGEX_LENGTH})",
+                            )
+                        )
                     try:
                         re.compile(pat)
                     except re.error as exc:
@@ -899,9 +1061,13 @@ def make_admin_handler(state: AdminState):
                             self._msg(f"{label} 正则无效: {exc}", f"Invalid {label} regex: {exc}")
                         ) from exc
 
-            timeout = int(body.get("fetch_timeout_seconds") or 15)
+            try:
+                raw_timeout = int(body.get("fetch_timeout_seconds") or 15)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(self._msg("拉取超时必须是整数", "fetch_timeout_seconds must be an integer")) from exc
+            timeout = max(1, min(60, raw_timeout))
             user_agent = str(body.get("fetch_user_agent") or "v2rayN/7.0").strip()
-            proxy_url = str(body.get("fetch_proxy") or "").strip()
+            proxy_url = validate_proxy_url(str(body.get("fetch_proxy") or "").strip(), "fetch_proxy")
 
             raw_text = fetch_text(
                 sub_url,
@@ -1031,7 +1197,8 @@ def make_admin_handler(state: AdminState):
                     raise ValueError(
                         self._msg(f"users[{idx}] 格式无效", f"Invalid format for users[{idx}]")
                     )
-                u = str(entry.get("username") or "").strip()
+                raw_u = str(entry.get("username") or "")
+                u = raw_u.strip()
                 p = str(entry.get("password") or "")
                 if not u or not p:
                     raise ValueError(
@@ -1042,6 +1209,21 @@ def make_admin_handler(state: AdminState):
                     )
                 if u in seen:
                     raise ValueError(self._msg(f"重复的用户名: {u}", f"Duplicate username: {u}"))
+                cred_err = _validate_lan_credential(raw_u, p)
+                if cred_err == "invalid_username":
+                    raise ValueError(
+                        self._msg(
+                            f"users[{idx}] 用户名不能包含 ':' 或控制字符且长度不超过 128",
+                            f"Username for users[{idx}] must be <=128 chars without ':' or control characters",
+                        )
+                    )
+                if cred_err == "invalid_password":
+                    raise ValueError(
+                        self._msg(
+                            f"users[{idx}] 密码不能包含控制字符且长度不超过 256",
+                            f"Password for users[{idx}] must be <=256 chars without control characters",
+                        )
+                    )
                 seen.add(u)
                 cleaned.append({"username": u, "password": p})
 
@@ -1800,6 +1982,7 @@ def make_admin_handler(state: AdminState):
                     tmp_key = Path(tmp) / "privkey.pem"
                     tmp_cert.write_text(fullchain_pem + "\n", encoding="utf-8")
                     tmp_key.write_text(privkey_pem + "\n", encoding="utf-8")
+                    os.chmod(tmp_key, 0o600)
                     try:
                         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
                         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -1843,7 +2026,17 @@ def make_admin_handler(state: AdminState):
             if not log_file.is_file():
                 self._send_json(200, {"lines": []})
                 return
-            lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
+            max_log_bytes = 512 * 1024
+            with open(log_file, "rb") as fh:
+                fh.seek(0, os.SEEK_END)
+                size = fh.tell()
+                offset = max(0, size - max_log_bytes)
+                fh.seek(offset, os.SEEK_SET)
+                raw_bytes = fh.read(max_log_bytes)
+            text = raw_bytes.decode("utf-8", errors="replace")
+            lines = text.splitlines()
+            if offset > 0 and lines:
+                lines = lines[1:]
             if query:
                 lines = [ln for ln in lines if query in ln.lower()]
             sliced = [_redact(ln) for ln in lines[-tail:]]
@@ -1856,15 +2049,61 @@ def make_admin_handler(state: AdminState):
             self._send_json(200, info)
 
         def _handle_change_password(self) -> None:
+            client_ip = self.client_address[0]
+            blocked, retry_after, scope = state.rate_limiter.check_block(client_ip)
+            if blocked:
+                self._send_rate_limited(retry_after, scope)
+                return
             body = self._read_json_body()
             current_password = str(body.get("current_password") or "")
             new_password = str(body.get("new_password") or "")
             try:
                 new_secret = change_admin_password(state.data_dir, current_password, new_password)
             except PermissionError:
-                raise PermissionError(
-                    self._msg("当前密码不正确", "Current password is incorrect")
-                ) from None
+                info = state.rate_limiter.record_failure(client_ip)
+                if info["locked"]:
+                    sys.stdout.write(
+                        f"[admin] Auth lockout triggered on password change from {client_ip} "
+                        f"(scope={info['scope']}, retry_after={info['retry_after']}s, strikes={info['strikes']})\n"
+                    )
+                else:
+                    sys.stdout.write(
+                        f"[admin] Failed password change verification from {client_ip} "
+                        f"(ip_fails={info['ip_failures']}/{state.rate_limiter.max_failures}, "
+                        f"global_fails={info['global_failures']}/{state.rate_limiter.global_max_failures})\n"
+                    )
+                sys.stdout.flush()
+                if info["delay_seconds"] > 0:
+                    time.sleep(info["delay_seconds"])
+                if info["locked"]:
+                    wait_str = _format_wait_duration(info["retry_after"], self._req_lang())
+                    self._send_json(
+                        403,
+                        {
+                            "error": self._msg(
+                                f"当前密码不正确，已触发防暴力破解保护，请 {wait_str} 后再试",
+                                f"Current password is incorrect; locked for {wait_str}",
+                            ),
+                            "remaining_attempts": 0,
+                            "retry_after": info["retry_after"],
+                            "locked_scope": info["scope"],
+                        },
+                        extra_headers=[("Retry-After", str(info["retry_after"]))],
+                    )
+                else:
+                    rem = min(info["ip_remaining"], info["global_remaining"])
+                    self._send_json(
+                        403,
+                        {
+                            "error": self._msg(
+                                f"当前密码不正确（还可尝试 {rem} 次）",
+                                f"Current password is incorrect ({rem} attempt(s) remaining)",
+                            ),
+                            "remaining_attempts": rem,
+                        },
+                    )
+                return
+            state.rate_limiter.record_success(client_ip)
             state.session_secret = new_secret
             cookie_val, csrf_token = issue_session(state.session_secret, SESSION_TTL_SECONDS)
             cookie_header = (
@@ -2018,25 +2257,35 @@ def make_admin_handler(state: AdminState):
                 )
             validated_settings = validate_settings_dict(raw_settings, source_label="backup settings")
 
+            clean_auth: dict[str, Any] | None = None
             raw_auth = backup.get("auth")
             if raw_auth is not None:
                 if not isinstance(raw_auth, dict) or not isinstance(raw_auth.get("users"), list) or not raw_auth["users"]:
                     raise ValueError(
                         self._msg("备份中的 auth.users 无效", "Invalid auth.users in backup")
                     )
+                auth_users_clean: list[dict[str, str]] = []
+                seen_users: set[str] = set()
                 for idx, entry in enumerate(raw_auth["users"]):
-                    if (
-                        not isinstance(entry, dict)
-                        or not str(entry.get("username") or "").strip()
-                        or not str(entry.get("password") or "")
-                    ):
+                    if not isinstance(entry, dict):
+                        raise ValueError(
+                            self._msg(f"备份中的 auth.users[{idx}] 无效", f"Invalid auth.users[{idx}] in backup")
+                        )
+                    raw_u = str(entry.get("username") or "")
+                    u = raw_u.strip()
+                    p = str(entry.get("password") or "")
+                    if not u or not p or u in seen_users or _validate_lan_credential(raw_u, p) is not None:
                         raise ValueError(
                             self._msg(
                                 f"备份中的 auth.users[{idx}] 无效",
                                 f"Invalid auth.users[{idx}] in backup",
                             )
                         )
+                    seen_users.add(u)
+                    auth_users_clean.append({"username": u, "password": p})
+                clean_auth = {"users": auth_users_clean}
 
+            clean_pub: dict[str, Any] | None = None
             raw_pub = backup.get("public_inbound")
             if raw_pub is not None:
                 if not isinstance(raw_pub, dict):
@@ -2051,6 +2300,14 @@ def make_admin_handler(state: AdminState):
                                 f"Backup public_inbound missing field: {key}",
                             )
                         )
+                default_tok = str(raw_pub["sub_token"]).strip()
+                if not _SUB_TOKEN_VALUE_RE.match(default_tok):
+                    raise ValueError(
+                        self._msg(
+                            "备份中的 public_inbound.sub_token 格式无效",
+                            "Invalid public_inbound.sub_token format in backup",
+                        )
+                    )
                 if not isinstance(raw_pub["users"], dict):
                     raise ValueError(
                         self._msg(
@@ -2058,6 +2315,66 @@ def make_admin_handler(state: AdminState):
                             "Backup public_inbound.users must be an object",
                         )
                     )
+                clean_pub_users: dict[str, str] = {}
+                for k, v in raw_pub["users"].items():
+                    if not isinstance(k, str) or not isinstance(v, str) or not v:
+                        continue
+                    try:
+                        uuid.UUID(v)
+                    except ValueError:
+                        raise ValueError(
+                            self._msg(
+                                f"备份中的 public_inbound.users[{k!r}] UUID 格式无效",
+                                f"Invalid UUID in backup public_inbound.users[{k!r}]",
+                            )
+                        ) from None
+                    clean_pub_users[k] = v
+                if not clean_pub_users:
+                    raise ValueError(
+                        self._msg(
+                            "备份中的 public_inbound.users 不能为空",
+                            "Backup public_inbound.users cannot be empty",
+                        )
+                    )
+                pub_domain = _validate_hostname(
+                    str(raw_pub.get("domain") or validated_settings["domain"]),
+                    "public_inbound.domain",
+                )
+                pub_sni = _validate_hostname(
+                    str(raw_pub.get("sni") or validated_settings["sni"]),
+                    "public_inbound.sni",
+                )
+                pub_vless_port = _parse_port(
+                    raw_pub.get("vless_port") or validated_settings["public_vless_port"],
+                    "public_inbound.vless_port",
+                )
+                pub_sub_port = _parse_port(
+                    raw_pub.get("sub_port") or validated_settings["sub_port"],
+                    "public_inbound.sub_port",
+                )
+                pub_short_id = str(raw_pub["short_id"]).strip()
+                if not _SHORT_ID_RE.match(pub_short_id):
+                    raise ValueError(
+                        self._msg(
+                            "备份中的 public_inbound.short_id 格式无效",
+                            "Invalid public_inbound.short_id format in backup",
+                        )
+                    )
+                pub_priv_key = str(raw_pub["private_key"])
+                pub_pub_key = str(raw_pub["public_key"])
+                for kname, kval in (("private_key", pub_priv_key), ("public_key", pub_pub_key)):
+                    if (
+                        not kval
+                        or len(kval) > 128
+                        or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in kval)
+                    ):
+                        raise ValueError(
+                            self._msg(
+                                f"备份中的 public_inbound.{kname} 格式无效",
+                                f"Invalid public_inbound.{kname} format in backup",
+                            )
+                        )
+                clean_subs: list[dict[str, Any]] = []
                 if "subscriptions" in raw_pub:
                     if not isinstance(raw_pub["subscriptions"], list):
                         raise ValueError(
@@ -2066,12 +2383,27 @@ def make_admin_handler(state: AdminState):
                                 "Backup public_inbound.subscriptions must be a list",
                             )
                         )
+                    if len(raw_pub["subscriptions"]) > _MAX_CUSTOM_SUBS:
+                        raise ValueError(
+                            self._msg(
+                                f"备份中的自定义订阅数量超过上限（{_MAX_CUSTOM_SUBS}）",
+                                f"Backup custom subscriptions exceed limit ({_MAX_CUSTOM_SUBS})",
+                            )
+                        )
+                    seen_ids: set[str] = set()
+                    seen_tokens: set[str] = {default_tok}
                     for idx, s in enumerate(raw_pub["subscriptions"]):
+                        sid = str(s.get("id") or "").strip().lower() if isinstance(s, dict) else ""
+                        sname = str(s.get("name") or "").strip() if isinstance(s, dict) else ""
+                        stok = str(s.get("token") or "").strip() if isinstance(s, dict) else ""
                         if (
                             not isinstance(s, dict)
-                            or not SUB_ID_RE.match(str(s.get("id") or ""))
-                            or not str(s.get("name") or "").strip()
-                            or not str(s.get("token") or "").strip()
+                            or not SUB_ID_RE.match(sid)
+                            or sid in seen_ids
+                            or not sname
+                            or len(sname) > 60
+                            or not _SUB_TOKEN_VALUE_RE.match(stok)
+                            or stok in seen_tokens
                             or not isinstance(s.get("regions"), list)
                             or not isinstance(s.get("users"), dict)
                         ):
@@ -2081,6 +2413,45 @@ def make_admin_handler(state: AdminState):
                                     f"Invalid public_inbound.subscriptions[{idx}] in backup",
                                 )
                             )
+                        seen_ids.add(sid)
+                        seen_tokens.add(stok)
+                        sub_users_clean: dict[str, str] = {}
+                        for uk, uv in s["users"].items():
+                            if not isinstance(uk, str) or not isinstance(uv, str) or not uv:
+                                continue
+                            try:
+                                uuid.UUID(uv)
+                            except ValueError:
+                                raise ValueError(
+                                    self._msg(
+                                        f"备份中的 public_inbound.subscriptions[{idx}].users[{uk!r}] UUID 格式无效",
+                                        f"Invalid UUID in backup public_inbound.subscriptions[{idx}].users[{uk!r}]",
+                                    )
+                                ) from None
+                            sub_users_clean[uk] = uv
+                        clean_subs.append(
+                            {
+                                "id": sid,
+                                "name": sname,
+                                "token": stok,
+                                "enabled": bool(s.get("enabled", True)),
+                                "include_auto": bool(s.get("include_auto", False)),
+                                "regions": [str(r).strip().lower() for r in s["regions"] if str(r).strip()],
+                                "users": sub_users_clean,
+                            }
+                        )
+                clean_pub = {
+                    "domain": pub_domain,
+                    "vless_port": pub_vless_port,
+                    "sub_port": pub_sub_port,
+                    "sub_token": default_tok,
+                    "sni": pub_sni,
+                    "private_key": pub_priv_key,
+                    "public_key": pub_pub_key,
+                    "short_id": pub_short_id,
+                    "users": clean_pub_users,
+                    "subscriptions": clean_subs,
+                }
 
             raw_prefs = backup.get("tls_prefs")
             if raw_prefs is not None and not isinstance(raw_prefs, dict):
@@ -2122,15 +2493,15 @@ def make_admin_handler(state: AdminState):
                         state.data_dir / "settings.json",
                         json.dumps(validated_settings, indent=2, ensure_ascii=False) + "\n",
                     )
-                    if raw_auth is not None:
+                    if clean_auth is not None:
                         write_secure_file(
                             state.data_dir / "auth.json",
-                            json.dumps(raw_auth, indent=2, ensure_ascii=False) + "\n",
+                            json.dumps(clean_auth, indent=2, ensure_ascii=False) + "\n",
                         )
-                    if raw_pub is not None:
+                    if clean_pub is not None:
                         write_secure_file(
                             state.data_dir / "public_inbound.json",
-                            json.dumps(raw_pub, indent=2, ensure_ascii=False) + "\n",
+                            json.dumps(clean_pub, indent=2, ensure_ascii=False) + "\n",
                         )
                     result = sync_once(state.data_dir, state.sing_box_bin, strict_tags=strict_tags)
                     if isinstance(raw_prefs, dict):
@@ -2240,7 +2611,9 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
         return self.cert_reloader.get_context() is not None
 
     def _redirect_http_to_https(self, request: socket.socket) -> None:
-        fallback_host = f"{self.server_address[0]}:{self.server_address[1]}"
+        bind_host = self.server_address[0]
+        fallback_addr = "127.0.0.1" if bind_host in {"0.0.0.0", "::", ""} else bind_host
+        fallback_host = f"{fallback_addr}:{self.server_address[1]}"
         host = fallback_host
         target = "/"
         try:
@@ -2248,16 +2621,32 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
             lines = raw.split("\r\n")
             if lines:
                 parts = lines[0].split(" ")
+                method = parts[0].upper() if parts else ""
+                if method and method not in {"GET", "HEAD"}:
+                    resp = (
+                        "HTTP/1.1 426 Upgrade Required\r\n"
+                        "Upgrade: TLS/1.2\r\n"
+                        "Connection: close\r\n"
+                        "Content-Length: 0\r\n"
+                        "\r\n"
+                    ).encode("latin-1")
+                    request.sendall(resp)
+                    return
                 if len(parts) >= 2 and parts[1].startswith("/"):
                     cleaned = parts[1].replace("\r", "").replace("\n", "")
-                    if not cleaned.startswith("//"):
+                    if (
+                        cleaned.startswith("/")
+                        and not cleaned.startswith(("//", "/\\"))
+                        and "\\" not in cleaned[:2]
+                        and not any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned)
+                    ):
                         target = cleaned
             for line in lines[1:]:
                 if not line:
                     break
                 if line.lower().startswith("host:"):
                     candidate = line.split(":", 1)[1].strip()
-                    if candidate and "\r" not in candidate and "\n" not in candidate and "/" not in candidate and " " not in candidate:
+                    if _is_allowed_redirect_host(candidate, self.data_dir):
                         host = candidate
                     break
             location = f"https://{host}{target}"

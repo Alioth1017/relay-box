@@ -187,11 +187,107 @@ class TestAdminServer(unittest.TestCase):
         self.assertEqual(code, 200, msg=data)
 
     def test_rate_limit(self) -> None:
-        for _ in range(10):
-            code, _, _ = self.client.request("POST", "/api/login", {"password": "bad"})
+        for i in range(5):
+            code, data, hdrs = self.client.request("POST", "/api/login", {"password": "bad"})
             self.assertEqual(code, 401)
-        code, _, _ = self.client.request("POST", "/api/login", {"password": self.initial_pw})
+            self.assertEqual(data.get("remaining_attempts"), 4 - i)
+            if i == 4:
+                self.assertGreater(data.get("retry_after", 0), 0)
+                self.assertIn("Retry-After", hdrs)
+                self.assertGreater(int(hdrs["Retry-After"]), 0)
+        code, data, hdrs = self.client.request("POST", "/api/login", {"password": self.initial_pw})
         self.assertEqual(code, 429)
+        self.assertGreater(data.get("retry_after", 0), 0)
+        self.assertEqual(data.get("locked_scope"), "ip")
+        self.assertIn("Retry-After", hdrs)
+        self.assertGreater(int(hdrs["Retry-After"]), 0)
+
+    def test_brute_force_progressive_global_persistence_and_unlock(self) -> None:
+        import stat
+        from app.admin_auth import ADMIN_LOCKOUT_FILE, change_admin_password, clear_admin_lockout
+
+        now = [1_700_000_000.0]
+
+        def fake_clock() -> float:
+            return now[0]
+
+        lockout_path = self.data_dir / ADMIN_LOCKOUT_FILE
+        limiter = LoginRateLimiter(
+            max_failures=2,
+            window_seconds=300.0,
+            global_max_failures=15,
+            failure_delay_base=0.0,
+            state_path=lockout_path,
+            clock=fake_clock,
+        )
+
+        # Progressive lockout ladder: 300s -> 900s -> 1800s -> 3600s
+        for expected_wait in (300, 900, 1800, 3600):
+            r1 = limiter.record_failure("203.0.113.10")
+            self.assertFalse(r1["locked"])
+            r2 = limiter.record_failure("203.0.113.10")
+            self.assertTrue(r2["locked"])
+            self.assertEqual(r2["scope"], "ip")
+            self.assertEqual(r2["retry_after"], expected_wait)
+            blocked, wait_sec, scope = limiter.check_block("203.0.113.10")
+            self.assertTrue(blocked)
+            self.assertEqual(wait_sec, expected_wait)
+            self.assertEqual(scope, "ip")
+            now[0] += expected_wait + 1
+
+        # Persistence with 0600 permissions survives reload
+        limiter.record_failure("203.0.113.20")
+        limiter.record_failure("203.0.113.20")
+        self.assertTrue(lockout_path.is_file())
+        self.assertEqual(stat.S_IMODE(lockout_path.stat().st_mode), 0o600)
+
+        reloaded = LoginRateLimiter(
+            max_failures=2,
+            window_seconds=300.0,
+            global_max_failures=15,
+            failure_delay_base=0.0,
+            state_path=lockout_path,
+            clock=fake_clock,
+        )
+        blocked, wait_sec, scope = reloaded.check_block("203.0.113.20")
+        self.assertTrue(blocked)
+        self.assertEqual(scope, "ip")
+        self.assertGreater(wait_sec, 0)
+
+        # CLI emergency unlock immediately clears active in-memory lockout without restart
+        self.assertEqual(cli_mod.cmd_unlock_admin(mock.Mock(data_dir=self.data_dir)), 0)
+        self.assertFalse(lockout_path.exists())
+        self.assertFalse(reloaded.is_blocked("203.0.113.20"))
+        self.assertFalse(clear_admin_lockout(self.data_dir))
+
+        # Global distributed lockout after 15 failures from 15 distinct IPs
+        for idx in range(15):
+            ip = f"198.51.100.{idx + 1}"
+            res = reloaded.record_failure(ip)
+            if idx < 14:
+                self.assertFalse(res["locked"])
+            else:
+                self.assertTrue(res["locked"])
+                self.assertEqual(res["scope"], "global")
+                self.assertEqual(res["retry_after"], 300)
+        blocked, wait_sec, scope = reloaded.check_block("198.51.100.99")
+        self.assertTrue(blocked)
+        self.assertEqual(scope, "global")
+        self.assertEqual(wait_sec, 300)
+
+        # Successful login resets the caller IP and global state (other attacker IPs remain tracked)
+        reloaded.record_success("198.51.100.1")
+        self.assertFalse(reloaded.is_blocked("198.51.100.99"))
+        saved_state = json.loads(lockout_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved_state["global_locked_until"], 0.0)
+        self.assertEqual(saved_state["global_failures"], [])
+        self.assertNotIn("198.51.100.1", saved_state["failures"])
+        self.assertIn("198.51.100.2", saved_state["failures"])
+
+        # change_admin_password rejects control characters
+        for bad_pw in ("goodPass\r123", "goodPass\n123", "goodPass\x00123"):
+            with self.assertRaises(ValueError):
+                change_admin_password(self.data_dir, self.initial_pw, bad_pw)
 
     def test_rate_limiter_eviction(self) -> None:
         limiter = LoginRateLimiter(max_failures=2, window_seconds=300.0, max_tracked_ips=3)
@@ -421,12 +517,12 @@ class TestAdminServer(unittest.TestCase):
             "POST", "/api/login", {"password": "wrong"}, lang="en-US,en;q=0.9"
         )
         self.assertEqual(code, 401)
-        self.assertEqual(data["error"], "Incorrect password")
+        self.assertEqual(data["error"], "Incorrect password (4 attempt(s) remaining)")
 
         # Wrong password error defaults to zh-CN
         code, data_zh, _ = self.client.request("POST", "/api/login", {"password": "wrong"})
         self.assertEqual(code, 401)
-        self.assertEqual(data_zh["error"], "密码错误")
+        self.assertEqual(data_zh["error"], "密码错误（还可尝试 3 次）")
 
         self._login()
 
@@ -1235,6 +1331,348 @@ sys.exit(0)
         finally:
             sub_srv.shutdown()
             sub_srv.server_close()
+
+    def test_security_hardening_redirects_ratelimit_backup_and_nosniff(self) -> None:
+        import http.client
+        import ssl
+
+        from app.sub_server import CertReloader, ReusableThreadingHTTPServer as SubHTTPServer, make_handler
+
+        self._login()
+
+        # Generate and upload valid cert so Admin HTTPS can be enabled
+        cert_file = self.data_dir / "sec_fullchain.pem"
+        key_file = self.data_dir / "sec_privkey.pem"
+        subprocess.run(
+            [
+                "openssl",
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-keyout",
+                str(key_file),
+                "-out",
+                str(cert_file),
+                "-days",
+                "2",
+                "-subj",
+                "/CN=127.0.0.1",
+            ],
+            check=True,
+            capture_output=True,
+        )
+        code, _, _ = self.client.request(
+            "PUT",
+            "/api/tls/upload",
+            {
+                "fullchain_pem": cert_file.read_text(encoding="utf-8"),
+                "privkey_pem": key_file.read_text(encoding="utf-8"),
+            },
+        )
+        self.assertEqual(code, 200)
+        code, _, _ = self.client.request("PUT", "/api/tls/auto-renew", {"admin_https": True})
+        self.assertEqual(code, 200)
+
+        port = self.server.server_address[1]
+        # Evil Host header must NOT cause open redirect; falls back to bind address
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("GET", "/#dashboard", headers={"Host": "evil.example.net"})
+            resp = conn.getresponse()
+            resp.read()
+            self.assertEqual(resp.status, 307)
+            self.assertEqual(resp.getheader("Location"), f"https://127.0.0.1:{port}/#dashboard")
+        finally:
+            conn.close()
+
+        # Plaintext POST must be rejected with 426 Upgrade Required
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("POST", "/api/login", body="{}")
+            resp = conn.getresponse()
+            resp.read()
+            self.assertEqual(resp.status, 426)
+        finally:
+            conn.close()
+
+        # Disable Admin HTTPS to continue API tests over HTTP
+        ctx = ssl._create_unverified_context()
+        hconn = http.client.HTTPSConnection("127.0.0.1", port, context=ctx, timeout=5)
+        try:
+            # Verify /api/me over HTTPS upgrades session cookie with Secure flag
+            hconn.request("GET", "/api/me", headers={"Cookie": self.client.cookie})
+            me_resp = hconn.getresponse()
+            me_resp.read()
+            self.assertEqual(me_resp.status, 200)
+            self.assertIn("; Secure", me_resp.getheader("Set-Cookie", ""))
+
+            hconn.request(
+                "PUT",
+                "/api/tls/auto-renew",
+                body=json.dumps({"admin_https": False}),
+                headers={
+                    "Content-Type": "application/json",
+                    "Cookie": self.client.cookie,
+                    "X-CSRF-Token": self.client.csrf,
+                },
+            )
+            hresp = hconn.getresponse()
+            hresp.read()
+            self.assertEqual(hresp.status, 200)
+        finally:
+            hconn.close()
+
+        # /api/subscriptions/preview validates proxy scheme & regex length
+        code, _, _ = self.client.request(
+            "POST",
+            "/api/subscriptions/preview",
+            {"sub_url": "https://example.invalid/sub", "fetch_proxy": "ftp://127.0.0.1:21"},
+        )
+        self.assertEqual(code, 400)
+        code, _, _ = self.client.request(
+            "POST",
+            "/api/subscriptions/preview",
+            {"sub_url": "https://example.invalid/sub", "node_regex": "a" * 600},
+        )
+        self.assertEqual(code, 400)
+
+        # /api/backup/restore rejects invalid tokens & excessive custom subscriptions
+        good_settings = {
+            "domain": "127.0.0.1",
+            "sni": "www.apple.com",
+            "public_vless_port": 20820,
+            "sub_port": 20880,
+            "lan_auto_port": 20810,
+            "lan_auto_remark": "auto",
+            "regions": [
+                {
+                    "tag": "us",
+                    "lan_port": 20811,
+                    "remark": "us",
+                    "sub_url": "https://example.invalid/sub",
+                }
+            ],
+        }
+        code, _, _ = self.client.request(
+            "POST",
+            "/api/backup/restore",
+            {
+                "schema_version": 1,
+                "settings": good_settings,
+                "public_inbound": {
+                    "sub_token": "bad/../token",
+                    "private_key": "priv",
+                    "public_key": "pub",
+                    "short_id": "abcd1234",
+                    "users": {"us": "11111111-1111-4111-8111-111111111111"},
+                },
+            },
+        )
+        self.assertEqual(code, 400)
+
+        many_subs = [
+            {
+                "id": f"sub_{i:08x}",
+                "name": f"S{i}",
+                "token": f"tok{i:029d}",
+                "regions": ["us"],
+                "users": {"us": "11111111-1111-4111-8111-111111111111"},
+            }
+            for i in range(51)
+        ]
+        code, _, _ = self.client.request(
+            "POST",
+            "/api/backup/restore",
+            {
+                "schema_version": 1,
+                "settings": good_settings,
+                "public_inbound": {
+                    "sub_token": "validtoken1234567890",
+                    "private_key": "priv",
+                    "public_key": "pub",
+                    "short_id": "abcd1234",
+                    "users": {"us": "11111111-1111-4111-8111-111111111111"},
+                    "subscriptions": many_subs,
+                },
+            },
+        )
+        self.assertEqual(code, 400)
+
+        # /api/admin/password enforces rate limiting after repeated wrong current passwords
+        for i in range(5):
+            c, d, h = self.client.request(
+                "POST",
+                "/api/admin/password",
+                {"current_password": "wrong-current-password", "new_password": "NewValidPassword123"},
+            )
+            self.assertEqual(c, 403)
+            self.assertEqual(d.get("remaining_attempts"), 4 - i)
+            if i == 4:
+                self.assertIn("Retry-After", h)
+                self.assertGreater(d.get("retry_after", 0), 0)
+        c_blocked, d_blocked, h_blocked = self.client.request(
+            "POST",
+            "/api/admin/password",
+            {"current_password": "wrong-current-password", "new_password": "NewValidPassword123"},
+        )
+        self.assertEqual(c_blocked, 429)
+        self.assertIn("Retry-After", h_blocked)
+        self.assertGreater(d_blocked.get("retry_after", 0), 0)
+
+        # sub_server emits X-Content-Type-Options: nosniff
+        sub_file = self.data_dir / "sub.txt"
+        sub_file.write_text("dummy\n", encoding="utf-8")
+        reloader = CertReloader(self.data_dir / "missing.pem", self.data_dir / "missing.key", check_interval=60.0)
+        sub_srv = SubHTTPServer(
+            ("127.0.0.1", 0),
+            make_handler("/sub/testtoken1234567890", sub_file),
+            cert_reloader=reloader,
+        )
+        sub_thread = threading.Thread(target=sub_srv.serve_forever, daemon=True)
+        sub_thread.start()
+        try:
+            sconn = http.client.HTTPConnection("127.0.0.1", sub_srv.server_address[1], timeout=5)
+            try:
+                sconn.request("GET", "/sub/testtoken1234567890")
+                sresp = sconn.getresponse()
+                sresp.read()
+                self.assertEqual(sresp.status, 200)
+                self.assertEqual(sresp.getheader("X-Content-Type-Options"), "nosniff")
+            finally:
+                sconn.close()
+        finally:
+            sub_srv.shutdown()
+            sub_srv.server_close()
+
+    def test_security_pass2_redirects_auth_and_backup(self) -> None:
+        import http.client
+        import ssl
+
+        self._login()
+
+        # Generate and upload valid cert so Admin HTTPS can be enabled
+        cert_file = self.data_dir / "sec2_fullchain.pem"
+        key_file = self.data_dir / "sec2_privkey.pem"
+        subprocess.run(
+            [
+                "openssl",
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-keyout",
+                str(key_file),
+                "-out",
+                str(cert_file),
+                "-days",
+                "2",
+                "-subj",
+                "/CN=127.0.0.1",
+            ],
+            check=True,
+            capture_output=True,
+        )
+        code, _, _ = self.client.request(
+            "PUT",
+            "/api/tls/upload",
+            {
+                "fullchain_pem": cert_file.read_text(encoding="utf-8"),
+                "privkey_pem": key_file.read_text(encoding="utf-8"),
+            },
+        )
+        self.assertEqual(code, 200)
+        code, _, _ = self.client.request("PUT", "/api/tls/auto-renew", {"admin_https": True})
+        self.assertEqual(code, 200)
+
+        port = self.server.server_address[1]
+        # Backslash path /\evil.com must normalize to "/" and Host 0.0.0.0:<port> must fall back
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("GET", "/\\evil.com", headers={"Host": f"0.0.0.0:{port}"})
+            resp = conn.getresponse()
+            resp.read()
+            self.assertEqual(resp.status, 307)
+            self.assertEqual(resp.getheader("Location"), f"https://127.0.0.1:{port}/")
+        finally:
+            conn.close()
+
+        # Disable Admin HTTPS to continue API tests over HTTP
+        ctx = ssl._create_unverified_context()
+        hconn = http.client.HTTPSConnection("127.0.0.1", port, context=ctx, timeout=5)
+        try:
+            hconn.request(
+                "PUT",
+                "/api/tls/auto-renew",
+                body=json.dumps({"admin_https": False}),
+                headers={
+                    "Content-Type": "application/json",
+                    "Cookie": self.client.cookie,
+                    "X-CSRF-Token": self.client.csrf,
+                },
+            )
+            hresp = hconn.getresponse()
+            hresp.read()
+            self.assertEqual(hresp.status, 200)
+        finally:
+            hconn.close()
+
+        # PUT /api/auth rejects username containing ':' or CR/LF and password containing CR/LF
+        for bad_users in (
+            [{"username": "alice:bob", "password": "validpassword"}],
+            [{"username": "alice\r\n", "password": "validpassword"}],
+            [{"username": "ali\r\nce", "password": "validpassword"}],
+            [{"username": "alice", "password": "bad\r\npassword"}],
+        ):
+            code, _, _ = self.client.request("PUT", "/api/auth", {"users": bad_users})
+            self.assertEqual(code, 400, msg=f"Should reject {bad_users}")
+
+        # POST /api/backup/restore rejects invalid short_id, user UUID, and domain
+        good_settings = {
+            "domain": "127.0.0.1",
+            "sni": "www.apple.com",
+            "public_vless_port": 20820,
+            "sub_port": 20880,
+            "lan_auto_port": 20810,
+            "lan_auto_remark": "auto",
+            "regions": [
+                {
+                    "tag": "us",
+                    "lan_port": 20811,
+                    "remark": "us",
+                    "sub_url": "https://example.invalid/sub",
+                }
+            ],
+        }
+        base_pub = {
+            "domain": "127.0.0.1",
+            "sni": "www.apple.com",
+            "vless_port": 20820,
+            "sub_port": 20880,
+            "sub_token": "validtoken1234567890",
+            "private_key": "privkey_value",
+            "public_key": "pubkey_value",
+            "short_id": "abcd1234",
+            "users": {"us": "11111111-1111-4111-8111-111111111111"},
+        }
+        for overrides in (
+            {"short_id": "not-hex!"},
+            {"users": {"us": "not-a-uuid"}},
+            {"domain": "bad host name"},
+        ):
+            bad_pub = {**base_pub, **overrides}
+            code, _, _ = self.client.request(
+                "POST",
+                "/api/backup/restore",
+                {
+                    "schema_version": 1,
+                    "settings": good_settings,
+                    "public_inbound": bad_pub,
+                },
+            )
+            self.assertEqual(code, 400, msg=f"Should reject public_inbound override {overrides}")
 
 
 if __name__ == "__main__":

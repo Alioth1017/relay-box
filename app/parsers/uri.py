@@ -7,6 +7,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from app.parsers.models import (
+    ALLOWED_SS_PLUGINS,
     ParsedNode,
     build_tls_config,
     build_transport_config,
@@ -376,12 +377,15 @@ def _parse_shadowsocks(line: str) -> ParsedNode:
     if plugin_raw:
         if ";" in plugin_raw:
             plugin_name, plugin_opts = plugin_raw.split(";", 1)
-            if plugin_name.strip():
-                outbound["plugin"] = plugin_name.strip()
-            if plugin_opts.strip():
-                outbound["plugin_opts"] = plugin_opts.strip()
+            clean_name = plugin_name.strip()
+            if clean_name.lower() in ALLOWED_SS_PLUGINS:
+                outbound["plugin"] = clean_name
+                if plugin_opts.strip():
+                    outbound["plugin_opts"] = plugin_opts.strip()
         else:
-            outbound["plugin"] = plugin_raw.strip()
+            clean_name = plugin_raw.strip()
+            if clean_name.lower() in ALLOWED_SS_PLUGINS:
+                outbound["plugin"] = clean_name
 
     return ParsedNode(protocol="shadowsocks", remark=remark, outbound=outbound)
 

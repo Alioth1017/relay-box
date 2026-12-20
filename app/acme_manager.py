@@ -27,7 +27,14 @@ from typing import Any, Callable
 from urllib.parse import quote
 
 from app.builder import write_secure_file
-from app.settings import HOSTNAME_LABEL_RE, REPO_ROOT, get_data_dir, load_settings, redact_sensitive_text
+from app.settings import (
+    EMAIL_RE,
+    HOSTNAME_LABEL_RE,
+    REPO_ROOT,
+    get_data_dir,
+    load_settings,
+    redact_sensitive_text,
+)
 
 SUPPORTED_CAS = ("letsencrypt", "zerossl")
 DEFAULT_CA = "letsencrypt"
@@ -148,9 +155,9 @@ def compute_wildcard_domain(domain: str) -> str:
 
 
 def is_placeholder_acme_email(email: str) -> bool:
-    """Return True if email is empty or uses a reserved/placeholder domain rejected by CAs."""
+    """Return True if email is empty, malformed, or uses a reserved/placeholder domain rejected by CAs."""
     val = str(email or "").strip().lower()
-    if not val or "@" not in val:
+    if not val or len(val) > 254 or not EMAIL_RE.match(val):
         return True
     _, _, host = val.rpartition("@")
     host = host.rstrip(".")
@@ -194,22 +201,30 @@ def parse_cert_info(data_dir: Path) -> dict[str, Any]:
     if not has_tls_certs(data_dir):
         return empty
 
-    proc = subprocess.run(
-        [
-            "openssl",
-            "x509",
-            "-in",
-            str(cert_path),
-            "-noout",
-            "-subject",
-            "-issuer",
-            "-startdate",
-            "-enddate",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            [
+                "openssl",
+                "x509",
+                "-in",
+                str(cert_path),
+                "-noout",
+                "-subject",
+                "-issuer",
+                "-startdate",
+                "-enddate",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return {
+            **empty,
+            "installed": True,
+            "error": "Certificate inspection timed out",
+        }
     if proc.returncode != 0:
         return {
             **empty,
@@ -324,7 +339,12 @@ def load_tls_state(data_dir: Path) -> dict[str, Any]:
                     state["sub_https"] = raw["sub_https"]
                 if isinstance(raw.get("admin_https"), bool):
                     state["admin_https"] = raw["admin_https"]
-                state["acme_email"] = str(raw.get("acme_email") or "").strip()
+                raw_email = str(raw.get("acme_email") or "").strip()
+                state["acme_email"] = (
+                    raw_email
+                    if raw_email and EMAIL_RE.match(raw_email) and not is_placeholder_acme_email(raw_email)
+                    else ""
+                )
                 state["last_auto_check_at"] = str(raw.get("last_auto_check_at") or "")
                 state["last_auto_renew_error_at"] = str(raw.get("last_auto_renew_error_at") or "")
                 raw_job = raw.get("last_job")
