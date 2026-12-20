@@ -211,12 +211,6 @@ p { margin: 0.25rem 0 0; }
   line-height: 1.2;
 }
 
-.brand-sub {
-  font-size: var(--text-sm);
-  color: var(--muted);
-  line-height: 1.25;
-}
-
 .brand-meta {
   min-width: 0;
   display: flex;

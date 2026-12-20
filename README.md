@@ -32,10 +32,10 @@ Turn any networked host (**Linux / macOS Intel `x86_64` / Apple Silicon `arm64` 
 
 ## Key Features
 
-- **Batteries included, zero `docker.sock` access**: Ships `sing-box v1.14.9`, `PyYAML`, `segno` (SVG QR codes), and a lightweight Python `supervisor` for `linux/amd64` and `linux/arm64`.
+- **Batteries included, zero `docker.sock` access**: Ships `sing-box v1.14.9`, `acme.sh v3.1.0` (`dns_ali`), `coreutils`, `PyYAML`, `segno` (SVG QR codes), and a lightweight Python `supervisor` in a single container for `linux/amd64` and `linux/arm64`.
 - **Direct upstream subscription parsing**: Supports per-region `sub_url` entries as well as a shared `default_sub_url` with `node_regex` / `exclude_regex` filtering and protocol priority ordering.
 - **Fail-safe cache & graceful reloads**: Falls back to `data/cache/<tag>.json` when an upstream fetch fails; restarts `sing-box` only when `config.json` actually changes.
-- **Zero-downtime TLS hot-reload**: Optional `acme.sh` (AliDNS) container issuance/renewal or manual PEM upload via Web UI; `sub_server` detects certificate changes within ~5 seconds.
+- **Built-in AliDNS HTTPS & zero-downtime hot-reload**: Bundles `acme.sh` directly inside `relay-box` (no separate `acme` sidecar container needed). Supports one-click issuance in the Web UI (**Let's Encrypt** default / **ZeroSSL**, optional wildcard), automatic renewal 30 days before expiry, and manual PEM upload; `sub_server` reloads certificates within ~5 seconds.
 - **Standalone Web Admin console (default `:20890`)**:
   - Built-in **English / 简体中文** toggle on both the sign-in screen and top bar (including localized API responses and Doctor checks).
   - Enters **Setup Mode** automatically when `data/settings.json` does not exist, letting you finish initialization in the browser and auto-start the relay.
@@ -58,7 +58,7 @@ Turn any networked host (**Linux / macOS Intel `x86_64` / Apple Silicon `arm64` 
 | **Regions & Subs** | Add/edit/remove regions, subscription URLs & regex rules, **live parse preview**, atomic save with rollback on validation failure |
 | **Global & Auth** | Domain, Reality SNI, sync interval, LAN `mixed` credentials, and public port configuration |
 | **Export** | One-click copy for subscription & share links, **SVG QR codes**, and token/UUID rotation |
-| **TLS & Logs** | AliDNS RAM credentials, manual `fullchain.pem` / `privkey.pem` upload with hot-reload, redacted live logs & keyword filter |
+| **TLS & Logs** | AliDNS RAM credentials, one-click cert issuance (**Let's Encrypt** / **ZeroSSL** + wildcard), auto-renewal toggle, manual `fullchain.pem` / `privkey.pem` upload, redacted live logs & keyword filter |
 
 ---
 
@@ -90,15 +90,20 @@ Open **`http://127.0.0.1:20890`** (or `<ADMIN_BIND_IP>:20890`), sign in, add at 
 
 ### 2. (Optional) Auto-Issue & Renew HTTPS Certificates via AliDNS
 
-Enter your Alibaba Cloud RAM credentials in **TLS & Logs** (or configure `Ali_Key` / `Ali_Secret` in `data/alidns.env` based on `data/alidns.env.example`), then run:
+`relay-box` bundles `acme.sh` directly — no extra `acme` sidecar container is required:
+
+1. In **Global & Auth**, set `domain` to your real public domain (and optionally `acme_email`; placeholder emails fall back automatically to `admin@<domain>`).
+2. In **TLS & Logs**, save your Alibaba Cloud RAM credentials (`Ali_Key` / `Ali_Secret`).
+3. Choose **Let's Encrypt** (default) or **ZeroSSL**, optionally enable wildcard SAN (`*.example.com`), and click **Issue Certificate**.
+4. **Auto-renewal** (enabled by default) checks every 12 hours and renews certificates within 30 days of expiry.
+
+You can also trigger issuance from the CLI (executes inside the running `relay` container) or paste `fullchain.pem` / `privkey.pem` directly in the Web UI:
 
 ```bash
 ./scripts/docker-issue-cert.sh
-# Include a wildcard certificate (*.example.com):
-./scripts/docker-issue-cert.sh --wildcard
+# Include wildcard (*.example.com), switch CA, or force renewal:
+./scripts/docker-issue-cert.sh --wildcard --ca zerossl --force
 ```
-
-Alternatively, paste `fullchain.pem` and `privkey.pem` directly in the Web Admin UI; `sub_server` hot-reloads them within ~5 seconds.
 
 ### 3. Common Container Commands
 
@@ -188,6 +193,7 @@ Operations: `./relay.sh sync --reload`, `./relay.sh doctor`, `./relay.sh issue-c
 | `LAN_BIND_IP` | `127.0.0.1` | Host port bind IP for LAN `mixed` ports in Docker Compose |
 | `ADMIN_PORT` | `20890` | Web Admin listen port |
 | `ADMIN_PASSWORD` | empty (auto-generated) | Fixed admin password; writes `data/admin_password.txt` if unset |
+| `UPDATE_CHECK_ENABLED` | `true` | Set `false` to disable outbound GitHub Releases update checks in Web Admin |
 | `GHCR_OWNER` / `IMAGE_TAG` | `alioth1017` / `latest` | Used by [docker-compose.ghcr.yml](docker-compose.ghcr.yml) |
 
 ---
@@ -207,7 +213,7 @@ docker run --rm --entrypoint python3 -v "$PWD/tests:/opt/relay-box/tests:ro" rel
 ### CI & Multi-Arch GHCR Publishing
 
 - **CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)): Runs Python / Shell / JS syntax checks, Compose config validation, Docker image build, and the full containerized unit test suite on pushes to `main` and pull requests.
-- **Image publish** ([.github/workflows/docker-publish.yml](.github/workflows/docker-publish.yml)): Builds and pushes `linux/amd64` + `linux/arm64` images to `ghcr.io/<owner>/relay-box` on `v*` tag pushes (e.g., `git tag v0.1.0 && git push origin v0.1.0`) or manual `workflow_dispatch`. After the first publish, change visibility to **Public** under **Packages → `relay-box` → Package settings**.
+- **Image publish** ([.github/workflows/docker-publish.yml](.github/workflows/docker-publish.yml)): Builds and pushes `linux/amd64` + `linux/arm64` images to `ghcr.io/<owner>/relay-box` on `v*` tag pushes (injecting `RELAY_VERSION` and creating a GitHub Release automatically) or manual `workflow_dispatch`. After the first publish, change visibility to **Public** under **Packages → `relay-box` → Package settings**.
 
 ---
 

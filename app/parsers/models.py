@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from app.settings import PROTOCOL_ALIASES, normalize_protocol_name
+from app.settings import normalize_protocol_name
 
 SUPPORTED_PROTOCOLS = {
     "anytls",

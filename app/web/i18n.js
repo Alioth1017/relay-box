@@ -4,8 +4,6 @@
   const MESSAGES = {
     "zh-CN": {
       "doc.title": "relay-box · 配置控制台",
-      "lang.switch_label": "EN",
-      "lang.switch_title": "Switch to English",
 
       // Login
       "login.subtitle": "中转控制台 · 独立管理端口",
@@ -31,9 +29,6 @@
       "topbar.sync_now": "立即同步",
       "topbar.doctor_now": "一键体检",
       "topbar.theme_title": "切换主题",
-      "topbar.theme_auto": "主题：自动",
-      "topbar.theme_dark": "主题：深色",
-      "topbar.theme_light": "主题：浅色",
       "theme.auto": "自动",
       "theme.light": "浅色",
       "theme.dark": "深色",
@@ -195,7 +190,6 @@
       "export.qr": "二维码",
       "export.links_title": "VLESS-Reality 分享链接",
       "export.links_hint": "支持 v2rayNG / Shadowrocket / SFI",
-      "export.rotate_title": "密钥与 Token 轮换（高危）",
       "export.rotate_subtitle": "轮换后旧的订阅链接或对应节点配置会立即失效，需要下游客户端重新导入。",
       "export.rotate_sub_token": "轮换订阅 Token",
       "export.rotate_reality": "轮换 Reality 密钥对与 ShortID",
@@ -382,8 +376,6 @@
 
     en: {
       "doc.title": "relay-box · Admin Console",
-      "lang.switch_label": "中文",
-      "lang.switch_title": "切换为简体中文",
 
       // Login
       "login.subtitle": "Relay Console · Dedicated Admin Port",
@@ -409,9 +401,6 @@
       "topbar.sync_now": "Sync Now",
       "topbar.doctor_now": "Doctor",
       "topbar.theme_title": "Switch theme",
-      "topbar.theme_auto": "Theme: Auto",
-      "topbar.theme_dark": "Theme: Dark",
-      "topbar.theme_light": "Theme: Light",
       "theme.auto": "Auto",
       "theme.light": "Light",
       "theme.dark": "Dark",
@@ -573,7 +562,6 @@
       "export.qr": "QR",
       "export.links_title": "VLESS-Reality Share Links",
       "export.links_hint": "Compatible with v2rayNG / Shadowrocket / SFI",
-      "export.rotate_title": "Key & Token Rotation (Danger)",
       "export.rotate_subtitle": "Old subscription links or node configs stop working immediately and must be re-imported.",
       "export.rotate_sub_token": "Rotate Subscription Token",
       "export.rotate_reality": "Rotate Reality Keypair & ShortID",

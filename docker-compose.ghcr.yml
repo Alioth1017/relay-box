@@ -23,19 +23,3 @@ services:
       # LAN mixed HTTP/SOCKS5 ports (defaults to 127.0.0.1 for safety; set LAN_BIND_IP to LAN IP or 0.0.0.0 on trusted LAN)
       - "${LAN_BIND_IP:-127.0.0.1}:${LAN_PORT_RANGE:-20810-20819}:${LAN_PORT_RANGE:-20810-20819}/tcp"
       - "${LAN_BIND_IP:-127.0.0.1}:${LAN_PORT_RANGE:-20810-20819}:${LAN_PORT_RANGE:-20810-20819}/udp"
-
-  acme:
-    image: neilpang/acme.sh:latest
-    container_name: relay-box-acme
-    profiles: ["tls"]
-    restart: unless-stopped
-    command: daemon
-    environment:
-      - TZ=${TZ:-Asia/Shanghai}
-      - AUTO_UPGRADE=0
-    env_file:
-      - path: ./data/alidns.env
-        required: false
-    volumes:
-      - ./data/acme:/acme.sh
-      - ./data/certs:/certs

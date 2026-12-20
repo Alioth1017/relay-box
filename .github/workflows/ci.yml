@@ -47,7 +47,6 @@ jobs:
       - name: Validate Compose files
         run: |
           docker compose config -q
-          docker compose --profile tls config -q
           docker compose -f docker-compose.ghcr.yml config -q
 
       - name: Build Docker image

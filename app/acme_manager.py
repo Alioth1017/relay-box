@@ -27,7 +27,7 @@ from typing import Any, Callable
 from urllib.parse import quote
 
 from app.builder import write_secure_file
-from app.settings import HOSTNAME_LABEL_RE, REPO_ROOT, load_settings, redact_sensitive_text
+from app.settings import HOSTNAME_LABEL_RE, REPO_ROOT, get_data_dir, load_settings, redact_sensitive_text
 
 SUPPORTED_CAS = ("letsencrypt", "zerossl")
 DEFAULT_CA = "letsencrypt"
@@ -945,3 +945,61 @@ def maybe_auto_renew_certificate(
     if job.get("state") == "succeeded":
         return {"action": "renewed", "job": job}
     return {"action": "failed", "job": job}
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entrypoint for issuing or renewing certificates using built-in acme.sh."""
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="Issue or renew TLS certificates via AliDNS using bundled acme.sh."
+    )
+    parser.add_argument("--data-dir", type=Path, default=None, help="Runtime data directory")
+    parser.add_argument(
+        "--ca",
+        choices=SUPPORTED_CAS,
+        default=None,
+        help="Certificate authority (default: saved preference or letsencrypt)",
+    )
+    parser.add_argument(
+        "--wildcard",
+        action="store_true",
+        help="Also include wildcard SAN (*.<apex-domain>)",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Force renewal even if certificate is still valid",
+    )
+    args = parser.parse_args(argv)
+    data_dir = get_data_dir(args.data_dir)
+    wildcard_opt: bool | None = True if args.wildcard else None
+    action = "renew" if args.force else "issue"
+
+    try:
+        job = run_acme_certificate_job(
+            data_dir,
+            ca=args.ca,
+            wildcard=wildcard_opt,
+            force=args.force,
+            action=action,
+            log_callback=lambda line: print(line, flush=True),
+        )
+    except AcmeJobBusyError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    if job.get("state") == "succeeded":
+        cert = parse_cert_info(data_dir)
+        print("=== Certificate Installed ===", flush=True)
+        print(f"Subject: {cert.get('subject', '-')}", flush=True)
+        print(f"Issuer:  {cert.get('issuer', '-')}", flush=True)
+        print(f"Expires: {cert.get('not_after', '-')} ({cert.get('days_left', '-')}d left)", flush=True)
+        return 0
+
+    print(f"Error: {job.get('error') or 'Certificate issuance failed'}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

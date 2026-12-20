@@ -32,10 +32,10 @@
 
 ## 核心特性
 
-- **开箱即用，零 `docker.sock` 依赖**：Docker 镜像内置 `sing-box v1.14.9`、`PyYAML`、`segno`（SVG 二维码）与轻量 Python `supervisor`，支持 `linux/amd64` 与 `linux/arm64`。
+- **开箱即用，零 `docker.sock` 依赖**：单容器内置 `sing-box v1.14.9`、`acme.sh v3.1.0`（`dns_ali`）、`coreutils`、`PyYAML`、`segno`（SVG 二维码）与轻量 Python `supervisor`，支持 `linux/amd64` 与 `linux/arm64`。
 - **直接解析上游订阅**：支持每地区独立 `sub_url`，也支持 `default_sub_url` + `node_regex` / `exclude_regex` 正则筛选与协议优先级排序。
 - **容错缓存与平滑重载**：上游订阅拉取失败自动回退至 `data/cache/<tag>.json`；仅当 `config.json` 发生实质变化时才优雅重启 `sing-box`。
-- **TLS 证书自动热重载**：支持可选 `acme.sh`（AliDNS）容器签发与续期，或通过 Web 后台手动粘贴上传 PEM，`sub_server` 每 5 秒检测变动自动热生效。
+- **内置 AliDNS HTTPS 与零停机热重载**：`relay-box` 自身已集成 `acme.sh`（无需额外 `acme` sidecar 容器）。支持 Web 后台一键签发（默认 **Let's Encrypt** / 可切 **ZeroSSL**、可选泛域名）、到期前 30 天自动续期以及手动粘贴上传 PEM，`sub_server` 每 5 秒检测变动自动热生效。
 - **Web 配置控制台（默认 `:20890`）**：
   - 内置 **简体中文 / English** 一键切换（登录页与顶栏均支持，后端 API 提示与 Doctor 体检同步本地化）。
   - 首次未配置 `data/settings.json` 时自动进入 **引导模式（Setup Mode）**，浏览器完成初始化即可自动拉起中转与订阅服务。
@@ -58,7 +58,7 @@
 | **地区与订阅** | 可视化增删地区、订阅 URL 与正则配置、**测试解析预览**、事务安全保存与失败自动回滚 |
 | **全局与账密** | 域名、Reality SNI、同步间隔、局域网 `mixed` 认证账密与公网端口配置 |
 | **客户端导出** | 一键复制订阅链接 / 分享链接、**SVG 二维码**、订阅 Token 与公网 UUID 安全轮换 |
-| **证书与日志** | AliDNS RAM 凭据配置、手动粘贴上传 `fullchain.pem` / `privkey.pem` 热生效、实时脱敏日志与关键词过滤 |
+| **证书与日志** | AliDNS RAM 凭据配置、一键签发证书（**Let's Encrypt** / **ZeroSSL** + 泛域名）、自动续期开关、手动上传 `fullchain.pem` / `privkey.pem`、实时脱敏日志与关键词过滤 |
 
 ---
 
@@ -90,15 +90,20 @@ cat data/admin_password.txt
 
 ### 2. （可选）AliDNS 自动签发与续期 HTTPS 证书
 
-在 Web 后台「证书与日志」填写阿里云 RAM 凭据（或在 `data/alidns.env` 中配置 `Ali_Key` / `Ali_Secret`，参考 `data/alidns.env.example`），然后执行：
+`relay-box` 已内置 `acme.sh`，**无需再启动单独的 `acme` sidecar 容器**：
+
+1. 在 Web 后台「全局与账密」填写你的真实公网域名（可选修改 `acme_email`，若保留占位邮箱签发时会自动回退为 `admin@<域名>`）；
+2. 在「证书与日志」保存阿里云 RAM 凭据（`Ali_Key` / `Ali_Secret`）；
+3. 选择 **Let's Encrypt**（默认）或 **ZeroSSL**，按需勾选泛域名（`*.example.com`），点击 **「一键签发证书」**；
+4. **到期自动续期**（默认开启）会每 12 小时检查一次，在证书剩余有效期 ≤ 30 天时自动续期。
+
+也可以通过命令行调用运行中的 `relay` 容器签发，或在 Web 后台直接粘贴上传 `fullchain.pem` / `privkey.pem`：
 
 ```bash
 ./scripts/docker-issue-cert.sh
-# 如需同时签发通配符证书（*.example.com）：
-./scripts/docker-issue-cert.sh --wildcard
+# 同时签发通配符证书、切换 CA 或强制续期：
+./scripts/docker-issue-cert.sh --wildcard --ca zerossl --force
 ```
-
-也可直接在 Web 后台「证书与日志」粘贴上传 `fullchain.pem` 与 `privkey.pem`，`sub_server` 会在约 5 秒内热生效。
 
 ### 3. 容器常用运维命令
 
@@ -188,6 +193,7 @@ chmod +x relay.sh issue_cert.sh reload_tls.sh sub_server.py sync_from_v2rayn.py
 | `LAN_BIND_IP` | `127.0.0.1` | Docker Compose 宿主机端口绑定地址（局域网代理） |
 | `ADMIN_PORT` | `20890` | Web 配置控制台端口 |
 | `ADMIN_PASSWORD` | 空（自动生成） | 固定管理后台密码；留空则写入 `data/admin_password.txt` |
+| `UPDATE_CHECK_ENABLED` | `true` | 设为 `false` 可禁用管理后台对 GitHub Releases 的更新检查 |
 | `GHCR_OWNER` / `IMAGE_TAG` | `alioth1017` / `latest` | 仅 [docker-compose.ghcr.yml](docker-compose.ghcr.yml) 使用 |
 
 ---
@@ -207,7 +213,7 @@ docker run --rm --entrypoint python3 -v "$PWD/tests:/opt/relay-box/tests:ro" rel
 ### CI 与 GHCR 多架构镜像发布
 
 - **CI**（[.github/workflows/ci.yml](.github/workflows/ci.yml)）：推送 `main` 或发起 PR 时自动执行 Python / Shell / JS 语法检查、Compose 配置校验、Docker 镜像构建与容器内全量单元测试。
-- **自动发布镜像**（[.github/workflows/docker-publish.yml](.github/workflows/docker-publish.yml)）：推送 `v*` 语义化标签（如 `git tag v0.1.0 && git push origin v0.1.0`）或在 Actions 页面手动触发，会自动构建并推送 `linux/amd64` + `linux/arm64` 镜像至 `ghcr.io/<owner>/relay-box`。首次发布后请在 GitHub **Packages → `relay-box` → Package settings** 将可见性设为 **Public**。
+- **自动发布镜像**（[.github/workflows/docker-publish.yml](.github/workflows/docker-publish.yml)）：推送 `v*` 语义化标签（会自动注入 `RELAY_VERSION` 并创建 GitHub Release）或在 Actions 页面手动触发，会自动构建并推送 `linux/amd64` + `linux/arm64` 镜像至 `ghcr.io/<owner>/relay-box`。首次发布后请在 GitHub **Packages → `relay-box` → Package settings** 将可见性设为 **Public**。
 
 ---
 
