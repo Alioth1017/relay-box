@@ -148,7 +148,74 @@ FORMAT_SPECS: dict[str, tuple[str, str]] = {
 }
 
 
-def make_handler(expected_path: str, sub_path: Path):
+class SubRegistryReloader:
+    """Thread-safe lazy multi-token registry reloaded when public_inbound.json changes."""
+
+    def __init__(self, public_inbound_path: Path, data_dir: Path, check_interval: float = 2.0) -> None:
+        self.public_inbound_path = public_inbound_path
+        self.data_dir = data_dir
+        self.check_interval = check_interval
+        self._lock = threading.Lock()
+        self._last_check = 0.0
+        self._last_sig: tuple[int, int] | None = None
+        self._routes: list[tuple[str, Path]] = []
+        self.refresh(force=True)
+
+    def refresh(self, *, force: bool = False) -> list[tuple[str, Path]]:
+        now = time.monotonic()
+        if not force and (now - self._last_check) < self.check_interval:
+            return self._routes
+        with self._lock:
+            now = time.monotonic()
+            if not force and (now - self._last_check) < self.check_interval:
+                return self._routes
+            self._last_check = now
+            sig = _file_sig(self.public_inbound_path)
+            if sig == self._last_sig and not force:
+                return self._routes
+            if sig is None:
+                self._routes = []
+                self._last_sig = None
+                return self._routes
+            try:
+                pub = json.loads(self.public_inbound_path.read_text(encoding="utf-8"))
+                routes: list[tuple[str, Path]] = []
+                default_tok = str(pub.get("sub_token") or "").strip()
+                if default_tok:
+                    routes.append((f"/sub/{default_tok}", self.data_dir))
+                subs_root = self.data_dir / "subs"
+                for sub in pub.get("subscriptions") or []:
+                    if not isinstance(sub, dict) or not sub.get("enabled", True):
+                        continue
+                    sub_id = str(sub.get("id") or "").strip()
+                    tok = str(sub.get("token") or "").strip()
+                    if sub_id and tok:
+                        routes.append((f"/sub/{tok}", subs_root / sub_id))
+                self._routes = routes
+                self._last_sig = sig
+            except Exception as exc:
+                print(
+                    f"[sub_server] Warning: failed to reload subscription registry ({exc})",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            return self._routes
+
+    def resolve(self, req_path: str) -> Path | None:
+        routes = self.refresh(force=False)
+        matched_dir: Path | None = None
+        for expected_path, base_dir in routes:
+            if hmac.compare_digest(req_path, expected_path):
+                matched_dir = base_dir
+        return matched_dir
+
+
+def make_handler(
+    expected_path: str,
+    sub_path: Path,
+    *,
+    registry_reloader: SubRegistryReloader | None = None,
+):
     data_dir = sub_path.parent
 
     class SubscriptionHandler(BaseHTTPRequestHandler):
@@ -158,7 +225,13 @@ def make_handler(expected_path: str, sub_path: Path):
         def _handle(self, send_body: bool) -> None:
             parsed = urlsplit(self.path)
             req_path = parsed.path
-            if hmac.compare_digest(req_path, expected_path):
+            base_dir: Path | None = None
+            if registry_reloader is not None:
+                base_dir = registry_reloader.resolve(req_path)
+            elif hmac.compare_digest(req_path, expected_path):
+                base_dir = data_dir
+
+            if base_dir is not None:
                 fmt_values = parse_qs(parsed.query).get("format", [""])
                 fmt_key = (fmt_values[0] or "v2rayn").strip().lower()
                 if fmt_key not in FORMAT_SPECS:
@@ -167,7 +240,7 @@ def make_handler(expected_path: str, sub_path: Path):
                     self.end_headers()
                     return
                 filename, content_type = FORMAT_SPECS[fmt_key]
-                target_path = sub_path if filename == "sub.txt" else (data_dir / filename)
+                target_path = sub_path if (base_dir == data_dir and filename == "sub.txt") else (base_dir / filename)
                 if not target_path.exists():
                     self.send_response(404)
                     self.send_header("Content-Length", "0")
@@ -233,11 +306,12 @@ def main() -> int:
     default_port, token = load_sub_settings(public_inbound_path)
     listen_port = args.port if args.port is not None else default_port
     cert_reloader = CertReloader(cert_path, key_path, check_interval=args.check_interval)
+    registry_reloader = SubRegistryReloader(public_inbound_path, data_dir)
     expected_path = f"/sub/{token}"
 
     server = ReusableThreadingHTTPServer(
         ("0.0.0.0", listen_port),
-        make_handler(expected_path, sub_path),
+        make_handler(expected_path, sub_path, registry_reloader=registry_reloader),
         cert_reloader=cert_reloader,
     )
     if cert_reloader.get_context() is not None:

@@ -9,6 +9,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import string
 import subprocess
 import tempfile
@@ -23,6 +24,88 @@ from app.parsers.models import ParsedNode
 from app.settings import load_settings
 
 PUBLIC_INBOUND_TAG = "in-vless-public"
+SUB_ID_RE = re.compile(r"^sub_[a-f0-9]{8}$")
+_TOKEN_ALPHABET = string.ascii_letters + string.digits
+
+
+def generate_sub_token(length: int = 32) -> str:
+    return "".join(secrets.choice(_TOKEN_ALPHABET) for _ in range(length))
+
+
+def normalize_public_subscriptions(raw_subs: Any) -> tuple[list[dict[str, Any]], bool]:
+    """Normalize custom downstream subscriptions in public_inbound.json, backfilling missing UUIDs."""
+    if not isinstance(raw_subs, list):
+        return [], raw_subs is not None
+    normalized: list[dict[str, Any]] = []
+    changed = False
+    seen_ids: set[str] = set()
+    seen_tokens: set[str] = set()
+    for item in raw_subs:
+        if not isinstance(item, dict):
+            changed = True
+            continue
+        sub_id = str(item.get("id") or "").strip().lower()
+        if not SUB_ID_RE.match(sub_id) or sub_id in seen_ids:
+            changed = True
+            continue
+        seen_ids.add(sub_id)
+
+        name = str(item.get("name") or sub_id).strip()[:60] or sub_id
+        token = str(item.get("token") or "").strip()
+        if not token or token in seen_tokens:
+            token = generate_sub_token()
+            changed = True
+        seen_tokens.add(token)
+
+        enabled = item.get("enabled", True)
+        if not isinstance(enabled, bool):
+            enabled = bool(enabled)
+            changed = True
+
+        include_auto = item.get("include_auto", False)
+        if not isinstance(include_auto, bool):
+            include_auto = bool(include_auto)
+            changed = True
+
+        raw_regions = item.get("regions")
+        regions: list[str] = []
+        seen_r: set[str] = set()
+        if isinstance(raw_regions, list):
+            for tag in raw_regions:
+                clean = str(tag or "").strip().lower()
+                if clean and clean != "auto" and clean not in seen_r:
+                    seen_r.add(clean)
+                    regions.append(clean)
+        else:
+            changed = True
+
+        raw_users = item.get("users")
+        users: dict[str, str] = {}
+        if isinstance(raw_users, dict):
+            for k, v in raw_users.items():
+                if isinstance(k, str) and isinstance(v, str) and v:
+                    users[k] = v
+        else:
+            changed = True
+
+        targets = (["auto"] if include_auto else []) + regions
+        for t in targets:
+            if t not in users or not users[t]:
+                users[t] = str(uuid.uuid4())
+                changed = True
+
+        normalized.append(
+            {
+                "id": sub_id,
+                "name": name,
+                "token": token,
+                "enabled": enabled,
+                "include_auto": include_auto,
+                "regions": regions,
+                "users": users,
+            }
+        )
+    return normalized, changed
 
 
 @dataclass
@@ -126,17 +209,17 @@ def load_or_create_public_inbound(
 
     if not path.exists():
         priv, pub = generate_reality_keypair(sing_box_bin)
-        alphabet = string.ascii_letters + string.digits
         payload: dict[str, Any] = {
             "domain": domain,
             "vless_port": vless_port,
             "sub_port": sub_port,
-            "sub_token": "".join(secrets.choice(alphabet) for _ in range(32)),
+            "sub_token": generate_sub_token(),
             "sni": sni,
             "private_key": priv,
             "public_key": pub,
             "short_id": secrets.token_hex(4),
             "users": {name: str(uuid.uuid4()) for name in user_order},
+            "subscriptions": [],
         }
         write_secure_file(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
         return payload
@@ -160,6 +243,15 @@ def load_or_create_public_inbound(
     for name in user_order:
         if not isinstance(users.get(name), str) or not users[name]:
             users[name] = str(uuid.uuid4())
+            changed = True
+
+    if "subscriptions" not in payload:
+        payload["subscriptions"] = []
+        changed = True
+    else:
+        norm_subs, subs_changed = normalize_public_subscriptions(payload.get("subscriptions"))
+        if subs_changed:
+            payload["subscriptions"] = norm_subs
             changed = True
 
     if changed:
@@ -252,20 +344,54 @@ def build_config(
     public_users_map = public_cfg["users"]
     assert isinstance(public_users_map, dict)
     public_sni = str(public_cfg["sni"])
+    active_tags = {str(r["tag"]) for r in regions}
+
+    vless_users: list[dict[str, str]] = [
+        {
+            "name": name,
+            "uuid": str(public_users_map[name]),
+            "flow": "xtls-rprx-vision",
+        }
+        for name in user_order
+    ]
+    custom_route_rules: list[dict[str, Any]] = []
+    for sub in public_cfg.get("subscriptions") or []:
+        if not isinstance(sub, dict) or not sub.get("enabled", True):
+            continue
+        sub_id = str(sub.get("id") or "")
+        sub_users = sub.get("users") if isinstance(sub.get("users"), dict) else {}
+        if not sub_id:
+            continue
+        targets: list[str] = []
+        if sub.get("include_auto"):
+            targets.append("auto")
+        for rtag in sub.get("regions") or []:
+            clean_tag = str(rtag)
+            if clean_tag in active_tags and clean_tag not in targets:
+                targets.append(clean_tag)
+        for target in targets:
+            uid = str(sub_users.get(target) or "")
+            if not uid:
+                continue
+            auth_name = f"{sub_id}:{target}"
+            vless_users.append(
+                {
+                    "name": auth_name,
+                    "uuid": uid,
+                    "flow": "xtls-rprx-vision",
+                }
+            )
+            custom_route_rules.append(
+                {"inbound": [PUBLIC_INBOUND_TAG], "auth_user": [auth_name], "outbound": target}
+            )
+
     inbounds.append(
         {
             "type": "vless",
             "tag": PUBLIC_INBOUND_TAG,
             "listen": "0.0.0.0",
             "listen_port": int(public_cfg["vless_port"]),
-            "users": [
-                {
-                    "name": name,
-                    "uuid": str(public_users_map[name]),
-                    "flow": "xtls-rprx-vision",
-                }
-                for name in user_order
-            ],
+            "users": vless_users,
             "tls": {
                 "enabled": True,
                 "server_name": public_sni,
@@ -298,6 +424,7 @@ def build_config(
         tag = str(region["tag"])
         route_rules.append({"inbound": [PUBLIC_INBOUND_TAG], "auth_user": [tag], "outbound": tag})
     route_rules.append({"inbound": [PUBLIC_INBOUND_TAG], "auth_user": ["auto"], "outbound": "auto"})
+    route_rules.extend(custom_route_rules)
 
     return {
         "log": {"level": "info", "timestamp": True},
@@ -365,9 +492,13 @@ def generate_subscription_files(
 def _node_order_and_remarks(
     regions: list[dict[str, Any]],
     settings: dict[str, Any],
+    *,
+    include_auto: bool = True,
 ) -> tuple[list[str], dict[str, str]]:
-    user_order = ["auto", *(str(r["tag"]) for r in regions)]
-    remark_map = {"auto": str(settings["lan_auto_remark"])}
+    user_order = (["auto"] if include_auto else []) + [str(r["tag"]) for r in regions]
+    remark_map: dict[str, str] = {}
+    if include_auto:
+        remark_map["auto"] = str(settings["lan_auto_remark"])
     for region in regions:
         remark_map[str(region["tag"])] = str(region["remark"])
     return user_order, remark_map
@@ -377,6 +508,9 @@ def build_clash_yaml_subscription(
     public_cfg: dict[str, Any],
     settings: dict[str, Any],
     regions: list[dict[str, Any]],
+    *,
+    include_auto: bool = True,
+    users_override: dict[str, str] | None = None,
 ) -> str:
     """Build a Clash / Mihomo YAML subscription profile for VLESS-Reality relay nodes."""
     import yaml
@@ -386,13 +520,15 @@ def build_clash_yaml_subscription(
     sni = str(public_cfg["sni"])
     pbk = str(public_cfg["public_key"])
     sid = str(public_cfg["short_id"])
-    users_map = public_cfg["users"]
+    users_map = users_override if users_override is not None else public_cfg["users"]
     assert isinstance(users_map, dict)
 
-    user_order, remark_map = _node_order_and_remarks(regions, settings)
+    user_order, remark_map = _node_order_and_remarks(regions, settings, include_auto=include_auto)
     proxies: list[dict[str, Any]] = []
     proxy_names: list[str] = []
     for name in user_order:
+        if name not in users_map or not users_map[name]:
+            continue
         display_name = remark_map[name]
         proxy_names.append(display_name)
         proxies.append(
@@ -440,6 +576,9 @@ def build_singbox_json_subscription(
     public_cfg: dict[str, Any],
     settings: dict[str, Any],
     regions: list[dict[str, Any]],
+    *,
+    include_auto: bool = True,
+    users_override: dict[str, str] | None = None,
 ) -> str:
     """Build a sing-box 1.14 client JSON subscription profile for VLESS-Reality relay nodes."""
     domain = str(public_cfg["domain"])
@@ -447,13 +586,15 @@ def build_singbox_json_subscription(
     sni = str(public_cfg["sni"])
     pbk = str(public_cfg["public_key"])
     sid = str(public_cfg["short_id"])
-    users_map = public_cfg["users"]
+    users_map = users_override if users_override is not None else public_cfg["users"]
     assert isinstance(users_map, dict)
 
-    user_order, remark_map = _node_order_and_remarks(regions, settings)
+    user_order, remark_map = _node_order_and_remarks(regions, settings, include_auto=include_auto)
     node_outbounds: list[dict[str, Any]] = []
     node_tags: list[str] = []
     for name in user_order:
+        if name not in users_map or not users_map[name]:
+            continue
         tag = remark_map[name]
         node_tags.append(tag)
         node_outbounds.append(
@@ -514,6 +655,67 @@ def build_singbox_json_subscription(
         },
     }
     return json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
+
+
+def write_subscription_bundle(
+    target_dir: Path,
+    public_cfg: dict[str, Any],
+    regions: list[dict[str, Any]],
+    settings: dict[str, Any],
+    *,
+    include_auto: bool = True,
+    users_override: dict[str, str] | None = None,
+) -> tuple[Path, Path, Path, Path]:
+    """Write v2rayN, share_links, Clash YAML, and sing-box JSON subscription files into target_dir."""
+    target_dir.mkdir(parents=True, exist_ok=True)
+    users_map = users_override if users_override is not None else public_cfg["users"]
+    assert isinstance(users_map, dict)
+    user_order, remark_map = _node_order_and_remarks(regions, settings, include_auto=include_auto)
+    filtered_order = [name for name in user_order if users_map.get(name)]
+
+    domain = str(public_cfg["domain"])
+    port = int(public_cfg["vless_port"])
+    sni = str(public_cfg["sni"])
+    pbk = str(public_cfg["public_key"])
+    sid = str(public_cfg["short_id"])
+    query = urlencode(
+        {
+            "encryption": "none",
+            "flow": "xtls-rprx-vision",
+            "security": "reality",
+            "sni": sni,
+            "fp": "chrome",
+            "pbk": pbk,
+            "sid": sid,
+            "type": "tcp",
+        }
+    )
+    links = [
+        f"vless://{users_map[name]}@{domain}:{port}?{query}#{quote(remark_map[name])}"
+        for name in filtered_order
+    ]
+    plain_text = ("\n".join(links) + "\n") if links else ""
+    b64_text = (base64.b64encode(plain_text.encode("utf-8")).decode("ascii") + "\n") if plain_text else ""
+
+    share_links_path = target_dir / "share_links.txt"
+    sub_path = target_dir / "sub.txt"
+    sub_clash_path = target_dir / "sub_clash.yaml"
+    sub_singbox_path = target_dir / "sub_singbox.json"
+    write_secure_file(share_links_path, plain_text)
+    write_secure_file(sub_path, b64_text)
+    write_secure_file(
+        sub_clash_path,
+        build_clash_yaml_subscription(
+            public_cfg, settings, regions, include_auto=include_auto, users_override=users_override
+        ),
+    )
+    write_secure_file(
+        sub_singbox_path,
+        build_singbox_json_subscription(
+            public_cfg, settings, regions, include_auto=include_auto, users_override=users_override
+        ),
+    )
+    return sub_path, share_links_path, sub_clash_path, sub_singbox_path
 
 
 def validate_and_write_config(
@@ -615,13 +817,47 @@ def sync_once(
     public_cfg = load_or_create_public_inbound(public_path, sing_box_bin, settings, user_order)
     config = build_config(users, selected_nodes, public_cfg, regions, settings, user_order)
     changed = validate_and_write_config(config, config_path, sing_box_bin)
-    sub_path, share_links_path = generate_subscription_files(
-        data_dir, public_cfg, regions, settings, user_order
+    sub_path, share_links_path, sub_clash_path, sub_singbox_path = write_subscription_bundle(
+        data_dir, public_cfg, regions, settings, include_auto=True
     )
-    sub_clash_path = data_dir / "sub_clash.yaml"
-    write_secure_file(sub_clash_path, build_clash_yaml_subscription(public_cfg, settings, regions))
-    sub_singbox_path = data_dir / "sub_singbox.json"
-    write_secure_file(sub_singbox_path, build_singbox_json_subscription(public_cfg, settings, regions))
+
+    # Render custom downstream subscriptions and prune disabled/orphan directories.
+    subs_root = data_dir / "subs"
+    regions_by_tag = {str(r["tag"]): r for r in regions}
+    active_sub_ids: set[str] = set()
+    for sub in public_cfg.get("subscriptions") or []:
+        if not isinstance(sub, dict) or not sub.get("enabled", True):
+            continue
+        sub_id = str(sub.get("id") or "")
+        if not SUB_ID_RE.match(sub_id):
+            continue
+        include_auto = bool(sub.get("include_auto", False))
+        sub_regions = [
+            regions_by_tag[str(t)]
+            for t in (sub.get("regions") or [])
+            if str(t) in regions_by_tag
+        ]
+        if not include_auto and not sub_regions:
+            shutil.rmtree(subs_root / sub_id, ignore_errors=True)
+            continue
+        subs_root.mkdir(parents=True, exist_ok=True)
+        os.chmod(subs_root, 0o700)
+        sub_dir = subs_root / sub_id
+        sub_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(sub_dir, 0o700)
+        write_subscription_bundle(
+            sub_dir,
+            public_cfg,
+            sub_regions,
+            settings,
+            include_auto=include_auto,
+            users_override=sub.get("users") if isinstance(sub.get("users"), dict) else {},
+        )
+        active_sub_ids.add(sub_id)
+    if subs_root.is_dir():
+        for entry in subs_root.iterdir():
+            if entry.is_dir() and entry.name not in active_sub_ids:
+                shutil.rmtree(entry, ignore_errors=True)
 
     return SyncResult(
         changed=changed,

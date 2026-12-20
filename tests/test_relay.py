@@ -1252,6 +1252,153 @@ class TestUXUpgradesCore(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     change_admin_password(data_dir, "env-locked-password", "anotherStrong1")
 
+    def test_custom_subscriptions_config_isolation_bundle_and_registry(self) -> None:
+        import base64
+        import yaml
+        from app.builder import build_config, generate_reality_keypair, write_subscription_bundle
+        from app.parsers.models import ParsedNode
+        from app.settings import get_sing_box_bin
+        from app.sub_server import SubRegistryReloader
+
+        sb_bin = get_sing_box_bin()
+        if sb_bin.exists():
+            priv, pub = generate_reality_keypair(sb_bin)
+        else:
+            priv = base64.urlsafe_b64encode(bytes(range(32))).decode("ascii").rstrip("=")
+            pub = base64.urlsafe_b64encode(bytes(range(1, 33))).decode("ascii").rstrip("=")
+
+        regions = [
+            {"tag": "us", "inbound_tag": "in-us", "lan_port": 20811, "remark": "relay-US"},
+            {"tag": "jp", "inbound_tag": "in-jp", "lan_port": 20812, "remark": "relay-JP"},
+        ]
+        settings = {"lan_auto_port": 20810, "lan_auto_remark": "relay-auto", "lan_listen": "0.0.0.0"}
+        selected_nodes = {
+            "us": ParsedNode(
+                protocol="anytls",
+                remark="US-1",
+                outbound={
+                    "type": "anytls",
+                    "server": "192.0.2.10",
+                    "server_port": 443,
+                    "password": "pw1",
+                    "tls": {"enabled": True, "server_name": "us.example.com", "insecure": True},
+                },
+            ),
+            "jp": ParsedNode(
+                protocol="anytls",
+                remark="JP-1",
+                outbound={
+                    "type": "anytls",
+                    "server": "192.0.2.11",
+                    "server_port": 443,
+                    "password": "pw2",
+                    "tls": {"enabled": True, "server_name": "jp.example.com", "insecure": True},
+                },
+            ),
+        }
+        public_cfg = {
+            "domain": "relay.mydomain.org",
+            "vless_port": 20820,
+            "sub_port": 20880,
+            "sub_token": "defaultToken12345678901234567890",
+            "sni": "www.apple.com",
+            "private_key": priv,
+            "public_key": pub,
+            "short_id": "1a2b3c4d",
+            "users": {
+                "auto": "11111111-1111-4111-8111-111111111111",
+                "us": "22222222-2222-4222-8222-222222222222",
+                "jp": "33333333-3333-4333-8333-333333333333",
+            },
+            "subscriptions": [
+                {
+                    "id": "sub_aaaa1111",
+                    "name": "US+Auto",
+                    "token": "tokenA12345678901234567890123456",
+                    "enabled": True,
+                    "include_auto": True,
+                    "regions": ["us"],
+                    "users": {
+                        "auto": "44444444-4444-4444-8444-444444444444",
+                        "us": "55555555-5555-4555-8555-555555555555",
+                    },
+                },
+                {
+                    "id": "sub_bbbb2222",
+                    "name": "Paused JP",
+                    "token": "tokenB12345678901234567890123456",
+                    "enabled": False,
+                    "include_auto": False,
+                    "regions": ["jp"],
+                    "users": {
+                        "jp": "66666666-6666-4666-8666-666666666666",
+                    },
+                },
+            ],
+        }
+        cfg = build_config(
+            [{"username": "relay", "password": "lanpw"}],
+            selected_nodes,
+            public_cfg,
+            regions,
+            settings,
+            ["auto", "us", "jp"],
+        )
+        vless_in = next(i for i in cfg["inbounds"] if i["tag"] == "in-vless-public")
+        user_names = [u["name"] for u in vless_in["users"]]
+        self.assertIn("sub_aaaa1111:auto", user_names)
+        self.assertIn("sub_aaaa1111:us", user_names)
+        self.assertNotIn("sub_bbbb2222:jp", user_names)
+        # Only 1 shared urltest outbound
+        urltests = [o for o in cfg["outbounds"] if o.get("type") == "urltest"]
+        self.assertEqual(len(urltests), 1)
+        # Route rule for sub_aaaa1111:auto points to shared "auto"
+        auto_rule = next(r for r in cfg["route"]["rules"] if r.get("auth_user") == ["sub_aaaa1111:auto"])
+        self.assertEqual(auto_rule["outbound"], "auto")
+
+        if sb_bin.exists():
+            with tempfile.TemporaryDirectory() as tmp:
+                p = Path(tmp) / "server.json"
+                p.write_text(json.dumps(cfg), encoding="utf-8")
+                proc = subprocess.run([str(sb_bin), "check", "-c", str(p)], capture_output=True, text=True, check=False)
+                self.assertEqual(proc.returncode, 0, msg=f"{proc.stdout}{proc.stderr}")
+
+        # Bundle subset without auto
+        with tempfile.TemporaryDirectory() as tmp:
+            sub_dir = Path(tmp) / "subs" / "sub_aaaa1111"
+            sub_path, links_path, clash_path, sb_path = write_subscription_bundle(
+                sub_dir,
+                public_cfg,
+                [regions[0]],
+                settings,
+                include_auto=False,
+                users_override={"us": "55555555-5555-4555-8555-555555555555"},
+            )
+            links = links_path.read_text(encoding="utf-8").strip().splitlines()
+            self.assertEqual(len(links), 1)
+            self.assertIn("55555555-5555-4555-8555-555555555555", links[0])
+            self.assertNotIn("11111111", sub_path.read_text(encoding="utf-8"))
+            clash_doc = yaml.safe_load(clash_path.read_text(encoding="utf-8"))
+            self.assertEqual([p["name"] for p in clash_doc["proxies"]], ["relay-US"])
+            sb_doc = json.loads(sb_path.read_text(encoding="utf-8"))
+            self.assertEqual(sb_doc["outbounds"][0]["outbounds"], ["relay-US", "direct"])
+            if sb_bin.exists():
+                proc = subprocess.run([str(sb_bin), "check", "-c", str(sb_path)], capture_output=True, text=True, check=False)
+                self.assertEqual(proc.returncode, 0, msg=f"{proc.stdout}{proc.stderr}")
+
+            # SubRegistryReloader hot-reloads enabled/disabled tokens
+            data_dir = Path(tmp)
+            pub_file = data_dir / "public_inbound.json"
+            pub_file.write_text(json.dumps(public_cfg), encoding="utf-8")
+            reloader = SubRegistryReloader(pub_file, data_dir, check_interval=0.0)
+            self.assertEqual(reloader.resolve(f"/sub/{public_cfg['sub_token']}"), data_dir)
+            self.assertEqual(reloader.resolve("/sub/tokenA12345678901234567890123456"), data_dir / "subs" / "sub_aaaa1111")
+            self.assertIsNone(reloader.resolve("/sub/tokenB12345678901234567890123456"))
+
+            public_cfg["subscriptions"][0]["enabled"] = False
+            pub_file.write_text(json.dumps(public_cfg) + "\n", encoding="utf-8")
+            self.assertIsNone(reloader.resolve("/sub/tokenA12345678901234567890123456"))
+
 
 if __name__ == "__main__":
     unittest.main()

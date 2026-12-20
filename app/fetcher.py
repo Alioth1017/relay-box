@@ -32,7 +32,7 @@ SENSITIVE_DATA_FILES = {
     "share_links.txt",
     "tls_state.json",
 }
-SENSITIVE_DATA_DIRS = {"certs", "acme", "cache", ".runtime"}
+SENSITIVE_DATA_DIRS = {"certs", "acme", "cache", "subs", ".runtime"}
 
 
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):

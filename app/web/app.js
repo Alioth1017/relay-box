@@ -964,6 +964,81 @@
         ? qr
         : `<p class="muted" style="padding:0.75rem;max-width:132px;text-align:center;">${escapeHtml(t("export.qr_missing_segno"))}</p>`;
     }
+    renderCustomSubscriptions();
+  }
+
+  function renderCustomSubscriptions() {
+    const container = $("#custom-subs-list");
+    if (!container) return;
+    const fmt = state.exportFormat || "v2rayn";
+    const items = (state.exportData?.subscriptions || []).filter((s) => !s.is_default);
+    if (!items.length) {
+      container.innerHTML = `<p class="muted">${escapeHtml(t("subs.empty"))}</p>`;
+      return;
+    }
+    container.innerHTML = items
+      .map((sub) => {
+        const url = (sub.urls || {})[fmt] || (sub.urls || {}).v2rayn || "";
+        const activeSet = new Set(sub.active_regions || []);
+        const tagsHtml = [
+          ...(sub.include_auto ? [`<span class="badge mono">auto</span>`] : []),
+          ...(sub.regions || []).map((tag) =>
+            activeSet.has(tag)
+              ? `<span class="badge mono">${escapeHtml(tag)}</span>`
+              : `<span class="badge badge-warn mono">${escapeHtml(t("subs.badge_inactive_region", { tag }))}</span>`
+          ),
+        ].join("");
+        return `
+        <article class="custom-sub-card${sub.enabled ? "" : " is-paused"}" data-sub-id="${escapeHtml(sub.id)}">
+          <div class="custom-sub-head">
+            <div class="custom-sub-title-row">
+              <strong>${escapeHtml(sub.name)}</strong>
+              <span class="badge ${sub.enabled ? "badge-ok" : "badge-warn"}">${escapeHtml(t(sub.enabled ? "subs.badge_active" : "subs.badge_paused"))}</span>
+            </div>
+            <div class="head-actions">
+              <button type="button" class="btn btn-primary btn-sm" data-sub-action="copy" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("export.copy_link"))}</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-sub-action="qr" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("export.qr"))}</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-sub-action="edit" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("subs.edit"))}</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-sub-action="toggle" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t(sub.enabled ? "subs.pause" : "subs.resume"))}</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-sub-action="rotate-token" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("subs.rotate_token"))}</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-sub-action="rotate-uuids" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("subs.rotate_uuids"))}</button>
+              <button type="button" class="btn btn-danger-outline btn-sm" data-sub-action="delete" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("subs.delete"))}</button>
+            </div>
+          </div>
+          <div class="custom-sub-tags">${tagsHtml}</div>
+          <div class="code-box mono" style="font-size:var(--text-sm);word-break:break-all;">${escapeHtml(url)}</div>
+        </article>`;
+      })
+      .join("");
+  }
+
+  function openSubDialog(existingSub = null) {
+    const dialog = $("#sub-dialog");
+    const errBox = $("#sub-form-error");
+    errBox.hidden = true;
+    errBox.textContent = "";
+    $("#sub-edit-id").value = existingSub ? existingSub.id : "";
+    $("#sub-dialog-title").textContent = t(existingSub ? "subs.dialog_edit_title" : "subs.dialog_new_title");
+    $("#sub-name").value = existingSub ? existingSub.name : "";
+    $("#sub-include-auto").checked = existingSub ? Boolean(existingSub.include_auto) : false;
+    $("#sub-enabled").checked = existingSub ? Boolean(existingSub.enabled) : true;
+
+    const selected = new Set(existingSub ? existingSub.regions || [] : []);
+    const avail = state.exportData?.available_regions || [];
+    $("#sub-regions-checklist").innerHTML = avail
+      .map(
+        (r) => `
+      <div class="sub-check-item">
+        <label>
+          <input type="checkbox" value="${escapeHtml(r.tag)}" ${selected.has(r.tag) ? "checked" : ""}>
+          <span>${escapeHtml(r.remark)}</span>
+          <span class="badge mono">${escapeHtml(r.tag)}</span>
+        </label>
+        ${r.enabled ? "" : `<span class="badge badge-warn">${escapeHtml(t("subs.region_paused_hint"))}</span>`}
+      </div>`
+      )
+      .join("");
+    dialog.showModal();
   }
 
   function renderExport(data) {
@@ -1847,6 +1922,129 @@
 
     // Export
     $("#btn-refresh-export").addEventListener("click", loadExport);
+    $("#btn-new-sub").addEventListener("click", () => openSubDialog(null));
+    $("#btn-sub-cancel").addEventListener("click", () => $("#sub-dialog").close());
+    $("#sub-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errBox = $("#sub-form-error");
+      errBox.hidden = true;
+      const editId = $("#sub-edit-id").value.trim();
+      const name = $("#sub-name").value.trim();
+      const includeAuto = $("#sub-include-auto").checked;
+      const enabled = $("#sub-enabled").checked;
+      const regions = $$("#sub-regions-checklist input[type='checkbox']:checked").map((el) => el.value);
+      if (!name) {
+        $("#sub-name").focus();
+        return;
+      }
+      if (!includeAuto && !regions.length) {
+        errBox.textContent = t("subs.validation_empty");
+        errBox.hidden = false;
+        return;
+      }
+      const btn = $("#btn-sub-submit");
+      setBtnLoading(btn, true, t("btn.saving"));
+      try {
+        if (editId) {
+          await api(`/api/subscriptions/${encodeURIComponent(editId)}`, {
+            method: "PUT",
+            body: { name, include_auto: includeAuto, enabled, regions },
+          });
+          showToast(t("subs.saved_updated", { name }), "ok");
+        } else {
+          await api("/api/subscriptions", {
+            method: "POST",
+            body: { name, include_auto: includeAuto, enabled, regions },
+          });
+          showToast(t("subs.saved_created", { name }), "ok");
+        }
+        $("#sub-dialog").close();
+        await Promise.all([loadExport(), loadStatus()]);
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.hidden = false;
+      } finally {
+        setBtnLoading(btn, false);
+      }
+    });
+    $("#custom-subs-list").addEventListener("click", async (e) => {
+      const btn = e.target.closest("button[data-sub-action]");
+      if (!btn) return;
+      const act = btn.dataset.subAction;
+      const subId = btn.dataset.subId;
+      const sub = (state.exportData?.subscriptions || []).find((s) => s.id === subId);
+      if (!sub) return;
+      const fmt = state.exportFormat || "v2rayn";
+      const url = (sub.urls || {})[fmt] || (sub.urls || {}).v2rayn || "";
+      const qr = (sub.qr_svgs || {})[fmt] ?? (sub.qr_svgs || {}).v2rayn ?? null;
+
+      if (act === "copy") {
+        if (url) copyText(url, t("copy.sub_url"));
+      } else if (act === "qr") {
+        if (url) openQrModal(sub.name, url, qr);
+      } else if (act === "edit") {
+        openSubDialog(sub);
+      } else if (act === "toggle") {
+        setBtnLoading(btn, true);
+        try {
+          await api(`/api/subscriptions/${encodeURIComponent(subId)}`, {
+            method: "PUT",
+            body: { enabled: !sub.enabled },
+          });
+          showToast(t("subs.toggled_toast", { name: sub.name }), "ok");
+          await Promise.all([loadExport(), loadStatus()]);
+        } catch (err) {
+          showToast(err.message, "error");
+        } finally {
+          setBtnLoading(btn, false);
+        }
+      } else if (act === "rotate-token") {
+        const ok = await confirmAction(
+          t("subs.rotate_token_title"),
+          t("subs.rotate_token_body", { name: sub.name })
+        );
+        if (!ok) return;
+        try {
+          await api(`/api/subscriptions/${encodeURIComponent(subId)}/rotate`, {
+            method: "POST",
+            body: { target: "token" },
+          });
+          showToast(t("subs.rotated_token_toast", { name: sub.name }), "ok");
+          await loadExport();
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      } else if (act === "rotate-uuids") {
+        const ok = await confirmAction(
+          t("subs.rotate_uuids_title"),
+          t("subs.rotate_uuids_body", { name: sub.name })
+        );
+        if (!ok) return;
+        try {
+          await api(`/api/subscriptions/${encodeURIComponent(subId)}/rotate`, {
+            method: "POST",
+            body: { target: "uuids" },
+          });
+          showToast(t("subs.rotated_uuids_toast", { name: sub.name }), "ok");
+          await Promise.all([loadExport(), loadStatus()]);
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      } else if (act === "delete") {
+        const ok = await confirmAction(
+          t("subs.delete_title"),
+          t("subs.delete_body", { name: sub.name })
+        );
+        if (!ok) return;
+        try {
+          await api(`/api/subscriptions/${encodeURIComponent(subId)}`, { method: "DELETE" });
+          showToast(t("subs.deleted_toast", { name: sub.name }), "ok");
+          await Promise.all([loadExport(), loadStatus()]);
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      }
+    });
     $("#export-lan-host").addEventListener("input", renderLanExportRows);
     $("#export-format-tabs").addEventListener("click", (e) => {
       const btn = e.target.closest("button[data-export-format]");

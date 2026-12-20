@@ -533,6 +533,17 @@
 
             <div class="panel">
               <div class="panel-head">
+                <div>
+                  <h2 data-i18n="subs.panel_title">自定义下游订阅（强隔离）</h2>
+                  <p class="muted" data-i18n="subs.panel_subtitle">每条订阅拥有独立 Token 与独立 VLESS UUID；暂停或删除后已导入节点将立即失效。</p>
+                </div>
+                <button type="button" id="btn-new-sub" class="btn btn-primary btn-sm" data-i18n="subs.new_btn">+ 新建自定义订阅</button>
+              </div>
+              <div id="custom-subs-list" class="custom-subs-list"></div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
                 <h2 data-i18n="export.lan_title">局域网代理地址（SOCKS5 / HTTP）</h2>
                 <div class="field inline-field">
                   <label for="export-lan-host" data-i18n="export.lan_host">访问主机</label>
@@ -717,6 +728,44 @@
       </main>
     </div>
   </div>
+
+  <!-- Native Modal: Create / Edit Custom Subscription -->
+  <dialog id="sub-dialog" closedby="any" aria-labelledby="sub-dialog-title" class="modal-dialog modal-md">
+    <div class="modal-head">
+      <h1 id="sub-dialog-title" data-i18n="subs.dialog_new_title">新建自定义订阅</h1>
+      <form method="dialog">
+        <button type="submit" value="close" class="icon-btn" aria-label="关闭订阅编辑" data-i18n-aria-label="subs.close">✕</button>
+      </form>
+    </div>
+    <form id="sub-form" class="modal-body" novalidate>
+      <input id="sub-edit-id" type="hidden">
+      <div id="sub-form-error" class="callout callout-danger" role="alert" hidden></div>
+      <div class="field">
+        <label for="sub-name" data-i18n="subs.field_name">订阅名称</label>
+        <input id="sub-name" type="text" required maxlength="60" placeholder="例如：仅美日节点" data-i18n-placeholder="subs.field_name_placeholder">
+      </div>
+      <div class="field">
+        <label class="checkbox-inline">
+          <input id="sub-include-auto" type="checkbox">
+          <span data-i18n="subs.field_include_auto">包含 auto 自动测速节点（复用全局 urltest）</span>
+        </label>
+      </div>
+      <div class="field">
+        <label data-i18n="subs.field_regions">选择包含的上游地区</label>
+        <div id="sub-regions-checklist" class="sub-checklist"></div>
+      </div>
+      <div class="field">
+        <label class="checkbox-inline">
+          <input id="sub-enabled" type="checkbox" checked>
+          <span data-i18n="subs.field_enabled">立即启用该订阅</span>
+        </label>
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="btn-sub-cancel" class="btn btn-secondary" data-i18n="confirm.cancel">取消</button>
+        <button type="submit" id="btn-sub-submit" class="btn btn-primary" data-i18n="subs.save_btn">保存订阅</button>
+      </div>
+    </form>
+  </dialog>
 
   <!-- Native Modal: Redacted Config Preview -->
   <dialog id="config-dialog" closedby="any" aria-labelledby="config-dialog-title" class="modal-dialog modal-lg">

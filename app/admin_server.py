@@ -51,7 +51,9 @@ from app.admin_auth import (
     verify_session,
 )
 from app.builder import (
+    SUB_ID_RE,
     generate_reality_keypair,
+    generate_sub_token,
     select_node_for_region,
     sync_once,
     write_secure_file,
@@ -89,6 +91,9 @@ _REDACTED_CONFIG_KEYS = frozenset(
     {"password", "uuid", "private_key", "short_id", "pre_shared_key", "preshared_key"}
 )
 _PROBE_URLS = ("https://api.ipify.org", "https://ifconfig.me/ip")
+_MAX_CUSTOM_SUBS = 50
+_SUB_ITEM_PATH_RE = re.compile(r"^/api/subscriptions/([A-Za-z0-9_-]+)$")
+_SUB_ROTATE_PATH_RE = re.compile(r"^/api/subscriptions/([A-Za-z0-9_-]+)/rotate$")
 
 STATIC_FILES: dict[str, tuple[str, str]] = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -508,8 +513,14 @@ def make_admin_handler(state: AdminState):
                     self._handle_reload()
                 elif path == "/api/backup/restore":
                     self._handle_backup_restore()
+                elif path == "/api/subscriptions":
+                    self._handle_create_subscription()
+                elif (m := _SUB_ROTATE_PATH_RE.match(path)) is not None:
+                    self._handle_rotate_subscription(m.group(1))
                 else:
                     self._send_json(404, {"error": f"Unknown API endpoint: {path}"})
+            except FileNotFoundError as exc:
+                self._send_json(404, {"error": _redact(str(exc))})
             except PermissionError as exc:
                 self._send_json(403, {"error": _redact(str(exc))})
             except AcmeJobBusyError as exc:
@@ -535,8 +546,29 @@ def make_admin_handler(state: AdminState):
                     self._handle_put_auto_renew()
                 elif path == "/api/tls/upload":
                     self._handle_upload_tls()
+                elif (m := _SUB_ITEM_PATH_RE.match(path)) is not None:
+                    self._handle_update_subscription(m.group(1))
                 else:
                     self._send_json(404, {"error": f"Unknown API endpoint: {path}"})
+            except FileNotFoundError as exc:
+                self._send_json(404, {"error": _redact(str(exc))})
+            except ValueError as exc:
+                self._send_json(400, {"error": _redact(str(exc))})
+            except Exception as exc:
+                self._send_json(500, {"error": _redact(str(exc))})
+
+        def do_DELETE(self) -> None:
+            path = urlsplit(self.path).path
+            if self._require_auth(check_csrf=True) is None:
+                return
+
+            try:
+                if (m := _SUB_ITEM_PATH_RE.match(path)) is not None:
+                    self._handle_delete_subscription(m.group(1))
+                else:
+                    self._send_json(404, {"error": f"Unknown API endpoint: {path}"})
+            except FileNotFoundError as exc:
+                self._send_json(404, {"error": _redact(str(exc))})
             except ValueError as exc:
                 self._send_json(400, {"error": _redact(str(exc))})
             except Exception as exc:
@@ -1031,6 +1063,88 @@ def make_admin_handler(state: AdminState):
 
                 self._send_json(200, {"ok": True, "reloaded": reloaded, "users": cleaned})
 
+        def _format_subscription_item(
+            self,
+            *,
+            sub_id: str,
+            is_default: bool,
+            name: str,
+            token: str,
+            enabled: bool,
+            include_auto: bool,
+            selected_regions: list[str],
+            scheme: str,
+            pub: dict[str, Any],
+            active_tags: set[str],
+        ) -> dict[str, Any]:
+            base_url = f"{scheme}://{pub['domain']}:{pub['sub_port']}/sub/{token}"
+            urls = {
+                "v2rayn": base_url,
+                "clash": f"{base_url}?format=clash",
+                "singbox": f"{base_url}?format=singbox",
+            }
+            qr_svgs = {k: _make_qr_svg(v) for k, v in urls.items()}
+            active_list = [t for t in selected_regions if t in active_tags]
+            inactive_list = [t for t in selected_regions if t not in active_tags]
+            return {
+                "id": sub_id,
+                "is_default": is_default,
+                "name": name,
+                "enabled": enabled,
+                "include_auto": include_auto,
+                "regions": selected_regions,
+                "active_regions": active_list,
+                "inactive_regions": inactive_list,
+                "urls": urls,
+                "qr_svgs": qr_svgs,
+            }
+
+        def _validate_custom_sub_payload(
+            self,
+            body: dict[str, Any],
+            all_region_tags: set[str],
+        ) -> tuple[str, bool, bool, list[str]]:
+            name = str(body.get("name") or "").strip()
+            if not name or len(name) > 60:
+                raise ValueError(
+                    self._msg(
+                        "订阅名称不能为空且不能超过 60 个字符",
+                        "Subscription name must be 1 to 60 characters",
+                    )
+                )
+            include_auto = body.get("include_auto", False)
+            if not isinstance(include_auto, bool):
+                raise ValueError(self._msg("include_auto 必须是布尔值", "include_auto must be a boolean"))
+            enabled = body.get("enabled", True)
+            if not isinstance(enabled, bool):
+                raise ValueError(self._msg("enabled 必须是布尔值", "enabled must be a boolean"))
+            raw_regions = body.get("regions")
+            if raw_regions is None:
+                raw_regions = []
+            if not isinstance(raw_regions, list):
+                raise ValueError(self._msg("regions 必须是数组", "regions must be a list"))
+            regions: list[str] = []
+            seen: set[str] = set()
+            for item in raw_regions:
+                tag = str(item or "").strip().lower()
+                if not tag:
+                    continue
+                if tag not in all_region_tags:
+                    raise ValueError(
+                        self._msg(f"未知的地区标识: {tag}", f"Unknown region tag: {tag}")
+                    )
+                if tag not in seen:
+                    seen.add(tag)
+                    regions.append(tag)
+            if not include_auto and not regions:
+                raise ValueError(
+                    self._msg(
+                        "请至少选择 1 个地区或勾选包含 auto 节点",
+                        "Select at least 1 region or enable include_auto",
+                    )
+                )
+            return name, enabled, include_auto, regions
+
         def _handle_export(self) -> None:
             pub_path = state.data_dir / "public_inbound.json"
             auth_path = state.data_dir / "auth.json"
@@ -1046,6 +1160,8 @@ def make_admin_handler(state: AdminState):
                         "public_sub_qr_svg": None,
                         "public_sub_urls": {"v2rayn": "", "clash": "", "singbox": ""},
                         "public_sub_qr_svgs": {"v2rayn": None, "clash": None, "singbox": None},
+                        "available_regions": [],
+                        "subscriptions": [],
                         "lan_proxies": [],
                         "share_links": [],
                         "public_info": None,
@@ -1055,15 +1171,53 @@ def make_admin_handler(state: AdminState):
 
             pub = json.loads(pub_path.read_text(encoding="utf-8"))
             settings = load_settings(settings_path)
-            active_regions = [r for r in settings["regions"] if r.get("enabled", True)]
+            all_regions = settings["regions"]
+            active_regions = [r for r in all_regions if r.get("enabled", True)]
+            active_tags = {str(r["tag"]) for r in active_regions}
             scheme = "https" if _has_tls_certs(state.data_dir) else "http"
-            public_sub_url = f"{scheme}://{pub['domain']}:{pub['sub_port']}/sub/{pub['sub_token']}"
-            public_sub_urls = {
-                "v2rayn": public_sub_url,
-                "clash": f"{public_sub_url}?format=clash",
-                "singbox": f"{public_sub_url}?format=singbox",
-            }
-            public_sub_qr_svgs = {k: _make_qr_svg(v) for k, v in public_sub_urls.items()}
+            default_item = self._format_subscription_item(
+                sub_id="default",
+                is_default=True,
+                name=self._msg("默认全量订阅", "Default (All Regions)"),
+                token=str(pub["sub_token"]),
+                enabled=True,
+                include_auto=True,
+                selected_regions=[str(r["tag"]) for r in active_regions],
+                scheme=scheme,
+                pub=pub,
+                active_tags=active_tags,
+            )
+            public_sub_url = default_item["urls"]["v2rayn"]
+            public_sub_urls = default_item["urls"]
+            public_sub_qr_svgs = default_item["qr_svgs"]
+
+            subscriptions = [default_item]
+            for sub in pub.get("subscriptions") or []:
+                if not isinstance(sub, dict) or not sub.get("id") or not sub.get("token"):
+                    continue
+                subscriptions.append(
+                    self._format_subscription_item(
+                        sub_id=str(sub["id"]),
+                        is_default=False,
+                        name=str(sub.get("name") or sub["id"]),
+                        token=str(sub["token"]),
+                        enabled=bool(sub.get("enabled", True)),
+                        include_auto=bool(sub.get("include_auto", False)),
+                        selected_regions=[str(t) for t in (sub.get("regions") or [])],
+                        scheme=scheme,
+                        pub=pub,
+                        active_tags=active_tags,
+                    )
+                )
+
+            available_regions = [
+                {
+                    "tag": str(r["tag"]),
+                    "remark": str(r["remark"]),
+                    "enabled": bool(r.get("enabled", True)),
+                }
+                for r in all_regions
+            ]
 
             auth_users = []
             if auth_path.is_file():
@@ -1114,7 +1268,7 @@ def make_admin_handler(state: AdminState):
                     }
                 )
 
-            # NEVER expose private_key!
+            # NEVER expose private_key or raw custom subscription UUIDs!
             users_map = pub.get("users") if isinstance(pub.get("users"), dict) else {}
             self._send_json(
                 200,
@@ -1124,6 +1278,8 @@ def make_admin_handler(state: AdminState):
                     "public_sub_qr_svg": public_sub_qr_svgs["v2rayn"],
                     "public_sub_urls": public_sub_urls,
                     "public_sub_qr_svgs": public_sub_qr_svgs,
+                    "available_regions": available_regions,
+                    "subscriptions": subscriptions,
                     "lan_proxies": lan_proxies,
                     "share_links": share_links,
                     "public_info": {
@@ -1137,6 +1293,262 @@ def make_admin_handler(state: AdminState):
                     },
                 },
             )
+
+        def _handle_create_subscription(self) -> None:
+            if state.is_setup_mode():
+                raise ValueError(self._msg("尚未完成初始化配置", "Setup not complete yet"))
+            body = self._read_json_body()
+            pub_path = state.data_dir / "public_inbound.json"
+            settings_path = state.data_dir / "settings.json"
+            settings = load_settings(settings_path)
+            all_region_tags = {str(r["tag"]) for r in settings["regions"]}
+            active_tags = {str(r["tag"]) for r in settings["regions"] if r.get("enabled", True)}
+            name, enabled, include_auto, regions = self._validate_custom_sub_payload(body, all_region_tags)
+
+            with state.mutation_lock:
+                pub = json.loads(pub_path.read_text(encoding="utf-8"))
+                old_text = pub_path.read_text(encoding="utf-8")
+                subs = pub.get("subscriptions") if isinstance(pub.get("subscriptions"), list) else []
+                if len(subs) >= _MAX_CUSTOM_SUBS:
+                    raise ValueError(
+                        self._msg(
+                            f"自定义订阅数量已达上限（{_MAX_CUSTOM_SUBS}）",
+                            f"Maximum number of custom subscriptions reached ({_MAX_CUSTOM_SUBS})",
+                        )
+                    )
+                existing_ids = {str(s.get("id") or "") for s in subs if isinstance(s, dict)}
+                existing_tokens = {str(pub.get("sub_token") or "")} | {
+                    str(s.get("token") or "") for s in subs if isinstance(s, dict)
+                }
+                sub_id = f"sub_{secrets.token_hex(4)}"
+                while sub_id in existing_ids:
+                    sub_id = f"sub_{secrets.token_hex(4)}"
+                token = generate_sub_token()
+                while token in existing_tokens:
+                    token = generate_sub_token()
+                targets = (["auto"] if include_auto else []) + regions
+                new_sub: dict[str, Any] = {
+                    "id": sub_id,
+                    "name": name,
+                    "token": token,
+                    "enabled": enabled,
+                    "include_auto": include_auto,
+                    "regions": regions,
+                    "users": {t: str(uuid.uuid4()) for t in targets},
+                }
+                subs.append(new_sub)
+                pub["subscriptions"] = subs
+                write_secure_file(pub_path, json.dumps(pub, indent=2, ensure_ascii=False) + "\n")
+                try:
+                    sync_once(state.data_dir, state.sing_box_bin)
+                except Exception as exc:
+                    write_secure_file(pub_path, old_text)
+                    raise RuntimeError(
+                        self._msg(
+                            f"创建自定义订阅失败（已回滚）: {exc}",
+                            f"Failed to create custom subscription (rolled back): {exc}",
+                        )
+                    ) from exc
+                reloaded = _signal_supervisor(signal.SIGUSR1) if enabled else False
+                scheme = "https" if _has_tls_certs(state.data_dir) else "http"
+                self._send_json(
+                    201,
+                    {
+                        "ok": True,
+                        "reloaded": reloaded,
+                        "subscription": self._format_subscription_item(
+                            sub_id=sub_id,
+                            is_default=False,
+                            name=name,
+                            token=token,
+                            enabled=enabled,
+                            include_auto=include_auto,
+                            selected_regions=regions,
+                            scheme=scheme,
+                            pub=pub,
+                            active_tags=active_tags,
+                        ),
+                    },
+                )
+
+        def _handle_update_subscription(self, sub_id: str) -> None:
+            if sub_id == "default":
+                raise ValueError(
+                    self._msg("内置默认订阅不可编辑", "The built-in default subscription cannot be edited")
+                )
+            if state.is_setup_mode():
+                raise ValueError(self._msg("尚未完成初始化配置", "Setup not complete yet"))
+            body = self._read_json_body()
+            pub_path = state.data_dir / "public_inbound.json"
+            settings_path = state.data_dir / "settings.json"
+            settings = load_settings(settings_path)
+            all_region_tags = {str(r["tag"]) for r in settings["regions"]}
+            active_tags = {str(r["tag"]) for r in settings["regions"] if r.get("enabled", True)}
+
+            with state.mutation_lock:
+                pub = json.loads(pub_path.read_text(encoding="utf-8"))
+                old_text = pub_path.read_text(encoding="utf-8")
+                subs = pub.get("subscriptions") if isinstance(pub.get("subscriptions"), list) else []
+                target_sub = next((s for s in subs if isinstance(s, dict) and s.get("id") == sub_id), None)
+                if target_sub is None:
+                    raise FileNotFoundError(
+                        self._msg(f"未找到订阅: {sub_id}", f"Subscription not found: {sub_id}")
+                    )
+                merged = {
+                    "name": body.get("name", target_sub.get("name")),
+                    "enabled": body.get("enabled", target_sub.get("enabled", True)),
+                    "include_auto": body.get("include_auto", target_sub.get("include_auto", False)),
+                    "regions": body.get("regions", target_sub.get("regions", [])),
+                }
+                name, enabled, include_auto, regions = self._validate_custom_sub_payload(merged, all_region_tags)
+                old_users = target_sub.get("users") if isinstance(target_sub.get("users"), dict) else {}
+                new_targets = (["auto"] if include_auto else []) + regions
+                new_users = {
+                    t: (str(old_users[t]) if old_users.get(t) else str(uuid.uuid4()))
+                    for t in new_targets
+                }
+                target_sub["name"] = name
+                target_sub["enabled"] = enabled
+                target_sub["include_auto"] = include_auto
+                target_sub["regions"] = regions
+                target_sub["users"] = new_users
+
+                write_secure_file(pub_path, json.dumps(pub, indent=2, ensure_ascii=False) + "\n")
+                try:
+                    res = sync_once(state.data_dir, state.sing_box_bin)
+                except Exception as exc:
+                    write_secure_file(pub_path, old_text)
+                    raise RuntimeError(
+                        self._msg(
+                            f"更新自定义订阅失败（已回滚）: {exc}",
+                            f"Failed to update custom subscription (rolled back): {exc}",
+                        )
+                    ) from exc
+                reloaded = _signal_supervisor(signal.SIGUSR1) if res.changed else False
+                scheme = "https" if _has_tls_certs(state.data_dir) else "http"
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "reloaded": reloaded,
+                        "subscription": self._format_subscription_item(
+                            sub_id=sub_id,
+                            is_default=False,
+                            name=name,
+                            token=str(target_sub["token"]),
+                            enabled=enabled,
+                            include_auto=include_auto,
+                            selected_regions=regions,
+                            scheme=scheme,
+                            pub=pub,
+                            active_tags=active_tags,
+                        ),
+                    },
+                )
+
+        def _handle_delete_subscription(self, sub_id: str) -> None:
+            if sub_id == "default":
+                raise ValueError(
+                    self._msg("内置默认订阅不可删除", "The built-in default subscription cannot be deleted")
+                )
+            if state.is_setup_mode():
+                raise ValueError(self._msg("尚未完成初始化配置", "Setup not complete yet"))
+            pub_path = state.data_dir / "public_inbound.json"
+            with state.mutation_lock:
+                pub = json.loads(pub_path.read_text(encoding="utf-8"))
+                old_text = pub_path.read_text(encoding="utf-8")
+                subs = pub.get("subscriptions") if isinstance(pub.get("subscriptions"), list) else []
+                new_subs = [s for s in subs if not (isinstance(s, dict) and s.get("id") == sub_id)]
+                if len(new_subs) == len(subs):
+                    raise FileNotFoundError(
+                        self._msg(f"未找到订阅: {sub_id}", f"Subscription not found: {sub_id}")
+                    )
+                pub["subscriptions"] = new_subs
+                write_secure_file(pub_path, json.dumps(pub, indent=2, ensure_ascii=False) + "\n")
+                try:
+                    res = sync_once(state.data_dir, state.sing_box_bin)
+                except Exception as exc:
+                    write_secure_file(pub_path, old_text)
+                    raise RuntimeError(
+                        self._msg(
+                            f"删除自定义订阅失败（已回滚）: {exc}",
+                            f"Failed to delete custom subscription (rolled back): {exc}",
+                        )
+                    ) from exc
+                reloaded = _signal_supervisor(signal.SIGUSR1) if res.changed else False
+                self._send_json(200, {"ok": True, "deleted": sub_id, "reloaded": reloaded})
+
+        def _handle_rotate_subscription(self, sub_id: str) -> None:
+            if state.is_setup_mode():
+                raise ValueError(self._msg("尚未完成初始化配置", "Setup not complete yet"))
+            body = self._read_json_body()
+            target = str(body.get("target") or "token").strip().lower()
+            if target not in {"token", "uuids", "both"}:
+                raise ValueError(
+                    self._msg(
+                        "target 必须为 token、uuids 或 both",
+                        "target must be token, uuids, or both",
+                    )
+                )
+            pub_path = state.data_dir / "public_inbound.json"
+            with state.mutation_lock:
+                pub = json.loads(pub_path.read_text(encoding="utf-8"))
+                old_text = pub_path.read_text(encoding="utf-8")
+                subs = pub.get("subscriptions") if isinstance(pub.get("subscriptions"), list) else []
+                existing_tokens = {str(pub.get("sub_token") or "")} | {
+                    str(s.get("token") or "") for s in subs if isinstance(s, dict)
+                }
+
+                def _fresh_token() -> str:
+                    tok = generate_sub_token()
+                    while tok in existing_tokens:
+                        tok = generate_sub_token()
+                    existing_tokens.add(tok)
+                    return tok
+
+                need_sb_reload = False
+                if sub_id == "default":
+                    if target in {"token", "both"}:
+                        pub["sub_token"] = _fresh_token()
+                    if target in {"uuids", "both"}:
+                        users_map = pub.get("users")
+                        if isinstance(users_map, dict):
+                            for k in list(users_map.keys()):
+                                users_map[k] = str(uuid.uuid4())
+                        need_sb_reload = True
+                else:
+                    target_sub = next((s for s in subs if isinstance(s, dict) and s.get("id") == sub_id), None)
+                    if target_sub is None:
+                        raise FileNotFoundError(
+                            self._msg(f"未找到订阅: {sub_id}", f"Subscription not found: {sub_id}")
+                        )
+                    if target in {"token", "both"}:
+                        target_sub["token"] = _fresh_token()
+                    if target in {"uuids", "both"}:
+                        sub_users = target_sub.get("users") if isinstance(target_sub.get("users"), dict) else {}
+                        for k in list(sub_users.keys()):
+                            sub_users[k] = str(uuid.uuid4())
+                        target_sub["users"] = sub_users
+                        need_sb_reload = bool(target_sub.get("enabled", True))
+
+                write_secure_file(pub_path, json.dumps(pub, indent=2, ensure_ascii=False) + "\n")
+                try:
+                    res = sync_once(state.data_dir, state.sing_box_bin)
+                except Exception as exc:
+                    write_secure_file(pub_path, old_text)
+                    raise RuntimeError(
+                        self._msg(
+                            f"轮换失败（已回滚）: {exc}",
+                            f"Rotation failed (rolled back): {exc}",
+                        )
+                    ) from exc
+
+                reloaded = False
+                if sub_id == "default" and target in {"token", "both"}:
+                    reloaded = _signal_supervisor(signal.SIGUSR2)
+                elif need_sb_reload and res.changed:
+                    reloaded = _signal_supervisor(signal.SIGUSR1)
+                self._send_json(200, {"ok": True, "id": sub_id, "target": target, "reloaded": reloaded})
 
         def _handle_rotate(self) -> None:
             if state.is_setup_mode():
@@ -1628,6 +2040,29 @@ def make_admin_handler(state: AdminState):
                             "Backup public_inbound.users must be an object",
                         )
                     )
+                if "subscriptions" in raw_pub:
+                    if not isinstance(raw_pub["subscriptions"], list):
+                        raise ValueError(
+                            self._msg(
+                                "备份中的 public_inbound.subscriptions 必须是数组",
+                                "Backup public_inbound.subscriptions must be a list",
+                            )
+                        )
+                    for idx, s in enumerate(raw_pub["subscriptions"]):
+                        if (
+                            not isinstance(s, dict)
+                            or not SUB_ID_RE.match(str(s.get("id") or ""))
+                            or not str(s.get("name") or "").strip()
+                            or not str(s.get("token") or "").strip()
+                            or not isinstance(s.get("regions"), list)
+                            or not isinstance(s.get("users"), dict)
+                        ):
+                            raise ValueError(
+                                self._msg(
+                                    f"备份中的 public_inbound.subscriptions[{idx}] 无效",
+                                    f"Invalid public_inbound.subscriptions[{idx}] in backup",
+                                )
+                            )
 
             raw_prefs = backup.get("tls_prefs")
             if raw_prefs is not None and not isinstance(raw_prefs, dict):

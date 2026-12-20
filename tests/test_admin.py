@@ -917,6 +917,188 @@ sys.exit(0)
             srv2.shutdown()
             srv2.server_close()
 
+    def test_custom_downstream_subscriptions_crud_isolation_and_hot_reload(self) -> None:
+        if not self.sb_bin.exists():
+            self.skipTest(f"sing-box binary not found at {self.sb_bin}")
+        import base64
+        import http.client
+        import app.sub_server as sub_srv_mod
+
+        self._login()
+        us_file = self.data_dir / "us_sub.txt"
+        jp_file = self.data_dir / "jp_sub.txt"
+        us_file.write_text("anytls://pwus@192.0.2.41:8443?sni=us.example.com&insecure=1#US-Node\n", encoding="utf-8")
+        jp_file.write_text("anytls://pwjp@192.0.2.42:8443?sni=jp.example.com&insecure=1#JP-Node\n", encoding="utf-8")
+
+        settings = {
+            "domain": "relay.mydomain.org",
+            "acme_email": "ops@mydomain.org",
+            "sni": "www.apple.com",
+            "public_vless_port": 20820,
+            "sub_port": 20880,
+            "lan_auto_port": 20810,
+            "lan_auto_remark": "relay-auto",
+            "regions": [
+                {"tag": "us", "remark": "relay-US", "lan_port": 20811, "sub_url": us_file.as_uri(), "protocols": ["anytls"]},
+                {"tag": "jp", "remark": "relay-JP", "lan_port": 20812, "sub_url": jp_file.as_uri(), "protocols": ["anytls"]},
+            ],
+        }
+        code, _, _ = self.client.request("PUT", "/api/settings", {"settings": settings})
+        self.assertEqual(code, 200)
+
+        # Reject deleting/editing default
+        code, _, _ = self.client.request("DELETE", "/api/subscriptions/default")
+        self.assertEqual(code, 400)
+        code, _, _ = self.client.request("PUT", "/api/subscriptions/default", {"name": "hack"})
+        self.assertEqual(code, 400)
+
+        # Reject empty selection
+        code, _, _ = self.client.request(
+            "POST", "/api/subscriptions", {"name": "Empty", "include_auto": False, "regions": []}
+        )
+        self.assertEqual(code, 400)
+
+        # Create sub1 (us only, no auto) and sub2 (jp + auto)
+        code, c1, _ = self.client.request(
+            "POST", "/api/subscriptions", {"name": "US Only", "include_auto": False, "regions": ["us"], "enabled": True}
+        )
+        self.assertEqual(code, 201, msg=c1)
+        sub1_id = c1["subscription"]["id"]
+
+        code, c2, _ = self.client.request(
+            "POST", "/api/subscriptions", {"name": "JP Auto", "include_auto": True, "regions": ["jp"], "enabled": True}
+        )
+        self.assertEqual(code, 201, msg=c2)
+        sub2_id = c2["subscription"]["id"]
+
+        # Verify distinct UUIDs in config.json and no raw UUIDs leaked in /api/export
+        cfg = json.loads((self.data_dir / "config.json").read_text(encoding="utf-8"))
+        vless_users = next(i for i in cfg["inbounds"] if i["tag"] == "in-vless-public")["users"]
+        by_name = {u["name"]: u["uuid"] for u in vless_users}
+        self.assertIn(f"{sub1_id}:us", by_name)
+        self.assertNotIn(f"{sub1_id}:auto", by_name)
+        self.assertNotEqual(by_name[f"{sub1_id}:us"], by_name["us"])
+        self.assertIn(f"{sub2_id}:auto", by_name)
+        self.assertIn(f"{sub2_id}:jp", by_name)
+        self.assertNotEqual(by_name[f"{sub2_id}:auto"], by_name["auto"])
+
+        code, exp, _ = self.client.request("GET", "/api/export")
+        self.assertEqual(code, 200)
+        self.assertEqual(len(exp["subscriptions"]), 3)
+        self.assertNotIn(by_name[f"{sub1_id}:us"], json.dumps(exp))
+
+        # Live sub_server with SubRegistryReloader
+        pub_path = self.data_dir / "public_inbound.json"
+        reloader = sub_srv_mod.SubRegistryReloader(pub_path, self.data_dir, check_interval=0.0)
+        cert_reloader = sub_srv_mod.CertReloader(
+            self.data_dir / "certs" / "fullchain.pem", self.data_dir / "certs" / "privkey.pem"
+        )
+        sub_srv = sub_srv_mod.ReusableThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            sub_srv_mod.make_handler("", self.data_dir / "sub.txt", registry_reloader=reloader),
+            cert_reloader,
+        )
+        port = sub_srv.server_address[1]
+        t = threading.Thread(target=sub_srv.serve_forever, daemon=True)
+        t.start()
+
+        def _get(path: str) -> tuple[int, str]:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                conn.request("GET", path)
+                r = conn.getresponse()
+                return r.status, r.read().decode("utf-8")
+            finally:
+                conn.close()
+
+        try:
+            pub = json.loads(pub_path.read_text(encoding="utf-8"))
+            tok1 = next(s["token"] for s in pub["subscriptions"] if s["id"] == sub1_id)
+            tok2 = next(s["token"] for s in pub["subscriptions"] if s["id"] == sub2_id)
+
+            st, body_def = _get(f"/sub/{pub['sub_token']}")
+            self.assertEqual(st, 200)
+            self.assertEqual(len(base64.b64decode(body_def).decode("utf-8").strip().splitlines()), 3)
+
+            st, body1 = _get(f"/sub/{tok1}")
+            self.assertEqual(st, 200)
+            lines1 = base64.b64decode(body1).decode("utf-8").strip().splitlines()
+            self.assertEqual(len(lines1), 1)
+            self.assertIn(by_name[f"{sub1_id}:us"], lines1[0])
+
+            st, body2_clash = _get(f"/sub/{tok2}?format=clash")
+            self.assertEqual(st, 200)
+            self.assertIn("relay-auto", body2_clash)
+            self.assertIn("relay-JP", body2_clash)
+            self.assertNotIn("relay-US", body2_clash)
+
+            # Edit sub1 -> switch from us to jp
+            code, _, _ = self.client.request("PUT", f"/api/subscriptions/{sub1_id}", {"regions": ["jp"]})
+            self.assertEqual(code, 200)
+            cfg_after_edit = json.loads((self.data_dir / "config.json").read_text(encoding="utf-8"))
+            names_edit = {u["name"] for u in next(i for i in cfg_after_edit["inbounds"] if i["tag"] == "in-vless-public")["users"]}
+            self.assertNotIn(f"{sub1_id}:us", names_edit)
+            self.assertIn(f"{sub1_id}:jp", names_edit)
+
+            # Pause sub1 -> VLESS user gone & sub_server returns 404 immediately
+            code, _, _ = self.client.request("PUT", f"/api/subscriptions/{sub1_id}", {"enabled": False})
+            self.assertEqual(code, 200)
+            cfg_paused = json.loads((self.data_dir / "config.json").read_text(encoding="utf-8"))
+            names_paused = {u["name"] for u in next(i for i in cfg_paused["inbounds"] if i["tag"] == "in-vless-public")["users"]}
+            self.assertNotIn(f"{sub1_id}:jp", names_paused)
+            st, _ = _get(f"/sub/{tok1}")
+            self.assertEqual(st, 404)
+
+            # Re-enable, rotate token & UUIDs
+            code, _, _ = self.client.request("PUT", f"/api/subscriptions/{sub1_id}", {"enabled": True})
+            self.assertEqual(code, 200)
+            old_uuid_jp = {
+                u["name"]: u["uuid"]
+                for u in next(
+                    i for i in json.loads((self.data_dir / "config.json").read_text(encoding="utf-8"))["inbounds"]
+                    if i["tag"] == "in-vless-public"
+                )["users"]
+            }[f"{sub1_id}:jp"]
+
+            code, _, _ = self.client.request("POST", f"/api/subscriptions/{sub1_id}/rotate", {"target": "both"})
+            self.assertEqual(code, 200)
+            st, _ = _get(f"/sub/{tok1}")
+            self.assertEqual(st, 404)
+            pub_rot = json.loads(pub_path.read_text(encoding="utf-8"))
+            new_tok1 = next(s["token"] for s in pub_rot["subscriptions"] if s["id"] == sub1_id)
+            st, _ = _get(f"/sub/{new_tok1}")
+            self.assertEqual(st, 200)
+            new_uuid_jp = {
+                u["name"]: u["uuid"]
+                for u in next(
+                    i for i in json.loads((self.data_dir / "config.json").read_text(encoding="utf-8"))["inbounds"]
+                    if i["tag"] == "in-vless-public"
+                )["users"]
+            }[f"{sub1_id}:jp"]
+            self.assertNotEqual(new_uuid_jp, old_uuid_jp)
+
+            # Backup & restore preserves custom subscriptions
+            code, bk, _ = self.client.request("GET", "/api/backup")
+            self.assertEqual(code, 200)
+            self.assertEqual(len(bk["public_inbound"]["subscriptions"]), 2)
+
+            # Delete sub1 -> directory removed & VLESS user removed
+            code, _, _ = self.client.request("DELETE", f"/api/subscriptions/{sub1_id}")
+            self.assertEqual(code, 200)
+            self.assertFalse((self.data_dir / "subs" / sub1_id).exists())
+            st, _ = _get(f"/sub/{new_tok1}")
+            self.assertEqual(st, 404)
+
+            # Restoring backup brings sub1 back
+            code, _, _ = self.client.request("POST", "/api/backup/restore", {"backup": bk})
+            self.assertEqual(code, 200)
+            self.assertTrue((self.data_dir / "subs" / sub1_id).is_dir())
+            st, _ = _get(f"/sub/{new_tok1}")
+            self.assertEqual(st, 200)
+        finally:
+            sub_srv.shutdown()
+            sub_srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()
