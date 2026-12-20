@@ -65,6 +65,8 @@
     state.globalDirty = Boolean(dirty);
     const hint = $("#global-dirty-hint");
     if (hint) hint.hidden = !state.globalDirty;
+    const sticky = $("#global-sticky-bar");
+    if (sticky) sticky.hidden = !state.globalDirty;
   }
 
   function readTabFromHash() {
@@ -394,8 +396,6 @@
     }
 
     $("#kpi-pids").textContent = `sb:${data.sing_box_pid || "-"} / sub:${data.sub_server_pid || "-"}`;
-    $("#sidebar-pids").textContent =
-      `sup:${data.supervisor_pid || "-"} · sb:${data.sing_box_pid || "-"} · sub:${data.sub_server_pid || "-"}`;
 
     const openCount = (data.ports || []).filter((p) => p.open).length;
     $("#kpi-ports").textContent = `${openCount}/${(data.ports || []).length}`;
@@ -532,8 +532,8 @@
           (p) => `
         <div class="port-chip">
           <div>
-            <div class="mono" style="font-weight:600">:${escapeHtml(p.port)}</div>
-            <div class="muted" style="font-size:0.72rem">${escapeHtml(p.label)}</div>
+            <div class="mono port-chip-num">:${escapeHtml(p.port)}</div>
+            <div class="muted port-chip-label">${escapeHtml(p.label)}</div>
           </div>
           <span class="badge ${p.open ? "badge-ok" : "badge-fail"}">${p.open ? "OPEN" : "DOWN"}</span>
         </div>`
@@ -604,7 +604,6 @@
     };
     state.regionsDirty = false;
     setGlobalDirty(false);
-    $("#regions-dirty-bar").hidden = true;
     $("#regions-sticky-bar").hidden = true;
     $("#regions-save-error").hidden = true;
     $("#global-save-error").hidden = true;
@@ -614,7 +613,6 @@
 
   function markRegionsDirty() {
     state.regionsDirty = true;
-    $("#regions-dirty-bar").hidden = false;
     $("#regions-sticky-bar").hidden = false;
   }
 
@@ -633,6 +631,11 @@
   function renderRegions() {
     const list = $("#regions-list");
     const regions = state.settings?.regions || [];
+    const openAdvanced = new Set(
+      $$(".region-card", list)
+        .filter((card) => card.querySelector("details.advanced-box")?.open)
+        .map((card) => Number(card.dataset.idx))
+    );
     if (!regions.length) {
       list.innerHTML = `<div class="panel"><p class="muted">${escapeHtml(t("regions.empty"))}</p></div>`;
       return;
@@ -660,11 +663,12 @@
         }).join("");
 
         const isEnabled = r.enabled !== false;
+        const protosSummary = protos.slice(0, 3).join(" > ") + (protos.length > 3 ? " …" : "");
         return `
         <article class="region-card${isEnabled ? "" : " is-paused"}" data-idx="${idx}">
           <div class="region-card-head">
             <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
-              <span class="badge mono">#${idx + 1}</span>
+              <span class="region-card-index mono">#${idx + 1}</span>
               <strong class="region-card-title">${escapeHtml(r.remark || r.tag || t("regions.new_name"))}</strong>
               <span class="muted mono region-card-port">:${escapeHtml(r.lan_port)}</span>
               ${isEnabled ? "" : `<span class="badge badge-warn">${escapeHtml(t("regions.paused_badge"))}</span>`}
@@ -699,13 +703,12 @@
             </div>
           </div>
 
-          <div class="field" style="margin-top:0.5rem;">
-            <label>${escapeHtml(t("regions.proto_priority"))}</label>
-            <div class="proto-list">${protoChips}</div>
-          </div>
-
-          <details class="advanced-box">
-            <summary>${escapeHtml(t("regions.advanced_summary"))}</summary>
+          <details class="advanced-box"${openAdvanced.has(idx) ? " open" : ""}>
+            <summary>${escapeHtml(t("regions.advanced_summary", { protos: protosSummary }))}</summary>
+            <div class="field" style="margin-top:0.65rem;">
+              <label>${escapeHtml(t("regions.proto_priority"))}</label>
+              <div class="proto-list">${protoChips}</div>
+            </div>
             <div class="form-grid" style="margin-top:0.65rem;">
               <div class="field">
                 <label>${escapeHtml(t("regions.field_node_regex"))}</label>
@@ -783,11 +786,13 @@
     const regionSaveBtn = $("#btn-save-regions");
     const stickySaveBtn = $("#regions-sticky-save");
     const globalSaveBtn = $("#global-form button[type='submit']");
+    const globalStickySaveBtn = $("#global-sticky-save");
     const busyText = t("btn.saving");
     setBtnLoading(regionSaveBtn, true, busyText);
     setBtnLoading(stickySaveBtn, true, busyText);
     setBtnLoading(globalSaveBtn, true, busyText);
-    if (submitBtn && submitBtn !== regionSaveBtn && submitBtn !== stickySaveBtn && submitBtn !== globalSaveBtn) {
+    setBtnLoading(globalStickySaveBtn, true, busyText);
+    if (submitBtn && submitBtn !== regionSaveBtn && submitBtn !== stickySaveBtn && submitBtn !== globalSaveBtn && submitBtn !== globalStickySaveBtn) {
       setBtnLoading(submitBtn, true, busyText);
     }
     try {
@@ -798,7 +803,6 @@
       state.settings = candidateSettings;
       state.regionsDirty = false;
       setGlobalDirty(false);
-      $("#regions-dirty-bar").hidden = true;
       $("#regions-sticky-bar").hidden = true;
       state.originalPorts = {
         public_vless_port: candidateSettings.public_vless_port,
@@ -831,7 +835,8 @@
       setBtnLoading(regionSaveBtn, false);
       setBtnLoading(stickySaveBtn, false);
       setBtnLoading(globalSaveBtn, false);
-      if (submitBtn && submitBtn !== regionSaveBtn && submitBtn !== stickySaveBtn && submitBtn !== globalSaveBtn) {
+      setBtnLoading(globalStickySaveBtn, false);
+      if (submitBtn && submitBtn !== regionSaveBtn && submitBtn !== stickySaveBtn && submitBtn !== globalSaveBtn && submitBtn !== globalStickySaveBtn) {
         setBtnLoading(submitBtn, false);
       }
     }
@@ -968,7 +973,7 @@
     const fmt = state.exportFormat || "v2rayn";
     const items = (state.exportData?.subscriptions || []).filter((s) => !s.is_default);
     if (!items.length) {
-      container.innerHTML = `<p class="muted">${escapeHtml(t("subs.empty"))}</p>`;
+      container.innerHTML = `<div class="panel custom-subs-empty"><p class="muted" style="margin:0;">${escapeHtml(t("subs.empty"))}</p></div>`;
       return;
     }
     container.innerHTML = items
@@ -1002,10 +1007,17 @@
           <footer class="custom-sub-footer">
             <button type="button" class="btn btn-secondary btn-sm" data-sub-action="edit" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("subs.edit"))}</button>
             <button type="button" class="btn btn-ghost btn-sm" data-sub-action="toggle" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t(sub.enabled ? "subs.pause" : "subs.resume"))}</button>
-            <button type="button" class="btn btn-ghost btn-sm" data-sub-action="rotate-token" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("subs.rotate_token"))}</button>
-            <button type="button" class="btn btn-ghost btn-sm" data-sub-action="rotate-uuids" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("subs.rotate_uuids"))}</button>
             <button type="button" class="btn btn-danger-outline btn-sm custom-sub-footer-danger" data-sub-action="delete" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("subs.delete"))}</button>
           </footer>
+          <details class="danger-disclosure-inline custom-sub-rotate">
+            <summary>${escapeHtml(t("subs.rotate_toggle"))}</summary>
+            <div class="danger-disclosure-body">
+              <div class="rotate-actions" style="margin-top:0;">
+                <button type="button" class="btn btn-danger-outline btn-sm" data-sub-action="rotate-token" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("subs.rotate_token"))}</button>
+                <button type="button" class="btn btn-danger-outline btn-sm" data-sub-action="rotate-uuids" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("subs.rotate_uuids"))}</button>
+              </div>
+            </div>
+          </details>
         </article>`;
       })
       .join("");
@@ -1070,7 +1082,10 @@
     }
     renderLanExportRows();
 
-    $("#export-links-list").innerHTML = (data.share_links || [])
+    const shareLinks = data.share_links || [];
+    const linksCount = $("#export-links-count");
+    if (linksCount) linksCount.textContent = String(shareLinks.length);
+    $("#export-links-list").innerHTML = shareLinks
       .map(
         (item, idx) => `
       <div class="share-link-row">
@@ -1628,6 +1643,22 @@
     $("#btn-run-doctor").addEventListener("click", runDoctor);
     $("#btn-refresh-status").addEventListener("click", loadStatus);
 
+    // Interactive topology nodes
+    const topoSvg = $(".topology-svg");
+    if (topoSvg) {
+      topoSvg.addEventListener("click", (e) => {
+        const node = e.target.closest(".topo-node-group[data-topo-tab]");
+        if (node) switchTab(node.dataset.topoTab);
+      });
+      topoSvg.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        const node = e.target.closest(".topo-node-group[data-topo-tab]");
+        if (!node) return;
+        e.preventDefault();
+        switchTab(node.dataset.topoTab);
+      });
+    }
+
     // Regions editing delegation
     $("#btn-add-region").addEventListener("click", () => {
       const idx = (state.settings.regions || []).length + 1;
@@ -1784,6 +1815,10 @@
     );
     $("#global-form").addEventListener("submit", (e) => {
       e.preventDefault();
+      const advDetails = $("#global-advanced-details");
+      if (advDetails && advDetails.querySelector(":invalid")) {
+        advDetails.open = true;
+      }
       if (!e.target.checkValidity()) {
         e.target.reportValidity();
         return;
@@ -1791,6 +1826,10 @@
       const merged = readGlobalIntoSettings();
       saveSettings(merged, $("#global-save-error"), e.submitter || null);
     });
+    $("#global-sticky-save").addEventListener("click", () => {
+      $("#global-form").requestSubmit();
+    });
+    $("#btn-discard-global").addEventListener("click", () => loadSettings());
 
     // Auth users
     $("#btn-add-auth-user").addEventListener("click", () => {
