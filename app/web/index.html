@@ -538,6 +538,17 @@
                   <span class="muted" data-i18n="export.scan_hint">手机扫码直接导入</span>
                 </div>
               </div>
+              <details class="danger-disclosure-inline">
+                <summary data-i18n="export.rotate_toggle">展开高危密钥与 Token 轮换选项</summary>
+                <div class="danger-disclosure-body">
+                  <p class="muted" data-i18n="export.rotate_subtitle">轮换后旧的订阅链接或对应节点配置会立即失效，需要下游客户端重新导入。</p>
+                  <div class="rotate-actions">
+                    <button type="button" class="btn btn-danger-outline btn-sm" data-rotate="sub_token" data-i18n="export.rotate_sub_token">轮换订阅 Token</button>
+                    <button type="button" class="btn btn-danger-outline btn-sm" data-rotate="reality_keypair" data-i18n="export.rotate_reality">轮换 Reality 密钥对与 ShortID</button>
+                    <div id="rotate-uuid-buttons" class="inline-buttons"></div>
+                  </div>
+                </div>
+              </details>
             </div>
 
             <div class="panel">
@@ -582,18 +593,6 @@
               </div>
               <div id="export-links-list" class="share-links-list"></div>
             </div>
-
-            <details class="panel danger-disclosure">
-              <summary data-i18n="export.rotate_toggle">展开高危密钥与 Token 轮换选项</summary>
-              <div class="danger-disclosure-body">
-                <p class="muted" data-i18n="export.rotate_subtitle">轮换后旧的订阅链接或对应节点配置会立即失效，需要下游客户端重新导入。</p>
-                <div class="rotate-actions">
-                  <button type="button" class="btn btn-danger-outline btn-sm" data-rotate="sub_token" data-i18n="export.rotate_sub_token">轮换订阅 Token</button>
-                  <button type="button" class="btn btn-danger-outline btn-sm" data-rotate="reality_keypair" data-i18n="export.rotate_reality">轮换 Reality 密钥对与 ShortID</button>
-                  <div id="rotate-uuid-buttons" class="inline-buttons"></div>
-                </div>
-              </div>
-            </details>
           </div>
         </section>
 

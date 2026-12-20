@@ -1439,22 +1439,24 @@ details.advanced-box summary {
   text-overflow: ellipsis;
 }
 
-/* Collapsible Danger Disclosure */
-details.danger-disclosure {
-  border-color: color-mix(in srgb, var(--danger) 35%, var(--border));
+/* Collapsible Danger Disclosure (inline inside default subscription card) */
+details.danger-disclosure-inline {
+  margin-top: 1rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid color-mix(in srgb, var(--danger) 30%, var(--border));
 }
 
-details.danger-disclosure summary {
+details.danger-disclosure-inline summary {
   cursor: pointer;
   font-weight: 600;
   color: var(--danger);
-  font-size: var(--text-heading);
+  font-size: var(--text-body);
   list-style-position: inside;
 }
 
 .danger-disclosure-body {
-  margin-top: 0.85rem;
-  padding-top: 0.85rem;
+  margin-top: 0.7rem;
+  padding-top: 0.7rem;
   border-top: 1px solid var(--border);
 }
 
