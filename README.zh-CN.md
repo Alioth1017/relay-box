@@ -1,14 +1,20 @@
-# relay-box
+<p align="center">
+  <img src="assets/icon.svg" alt="relay-box icon" width="88" height="88" />
+</p>
 
-[English](README.md) | **简体中文**
+<h1 align="center">relay-box</h1>
 
-基于 `sing-box` 的多地区中转与订阅汇聚服务：内置多协议订阅解析、单端口 VLESS + Reality 分流、AliDNS 自动 HTTPS 证书与独立 Web 配置控制台。支持 **Docker 容器**（GHCR 多架构预构建镜像 / 本地构建）与 **跨平台裸金属**（Linux `systemd` / macOS `launchd`）部署。
+<p align="center"><a href="README.md">English</a> | <strong>简体中文</strong></p>
 
-[![CI](https://github.com/Alioth1017/relay-box/actions/workflows/ci.yml/badge.svg)](https://github.com/Alioth1017/relay-box/actions/workflows/ci.yml)
-[![Publish Docker Image](https://github.com/Alioth1017/relay-box/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/Alioth1017/relay-box/actions/workflows/docker-publish.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-![sing-box](https://img.shields.io/badge/sing--box-v1.14.9-2ea44f)
-![Platform](https://img.shields.io/badge/platform-linux%2Famd64%20%7C%20linux%2Farm64%20%7C%20macOS-informational)
+<p align="center">基于 <code>sing-box</code> 的多地区中转与订阅汇聚服务：内置多协议订阅解析、单端口 VLESS + Reality 分流、AliDNS 自动 HTTPS 证书与独立 Web 配置控制台。支持 <strong>Docker 容器</strong>（GHCR 多架构预构建镜像 / 本地构建）与 <strong>跨平台裸金属</strong>（Linux <code>systemd</code> / macOS <code>launchd</code>）部署。</p>
+
+<p align="center">
+  <a href="https://github.com/Alioth1017/relay-box/actions/workflows/ci.yml"><img src="https://github.com/Alioth1017/relay-box/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/Alioth1017/relay-box/actions/workflows/docker-publish.yml"><img src="https://github.com/Alioth1017/relay-box/actions/workflows/docker-publish.yml/badge.svg" alt="Publish Docker Image" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
+  <img src="https://img.shields.io/badge/sing--box-v1.14.9-2ea44f" alt="sing-box" />
+  <img src="https://img.shields.io/badge/platform-linux%2Famd64%20%7C%20linux%2Farm64%20%7C%20macOS-informational" alt="Platform" />
+</p>
 
 ---
 

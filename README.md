@@ -1,14 +1,20 @@
-# relay-box
+<p align="center">
+  <img src="assets/icon.svg" alt="relay-box icon" width="88" height="88" />
+</p>
 
-**English** | [简体中文](README.zh-CN.md)
+<h1 align="center">relay-box</h1>
 
-Self-hosted multi-region `sing-box` relay & subscription hub featuring multi-protocol subscription parsing, single-port VLESS + Reality routing, AliDNS auto-HTTPS certificates, and a standalone Web Admin console. Supports both **Docker** (multi-arch GHCR images or local build) and **cross-platform bare-metal** deployment (Linux `systemd` / macOS `launchd`).
+<p align="center"><strong>English</strong> | <a href="README.zh-CN.md">简体中文</a></p>
 
-[![CI](https://github.com/Alioth1017/relay-box/actions/workflows/ci.yml/badge.svg)](https://github.com/Alioth1017/relay-box/actions/workflows/ci.yml)
-[![Publish Docker Image](https://github.com/Alioth1017/relay-box/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/Alioth1017/relay-box/actions/workflows/docker-publish.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-![sing-box](https://img.shields.io/badge/sing--box-v1.14.9-2ea44f)
-![Platform](https://img.shields.io/badge/platform-linux%2Famd64%20%7C%20linux%2Farm64%20%7C%20macOS-informational)
+<p align="center">Self-hosted multi-region <code>sing-box</code> relay &amp; subscription hub featuring multi-protocol subscription parsing, single-port VLESS + Reality routing, AliDNS auto-HTTPS certificates, and a standalone Web Admin console. Supports both <strong>Docker</strong> (multi-arch GHCR images or local build) and <strong>cross-platform bare-metal</strong> deployment (Linux <code>systemd</code> / macOS <code>launchd</code>).</p>
+
+<p align="center">
+  <a href="https://github.com/Alioth1017/relay-box/actions/workflows/ci.yml"><img src="https://github.com/Alioth1017/relay-box/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/Alioth1017/relay-box/actions/workflows/docker-publish.yml"><img src="https://github.com/Alioth1017/relay-box/actions/workflows/docker-publish.yml/badge.svg" alt="Publish Docker Image" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
+  <img src="https://img.shields.io/badge/sing--box-v1.14.9-2ea44f" alt="sing-box" />
+  <img src="https://img.shields.io/badge/platform-linux%2Famd64%20%7C%20linux%2Farm64%20%7C%20macOS-informational" alt="Platform" />
+</p>
 
 ---
 

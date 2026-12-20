@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="relay-box">
+  <defs>
+    <clipPath id="rb-clip">
+      <rect x="4" y="4" width="120" height="120" rx="28"/>
+    </clipPath>
+    <clipPath id="rb-hex-clip">
+      <path d="M 68.33 23.5 L 96.91 40.0 Q 101.24 42.5 101.24 47.5 L 101.24 80.5 Q 101.24 85.5 96.91 88.0 L 68.33 104.5 Q 64 107 59.67 104.5 L 31.09 88.0 Q 26.76 85.5 26.76 80.5 L 26.76 47.5 Q 26.76 42.5 31.09 40.0 L 59.67 23.5 Q 64 21 68.33 23.5 Z"/>
+    </clipPath>
+    <linearGradient id="rb-bg" x1="8" y1="4" x2="120" y2="124" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#06202b"/>
+      <stop offset="50%" stop-color="#0b5f66"/>
+      <stop offset="100%" stop-color="#0b8a99"/>
+    </linearGradient>
+    <radialGradient id="rb-bloom-tl" cx="26" cy="22" r="76" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5eead4" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#5eead4" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="rb-bloom-br" cx="106" cy="108" r="80" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rb-rim" x1="12" y1="4" x2="116" y2="124" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ccfbf1" stop-opacity="0.52"/>
+      <stop offset="52%" stop-color="#38bdf8" stop-opacity="0.36"/>
+      <stop offset="100%" stop-color="#5eead4" stop-opacity="0.46"/>
+    </linearGradient>
+    <linearGradient id="rb-top" x1="64" y1="21" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e0fdfa" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#5eead4" stop-opacity="0.12"/>
+    </linearGradient>
+    <linearGradient id="rb-left" x1="27" y1="43" x2="64" y2="107" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2dd4bf" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#0e7490" stop-opacity="0.12"/>
+    </linearGradient>
+    <linearGradient id="rb-right" x1="64" y1="43" x2="101" y2="107" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#042f2e" stop-opacity="0.36"/>
+      <stop offset="100%" stop-color="#082f49" stop-opacity="0.56"/>
+    </linearGradient>
+    <linearGradient id="rb-ridge" x1="27" y1="42" x2="101" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ccfbf1" stop-opacity="0.46"/>
+      <stop offset="100%" stop-color="#2dd4bf" stop-opacity="0.18"/>
+    </linearGradient>
+    <linearGradient id="rb-edge" x1="26" y1="21" x2="102" y2="107" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ecfeff"/>
+      <stop offset="50%" stop-color="#5eead4"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <radialGradient id="rb-hub-glow" cx="60" cy="64" r="16" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5eead4" stop-opacity="0.36"/>
+      <stop offset="100%" stop-color="#5eead4" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rb-core" x1="56" y1="60" x2="64" y2="68" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0b847a"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Oceanic luminous squircle -->
+  <g clip-path="url(#rb-clip)">
+    <rect x="4" y="4" width="120" height="120" fill="url(#rb-bg)"/>
+    <rect x="4" y="4" width="120" height="120" fill="url(#rb-bloom-tl)"/>
+    <rect x="4" y="4" width="120" height="120" fill="url(#rb-bloom-br)"/>
+  </g>
+  <rect x="5" y="5" width="118" height="118" rx="27" fill="none" stroke="url(#rb-rim)" stroke-width="1.8"/>
+
+  <!-- Soft ambient drop shadow beneath prism -->
+  <path transform="translate(0, 3.2)" d="M 68.33 23.5 L 96.91 40.0 Q 101.24 42.5 101.24 47.5 L 101.24 80.5 Q 101.24 85.5 96.91 88.0 L 68.33 104.5 Q 64 107 59.67 104.5 L 31.09 88.0 Q 26.76 85.5 26.76 80.5 L 26.76 47.5 Q 26.76 42.5 31.09 40.0 L 59.67 23.5 Q 64 21 68.33 23.5 Z" fill="#03131a" fill-opacity="0.38"/>
+
+  <!-- Sculpted glassmorphic isometric cube facets clipped to rounded hexagon -->
+  <g clip-path="url(#rb-hex-clip)">
+    <polygon points="64,19 104,42 64,64 24,42" fill="url(#rb-top)"/>
+    <polygon points="24,42 64,64 64,110 24,87" fill="url(#rb-left)"/>
+    <polygon points="64,64 104,42 104,87 64,110" fill="url(#rb-right)"/>
+    <g stroke="url(#rb-ridge)" stroke-width="2" stroke-linecap="round">
+      <line x1="64" y1="64" x2="26.76" y2="42.5"/>
+      <line x1="64" y1="64" x2="101.24" y2="42.5"/>
+      <line x1="64" y1="64" x2="64" y2="107"/>
+    </g>
+  </g>
+
+  <!-- Crisp luminous outer prism rim -->
+  <path d="M 68.33 23.5 L 96.91 40.0 Q 101.24 42.5 101.24 47.5 L 101.24 80.5 Q 101.24 85.5 96.91 88.0 L 68.33 104.5 Q 64 107 59.67 104.5 L 31.09 88.0 Q 26.76 85.5 26.76 80.5 L 26.76 47.5 Q 26.76 42.5 31.09 40.0 L 59.67 23.5 Q 64 21 68.33 23.5 Z" fill="none" stroke="url(#rb-edge)" stroke-width="3.6" stroke-linejoin="round"/>
+
+  <!-- Fluid luminous relay conduit: soft glow pass -->
+  <g fill="none" stroke="#5eead4" stroke-opacity="0.18" stroke-width="9" stroke-linecap="round">
+    <path d="M 38 64 L 60 64"/>
+    <path d="M 60 64 C 72 64, 74 50, 87 50"/>
+    <path d="M 60 64 C 72 64, 74 78, 87 78"/>
+  </g>
+
+  <!-- Node halos (behind crisp white ribbon for seamless blending) -->
+  <circle cx="60" cy="64" r="16" fill="url(#rb-hub-glow)"/>
+  <circle cx="87" cy="50" r="8.6" fill="#38bdf8" fill-opacity="0.22"/>
+  <circle cx="87" cy="78" r="8.6" fill="#38bdf8" fill-opacity="0.22"/>
+
+  <!-- Fluid luminous relay conduit: crisp core ribbon -->
+  <g fill="none" stroke="#ffffff" stroke-width="5.6" stroke-linecap="round">
+    <path d="M 38 64 L 60 64"/>
+    <path d="M 60 64 C 72 64, 74 50, 87 50"/>
+    <path d="M 60 64 C 72 64, 74 78, 87 78"/>
+  </g>
+
+  <!-- Sculpted relay nodes -->
+  <circle cx="38" cy="64" r="5.4" fill="#5eead4" stroke="#ffffff" stroke-width="2.4"/>
+  <circle cx="60" cy="64" r="9" fill="#ffffff"/>
+  <circle cx="60" cy="64" r="4.4" fill="url(#rb-core)"/>
+  <circle cx="87" cy="50" r="5.6" fill="#ffffff"/>
+  <circle cx="87" cy="78" r="5.6" fill="#ffffff"/>
+</svg>

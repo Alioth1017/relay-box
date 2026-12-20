@@ -131,6 +131,23 @@ class TestAdminServer(unittest.TestCase):
         self.assertIn("[hidden]", css_data["_raw"])
         self.assertIn("display: none !important;", css_data["_raw"])
 
+        # Brand icon & favicon assets served
+        code, svg_data, svg_headers = self.client.request("GET", "/favicon.svg", include_cookie=False)
+        self.assertEqual(code, 200)
+        self.assertIn("image/svg+xml", svg_headers.get("Content-Type", ""))
+        self.assertIn("<svg", svg_data["_raw"])
+
+        bin_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with bin_opener.open(f"{self.client.base_url}/favicon.ico", timeout=10) as resp:
+            self.assertEqual(int(resp.status), 200)
+            self.assertIn("image/x-icon", resp.headers.get("Content-Type", ""))
+            self.assertGreater(len(resp.read()), 0)
+
+        with bin_opener.open(f"{self.client.base_url}/apple-touch-icon.png", timeout=10) as resp:
+            self.assertEqual(int(resp.status), 200)
+            self.assertIn("image/png", resp.headers.get("Content-Type", ""))
+            self.assertTrue(resp.read().startswith(b"\x89PNG"))
+
         # Setup mode reported on /api/me before login
         code, me, _ = self.client.request("GET", "/api/me")
         self.assertEqual(code, 200)

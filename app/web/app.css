@@ -1,33 +1,37 @@
-/* relay-box Precision Network Ops Console Design System (Deep Teal) */
+/* relay-box Precision Network Ops Console Design System (Luminous Teal & Cyan Aurora) */
 :root {
-  --bg-light: #f4f6f8;
-  --bg-dark: #0b0f14;
+  --bg-light: #ebf7f7;
+  --bg-dark: #07131a;
   --surface-light: #ffffff;
-  --surface-dark: #111720;
-  --surface-2-light: #eef2f5;
-  --surface-2-dark: #18202c;
-  --border-light: #dbe2e9;
-  --border-dark: #222e3d;
-  --text-light: #101824;
-  --text-dark: #e6edf5;
-  --muted-light: #4f5e71;
-  --muted-dark: #8d9eb3;
+  --surface-dark: #0e1e28;
+  --surface-2-light: #def2f2;
+  --surface-2-dark: #142a38;
+  --border-light: #c3e2e4;
+  --border-dark: #1e3d4f;
+  --text-light: #0b1f26;
+  --text-dark: #ebf8fa;
+  --muted-light: #41606b;
+  --muted-dark: #8eb0be;
 
-  /* Deep Teal brand accent (distinct from amber warning) */
-  --accent-light: #0f766e;
-  --accent-dark: #14b8a6;
-  --accent-hover-light: #115e59;
-  --accent-hover-dark: #2dd4bf;
+  /* Luminous teal brand accent with ocean cyan and emerald mint aurora support hues */
+  --accent-light: #0b847a;
+  --accent-dark: #2dd4bf;
+  --accent-hover-light: #096e66;
+  --accent-hover-dark: #5eead4;
   --accent-ink-light: #ffffff;
-  --accent-ink-dark: #06211e;
+  --accent-ink-dark: #042120;
+  --accent-2-light: #0373b0;
+  --accent-2-dark: #38bdf8;
+  --accent-3-light: #05855c;
+  --accent-3-dark: #34d399;
 
   /* Dedicated semantic status colors */
-  --ok-light: #047857;
-  --ok-dark: #10b981;
+  --ok-light: #05855c;
+  --ok-dark: #34d399;
   --warn-light: #b45309;
-  --warn-dark: #f59e0b;
-  --danger-light: #b91c1c;
-  --danger-dark: #ef4444;
+  --warn-dark: #fbbf24;
+  --danger-light: #d11b49;
+  --danger-dark: #fb7185;
 
   --bg: var(--bg-light);
   --surface: var(--surface-light);
@@ -38,10 +42,23 @@
   --accent: var(--accent-light);
   --accent-hover: var(--accent-hover-light);
   --accent-ink: var(--accent-ink-light);
+  --accent-2: var(--accent-2-light);
+  --accent-3: var(--accent-3-light);
+  --grad-brand: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 52%, var(--accent-3) 100%);
+  --grad-sheen: linear-gradient(135deg, color-mix(in srgb, var(--accent) 16%, transparent), color-mix(in srgb, var(--accent-2) 12%, transparent) 52%, color-mix(in srgb, var(--accent-3) 14%, transparent));
   --ok: var(--ok-light);
   --warn: var(--warn-light);
   --danger: var(--danger-light);
-  --dot-grid: rgba(16, 24, 36, 0.045);
+  --dot-grid: rgba(11, 132, 122, 0.09);
+  --bg-wash: linear-gradient(180deg, #f0fbfa 0%, #e8f5fb 50%, #eefaf4 100%);
+  --aurora-1: color-mix(in srgb, var(--accent) 38%, transparent);
+  --aurora-2: color-mix(in srgb, var(--accent-2) 30%, transparent);
+  --aurora-3: color-mix(in srgb, var(--accent-3) 28%, transparent);
+  --sidebar-base: color-mix(in srgb, var(--accent) 7%, var(--surface));
+  --sidebar-glow-1: color-mix(in srgb, var(--accent) 28%, transparent);
+  --sidebar-glow-2: color-mix(in srgb, var(--accent-2) 24%, transparent);
+  --sidebar-glow-3: color-mix(in srgb, var(--accent-3) 22%, transparent);
+  --app-canvas: linear-gradient(180deg, color-mix(in srgb, var(--bg) 42%, var(--surface)) 0%, var(--surface) 46%);
 
   /* Strict 2-family typography */
   --font-sans: "IBM Plex Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
@@ -56,8 +73,8 @@
   --radius: 10px;
   --radius-sm: 7px;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
-  --shadow-lg: 0 20px 48px rgba(8, 15, 24, 0.22);
-  --shadow-sm: 0 1px 2px rgba(8, 15, 24, 0.06);
+  --shadow-lg: 0 22px 50px rgba(11, 132, 122, 0.16);
+  --shadow-sm: 0 1px 3px rgba(11, 132, 122, 0.09);
 
   color-scheme: light dark;
 }
@@ -73,11 +90,22 @@
     --accent: var(--accent-dark);
     --accent-hover: var(--accent-hover-dark);
     --accent-ink: var(--accent-ink-dark);
+    --accent-2: var(--accent-2-dark);
+    --accent-3: var(--accent-3-dark);
     --ok: var(--ok-dark);
     --warn: var(--warn-dark);
     --danger: var(--danger-dark);
-    --dot-grid: rgba(230, 237, 245, 0.04);
+    --dot-grid: rgba(94, 234, 212, 0.06);
     --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
+    --shadow-lg: 0 24px 52px rgba(0, 0, 0, 0.5);
+    --bg-wash: linear-gradient(180deg, #07131a 0%, #081a24 50%, #07191c 100%);
+    --aurora-1: color-mix(in srgb, var(--accent) 22%, transparent);
+    --aurora-2: color-mix(in srgb, var(--accent-2) 20%, transparent);
+    --aurora-3: color-mix(in srgb, var(--accent-3) 18%, transparent);
+    --sidebar-base: color-mix(in srgb, var(--accent) 4%, var(--surface));
+    --sidebar-glow-1: color-mix(in srgb, var(--accent) 20%, transparent);
+    --sidebar-glow-2: color-mix(in srgb, var(--accent-2) 18%, transparent);
+    --sidebar-glow-3: color-mix(in srgb, var(--accent-3) 16%, transparent);
   }
 }
 
@@ -92,11 +120,22 @@
   --accent: var(--accent-dark);
   --accent-hover: var(--accent-hover-dark);
   --accent-ink: var(--accent-ink-dark);
+  --accent-2: var(--accent-2-dark);
+  --accent-3: var(--accent-3-dark);
   --ok: var(--ok-dark);
   --warn: var(--warn-dark);
   --danger: var(--danger-dark);
-  --dot-grid: rgba(230, 237, 245, 0.04);
+  --dot-grid: rgba(94, 234, 212, 0.06);
   --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 24px 52px rgba(0, 0, 0, 0.5);
+  --bg-wash: linear-gradient(180deg, #07131a 0%, #081a24 50%, #07191c 100%);
+  --aurora-1: color-mix(in srgb, var(--accent) 22%, transparent);
+  --aurora-2: color-mix(in srgb, var(--accent-2) 20%, transparent);
+  --aurora-3: color-mix(in srgb, var(--accent-3) 18%, transparent);
+  --sidebar-base: color-mix(in srgb, var(--accent) 4%, var(--surface));
+  --sidebar-glow-1: color-mix(in srgb, var(--accent) 20%, transparent);
+  --sidebar-glow-2: color-mix(in srgb, var(--accent-2) 18%, transparent);
+  --sidebar-glow-3: color-mix(in srgb, var(--accent-3) 16%, transparent);
 }
 
 :root[data-theme="light"] {
@@ -114,6 +153,8 @@
     --accent: light-dark(var(--accent-light), var(--accent-dark));
     --accent-hover: light-dark(var(--accent-hover-light), var(--accent-hover-dark));
     --accent-ink: light-dark(var(--accent-ink-light), var(--accent-ink-dark));
+    --accent-2: light-dark(var(--accent-2-light), var(--accent-2-dark));
+    --accent-3: light-dark(var(--accent-3-light), var(--accent-3-dark));
     --ok: light-dark(var(--ok-light), var(--ok-dark));
     --warn: light-dark(var(--warn-light), var(--warn-dark));
     --danger: light-dark(var(--danger-light), var(--danger-dark));
@@ -134,12 +175,25 @@ html, body {
   margin: 0;
   padding: 0;
   min-height: 100%;
-  background: var(--bg);
+  background-color: var(--bg);
   color: var(--text);
   font-family: var(--font-sans);
   font-size: var(--text-body);
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+}
+
+body {
+  background-image:
+    radial-gradient(1080px 620px at 0% -12%, var(--aurora-1), transparent 62%),
+    radial-gradient(980px 600px at 104% -8%, var(--aurora-2), transparent 60%),
+    radial-gradient(1020px 740px at 92% 112%, var(--aurora-3), transparent 64%),
+    var(--bg-wash);
+  background-attachment: fixed;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--accent-2) 30%, transparent);
 }
 
 code, pre, .mono {
@@ -180,21 +234,22 @@ p { margin: 0.25rem 0 0; }
   white-space: nowrap !important;
 }
 
-/* Brand Mark SVG */
+/* Brand Mark Icon */
 .brand-mark {
   width: 38px;
   height: 38px;
   border-radius: 9px;
   display: grid;
   place-items: center;
-  background: var(--accent);
-  color: var(--accent-ink);
+  background: transparent;
+  overflow: hidden;
   flex-shrink: 0;
+  filter: drop-shadow(0 4px 10px color-mix(in srgb, var(--accent) 32%, transparent));
 }
 
-.brand-mark svg {
-  width: 22px;
-  height: 22px;
+.brand-mark img {
+  width: 100%;
+  height: 100%;
   display: block;
 }
 
@@ -256,9 +311,9 @@ p { margin: 0.25rem 0 0; }
 
 .version-pill {
   appearance: none;
-  border: 1px solid color-mix(in srgb, var(--accent) 34%, transparent);
-  background: color-mix(in srgb, var(--accent) 13%, transparent);
-  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, transparent);
+  background: color-mix(in srgb, var(--accent) 11%, var(--surface));
+  color: color-mix(in srgb, var(--accent) 88%, var(--text));
   font-size: var(--text-sm);
   font-weight: 600;
   line-height: 1.2;
@@ -315,10 +370,10 @@ p { margin: 0.25rem 0 0; }
 }
 
 .seg-btn.active {
-  background: var(--surface);
-  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  color: color-mix(in srgb, var(--accent) 90%, var(--text));
   font-weight: 600;
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--shadow-sm), inset 0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent);
 }
 
 .seg-btn:focus-visible {
@@ -333,17 +388,32 @@ p { margin: 0.25rem 0 0; }
   display: grid;
   place-items: center;
   padding: 1.5rem;
-  background-image: radial-gradient(var(--dot-grid) 1px, transparent 1px);
-  background-size: 22px 22px;
+  background-image:
+    radial-gradient(640px 440px at 10% 4%, color-mix(in srgb, var(--accent) 30%, transparent), transparent 64%),
+    radial-gradient(620px 460px at 90% 8%, color-mix(in srgb, var(--accent-2) 28%, transparent), transparent 64%),
+    radial-gradient(680px 520px at 50% 110%, color-mix(in srgb, var(--accent-3) 24%, transparent), transparent 66%),
+    radial-gradient(var(--dot-grid) 1px, transparent 1px);
+  background-size: auto, auto, auto, 22px 22px;
 }
 
 .login-card {
+  position: relative;
+  overflow: hidden;
   width: min(440px, 100%);
-  background: var(--surface);
-  border: 1px solid var(--border);
+  background:
+    linear-gradient(165deg, color-mix(in srgb, var(--accent) 5%, var(--surface)), var(--surface) 42%);
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--border));
   border-radius: 14px;
   padding: 2rem;
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--shadow-lg), 0 0 0 1px color-mix(in srgb, var(--accent-2) 14%, transparent);
+}
+
+.login-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 4px;
+  background: var(--grad-brand);
 }
 
 .login-head {
@@ -363,8 +433,12 @@ p { margin: 0.25rem 0 0; }
 }
 
 .sidebar {
-  background: var(--surface);
-  border-right: 1px solid var(--border);
+  background:
+    radial-gradient(125% 46% at -10% 34%, var(--sidebar-glow-1), transparent 70%),
+    radial-gradient(130% 50% at 112% 52%, var(--sidebar-glow-2), transparent 72%),
+    radial-gradient(130% 54% at 18% 94%, var(--sidebar-glow-3), transparent 72%),
+    var(--sidebar-base);
+  border-right: 1px solid color-mix(in srgb, var(--accent-2) 26%, var(--border));
   display: flex;
   flex-direction: column;
   padding: 1.15rem 0.9rem;
@@ -411,13 +485,14 @@ p { margin: 0.25rem 0 0; }
 
 .nav-item:hover {
   color: var(--text);
-  background: var(--surface-2);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface-2));
 }
 
 .nav-item.active {
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  color: color-mix(in srgb, var(--accent) 90%, var(--text));
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
   font-weight: 600;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 34%, transparent), 0 4px 12px color-mix(in srgb, var(--accent) 10%, transparent);
 }
 
 .nav-icon {
@@ -440,7 +515,7 @@ p { margin: 0.25rem 0 0; }
   bottom: 0.45rem;
   width: 3px;
   border-radius: 0 3px 3px 0;
-  background: var(--accent);
+  background: var(--grad-brand);
 }
 
 .sidebar-foot {
@@ -501,15 +576,16 @@ p { margin: 0.25rem 0 0; }
   display: flex;
   flex-direction: column;
   min-width: 0;
+  background: transparent;
 }
 
 .topbar {
   position: sticky;
   top: 0;
   z-index: 20;
-  background: color-mix(in srgb, var(--surface) 92%, transparent);
-  backdrop-filter: blur(8px);
-  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 84%, transparent);
+  backdrop-filter: blur(10px) saturate(1.2);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 18%, var(--border));
   padding: 0.65rem 1.5rem;
   display: flex;
   align-items: center;
@@ -546,6 +622,24 @@ p { margin: 0.25rem 0 0; }
 .status-ok .pulse-dot { background: var(--ok); }
 .status-warn .pulse-dot { background: var(--warn); }
 .status-danger .pulse-dot { background: var(--danger); }
+
+.status-pill.status-ok {
+  border-color: color-mix(in srgb, var(--ok) 38%, var(--border));
+  background: color-mix(in srgb, var(--ok) 12%, var(--surface));
+  color: color-mix(in srgb, var(--ok) 78%, var(--text));
+}
+
+.status-pill.status-warn {
+  border-color: color-mix(in srgb, var(--warn) 42%, var(--border));
+  background: color-mix(in srgb, var(--warn) 12%, var(--surface));
+  color: color-mix(in srgb, var(--warn) 78%, var(--text));
+}
+
+.status-pill.status-danger {
+  border-color: color-mix(in srgb, var(--danger) 42%, var(--border));
+  background: color-mix(in srgb, var(--danger) 12%, var(--surface));
+  color: color-mix(in srgb, var(--danger) 78%, var(--text));
+}
 
 .setup-banner {
   margin: 1rem 1.5rem 0;
@@ -594,11 +688,30 @@ p { margin: 0.25rem 0 0; }
 .metric-strip {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  background: var(--surface);
-  border: 1px solid var(--border);
+  background:
+    linear-gradient(90deg, var(--accent) 0%, var(--accent-2) 50%, var(--accent-3) 100%) top / 100% 4px no-repeat,
+    var(--surface);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
   border-radius: var(--radius);
   overflow: hidden;
   margin-bottom: 1.15rem;
+  box-shadow: 0 14px 34px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.metric-cell:nth-child(1) {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 14%, transparent), transparent 80%);
+}
+
+.metric-cell:nth-child(2) {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent-2) 14%, transparent), transparent 80%);
+}
+
+.metric-cell:nth-child(3) {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent-3) 14%, transparent), transparent 80%);
+}
+
+.metric-cell:nth-child(4) {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent-2) 14%, transparent), transparent 80%);
 }
 
 .metric-cell {
@@ -617,7 +730,7 @@ p { margin: 0.25rem 0 0; }
 }
 
 .kpi-clickable:hover {
-  background: var(--surface-2);
+  background: color-mix(in srgb, var(--accent) 24%, var(--surface));
 }
 
 .kpi-clickable:focus-visible {
@@ -665,7 +778,8 @@ p { margin: 0.25rem 0 0; }
 
 /* Relay Topology SVG */
 .topology-wrap {
-  background: var(--surface-2);
+  background: linear-gradient(140deg, color-mix(in srgb, var(--accent) 12%, var(--surface-2)), color-mix(in srgb, var(--accent-2) 10%, var(--surface-2)) 52%, color-mix(in srgb, var(--accent-3) 12%, var(--surface-2)));
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--border));
   border-radius: var(--radius-sm);
   padding: 0.75rem;
 }
@@ -677,21 +791,21 @@ p { margin: 0.25rem 0 0; }
 }
 
 .topo-edge {
-  stroke: var(--border);
+  stroke: color-mix(in srgb, var(--accent-3) 45%, var(--border));
   stroke-width: 1.75;
   fill: none;
 }
 
 .topo-edge-accent {
-  stroke: var(--accent);
-  stroke-width: 2;
+  stroke: var(--accent-2);
+  stroke-width: 2.2;
   fill: none;
   stroke-dasharray: 4 4;
 }
 
 .topo-node {
   fill: var(--surface);
-  stroke: var(--border);
+  stroke: color-mix(in srgb, var(--accent) 34%, var(--border));
   stroke-width: 1.25;
 }
 
@@ -710,9 +824,13 @@ p { margin: 0.25rem 0 0; }
   fill: color-mix(in srgb, var(--accent) 8%, var(--surface));
 }
 
+#topo-hub-grad .topo-stop-a { stop-color: var(--accent); }
+#topo-hub-grad .topo-stop-b { stop-color: var(--accent-2); }
+#topo-hub-grad .topo-stop-c { stop-color: var(--accent-3); }
+
 .topo-hub {
-  fill: var(--accent);
-  stroke: var(--accent);
+  fill: url(#topo-hub-grad);
+  stroke: color-mix(in srgb, var(--accent-2) 60%, var(--accent));
 }
 
 .topo-hub.is-warn {
@@ -747,11 +865,12 @@ p { margin: 0.25rem 0 0; }
 
 /* Panels */
 .panel {
-  background: var(--surface);
-  border: 1px solid var(--border);
+  background: linear-gradient(170deg, color-mix(in srgb, var(--accent) 7%, var(--surface)), var(--surface) 40%);
+  border: 1px solid color-mix(in srgb, var(--accent-2) 18%, var(--border));
   border-radius: var(--radius);
   padding: 1.15rem 1.25rem;
   margin-bottom: 1.15rem;
+  box-shadow: 0 8px 26px color-mix(in srgb, var(--accent) 7%, transparent);
 }
 
 .dashboard-col .panel {
@@ -801,8 +920,9 @@ p { margin: 0.25rem 0 0; }
 }
 
 .callout-info {
-  border-left-color: var(--accent);
-  background: var(--surface-2);
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--border));
+  border-left-color: var(--accent-2);
+  background: var(--grad-sheen);
 }
 
 .callout-ok {
@@ -863,12 +983,15 @@ p { margin: 0.25rem 0 0; }
 }
 
 .btn-primary {
-  background: var(--accent);
+  background: var(--grad-brand);
   color: var(--accent-ink);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--accent-2) 32%, transparent);
+  transition: box-shadow 160ms var(--ease-out), filter 160ms var(--ease-out);
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: var(--accent-hover);
+  filter: saturate(1.15) brightness(1.04);
+  box-shadow: 0 9px 24px color-mix(in srgb, var(--accent-2) 42%, transparent);
 }
 
 .btn-secondary {
@@ -878,7 +1001,9 @@ p { margin: 0.25rem 0 0; }
 }
 
 .btn-secondary:hover:not(:disabled) {
-  border-color: var(--muted);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  color: color-mix(in srgb, var(--accent) 82%, var(--text));
+  background: color-mix(in srgb, var(--accent) 13%, var(--surface-2));
 }
 
 .btn-ghost {
@@ -942,8 +1067,8 @@ p { margin: 0.25rem 0 0; }
   font-size: var(--text-sm);
   font-weight: 600;
   font-family: var(--font-mono);
-  background: var(--surface-2);
-  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 15%, var(--surface-2));
+  color: color-mix(in srgb, var(--accent) 84%, var(--text));
 }
 
 .badge-ok {
@@ -1215,24 +1340,23 @@ input:focus, select:focus, textarea:focus {
   text-align: left;
 }
 
-/* Hairline Ports List (no nested boxes) */
+/* Compact Multi-Column Ports Grid */
 .ports-grid {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  gap: 0.55rem;
 }
 
 .port-chip {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
-  padding: 0.55rem 0.15rem;
-  border-bottom: 1px solid var(--border);
+  gap: 0.65rem;
+  padding: 0.55rem 0.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--accent) 16%, var(--border));
+  background: color-mix(in srgb, var(--surface-2) 60%, var(--surface));
   font-size: var(--text-body);
-}
-
-.port-chip:last-child {
-  border-bottom: none;
 }
 
 .port-chip-num {
@@ -1281,8 +1405,9 @@ input:focus, select:focus, textarea:focus {
 }
 
 .region-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
+  background: linear-gradient(170deg, color-mix(in srgb, var(--accent) 10%, var(--surface)), var(--surface) 44%);
+  border: 1px solid color-mix(in srgb, var(--accent-2) 16%, var(--border));
+  box-shadow: 0 6px 22px color-mix(in srgb, var(--accent) 7%, transparent);
   border-radius: var(--radius);
   padding: 1.1rem 1.25rem;
 }
@@ -1539,8 +1664,8 @@ details.panel-disclosure[open] > .panel-disclosure-summary::after {
 .code-box {
   padding: 0.72rem 0.9rem;
   border-radius: var(--radius-sm);
-  background: var(--surface-2);
-  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--accent-2) 10%, var(--surface-2));
+  border: 1px solid color-mix(in srgb, var(--accent-2) 28%, var(--border));
   word-break: break-all;
   font-size: var(--text-sm);
 }
@@ -1809,7 +1934,7 @@ details.danger-disclosure-inline summary {
 }
 
 .toggle-input:checked + .toggle-track {
-  background: var(--accent);
+  background: var(--grad-brand);
 }
 
 .toggle-input:checked + .toggle-track::after {
@@ -1851,9 +1976,9 @@ details.danger-disclosure-inline summary {
   margin: 0.45rem 0 0;
   padding: 0.65rem 0.75rem;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: #0a0e13;
-  color: #cdd6e1;
+  border: 1px solid color-mix(in srgb, var(--accent-2) 22%, var(--border));
+  background: #081720;
+  color: #d7eff4;
   font-size: var(--text-sm);
   line-height: 1.45;
   max-height: 190px;
@@ -1900,8 +2025,9 @@ details.danger-disclosure-inline summary {
 .log-console {
   margin: 0;
   padding: 0.9rem 1rem;
-  background: #0a0e13;
-  color: #cdd6e1;
+  background: #081720;
+  color: #d7eff4;
+  border: 1px solid color-mix(in srgb, var(--accent-2) 26%, transparent);
   border-radius: var(--radius-sm);
   font-size: var(--text-sm);
   line-height: 1.55;
@@ -1914,7 +2040,7 @@ details.danger-disclosure-inline summary {
 }
 
 .log-line { display: block; }
-.log-err { color: #f87171; }
+.log-err { color: #fb7185; }
 .log-warn { color: #fbbf24; }
 .log-tag-sup { color: #38bdf8; }
 .log-tag-sub { color: #34d399; }
@@ -1925,7 +2051,7 @@ dialog:modal {
 }
 
 dialog::backdrop {
-  background: rgba(5, 8, 12, 0.58);
+  background: rgba(5, 19, 26, 0.55);
   backdrop-filter: blur(2px);
   overflow: hidden;
   overscroll-behavior: contain;
@@ -2171,7 +2297,7 @@ dialog::backdrop {
   position: fixed;
   inset: 0;
   z-index: 40;
-  background: rgba(5, 8, 12, 0.5);
+  background: rgba(5, 19, 26, 0.48);
 }
 
 /* Responsive layout */
@@ -2193,13 +2319,19 @@ dialog::backdrop {
     position: fixed;
     left: 0;
     top: 0;
+    height: 100vh;
+    height: 100dvh;
+    border-radius: 0 16px 16px 0;
     z-index: 50;
     width: 256px;
     transform: translateX(-100%);
-    transition: transform 200ms var(--ease-out);
+    transition: transform 200ms var(--ease-out), box-shadow 200ms var(--ease-out);
+    box-shadow: none;
+  }
+  .sidebar.open {
+    transform: translateX(0);
     box-shadow: var(--shadow-lg);
   }
-  .sidebar.open { transform: translateX(0); }
   .nav-item.active::before { left: -0.9rem; }
   .form-grid, .form-grid-3, .pw-fields-grid, .region-card-grid, .auth-row { grid-template-columns: 1fr; }
   #log-filter { width: 100%; }
@@ -2313,10 +2445,11 @@ dialog::backdrop {
 }
 
 .custom-sub-card {
-  border: 1px solid var(--border);
+  border: 1px solid color-mix(in srgb, var(--accent-2) 16%, var(--border));
   border-radius: var(--radius);
   padding: 1.15rem 1.25rem;
-  background: var(--surface);
+  background: linear-gradient(170deg, color-mix(in srgb, var(--accent-2) 9%, var(--surface)), var(--surface) 44%);
+  box-shadow: 0 6px 22px color-mix(in srgb, var(--accent) 7%, transparent);
   display: flex;
   flex-direction: column;
   gap: 0.7rem;
