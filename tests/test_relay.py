@@ -954,6 +954,89 @@ class TestAcmeManager(unittest.TestCase):
                     res_cool = acme_mod.maybe_auto_renew_certificate(data_dir)
                 self.assertEqual(res_cool["reason"], "error_cooldown")
 
+    def test_failed_acme_job_preserves_tail_logs_and_alidns_diagnosis(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_dir = root / "data"
+            data_dir.mkdir()
+            (data_dir / "settings.json").write_text(
+                json.dumps(
+                    {
+                        "domain": "relay.mydomain.org",
+                        "acme_email": "ops@mydomain.org",
+                        "sni": "www.apple.com",
+                        "public_vless_port": 20820,
+                        "sub_port": 20880,
+                        "lan_auto_port": 20810,
+                        "lan_auto_remark": "relay-auto",
+                        "regions": [
+                            {
+                                "tag": "us",
+                                "remark": "relay-US",
+                                "lan_port": 20811,
+                                "sub_url": "https://sub.mydomain.org/feed",
+                                "protocols": ["anytls"],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (data_dir / "alidns.env").write_text(
+                "Ali_Key=MOCK_KEY_ERR\nAli_Secret=MOCK_SECRET_ERR\n",
+                encoding="utf-8",
+            )
+            fail_acme = root / "fail_acme.sh"
+            fail_acme.write_text(
+                """#!/usr/bin/env python3
+import sys
+if "--issue" in sys.argv:
+    sys.stderr.write("Simulated DNS error detail\\n")
+    sys.exit(1)
+sys.exit(0)
+""",
+                encoding="utf-8",
+            )
+            fail_acme.chmod(0o755)
+
+            with mock.patch.object(acme_mod, "find_acme_sh", return_value=fail_acme):
+                with mock.patch.object(
+                    acme_mod,
+                    "_probe_alidns_zone",
+                    return_value="AliDNS API: Forbidden.RAM - User not authorized",
+                ):
+                    job = acme_mod.run_acme_certificate_job(data_dir, ca="letsencrypt", force=True)
+
+            self.assertEqual(job["state"], "failed")
+            self.assertIn("Forbidden.RAM", job["error"])
+            self.assertTrue(any("Simulated DNS error detail" in ln for ln in job["logs"]))
+            persisted = acme_mod.load_tls_state(data_dir)["last_job"]
+            self.assertTrue(any("Simulated DNS error detail" in ln for ln in persisted["logs"]))
+
+    def test_probe_alidns_zone_parses_aliyun_errors(self) -> None:
+        import io
+        import urllib.error
+
+        err_body = json.dumps(
+            {
+                "Code": "InvalidAccessKeyId.NotFound",
+                "Message": "Specified access key is not found.",
+            }
+        ).encode("utf-8")
+        http_err = urllib.error.HTTPError(
+            url="https://alidns.aliyuncs.com/",
+            code=404,
+            msg="Not Found",
+            hdrs=None,
+            fp=io.BytesIO(err_body),
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=http_err):
+            diag = acme_mod._probe_alidns_zone("k.alio.wang", "DUMMY_KEY", "DUMMY_SECRET")
+        self.assertEqual(
+            diag,
+            "AliDNS API: InvalidAccessKeyId.NotFound - Specified access key is not found.",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

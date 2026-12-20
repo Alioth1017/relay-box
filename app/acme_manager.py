@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import fcntl
+import hashlib
+import hmac
 import ipaddress
 import json
 import os
@@ -10,13 +13,18 @@ import re
 import shutil
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
+import uuid
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import quote
 
 from app.builder import write_secure_file
 from app.settings import HOSTNAME_LABEL_RE, REPO_ROOT, load_settings, redact_sensitive_text
@@ -467,6 +475,79 @@ def _run_step(
             raise TimeoutError("Certificate issuance timed out")
 
 
+def _rfc3986_quote(value: str) -> str:
+    return quote(str(value), safe="-_.~")
+
+
+def _probe_alidns_zone(domain: str, ali_key: str, ali_secret: str) -> str:
+    """Probe Alibaba Cloud DNS API to surface exact auth/RAM/zone errors (empty string if OK)."""
+    clean_domain = str(domain or "").strip().lower().rstrip(".")
+    parts = [p for p in clean_domain.split(".") if p]
+    if len(parts) < 2:
+        return ""
+
+    candidates = [".".join(parts[i:]) for i in range(len(parts) - 1)]
+    saw_not_found = False
+
+    for zone in candidates:
+        params = {
+            "AccessKeyId": ali_key,
+            "Action": "DescribeDomainRecords",
+            "DomainName": zone,
+            "Format": "json",
+            "SignatureMethod": "HMAC-SHA1",
+            "SignatureNonce": uuid.uuid4().hex,
+            "SignatureVersion": "1.0",
+            "Timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "Version": "2015-01-09",
+        }
+        canonical_query = "&".join(
+            f"{_rfc3986_quote(k)}={_rfc3986_quote(params[k])}" for k in sorted(params)
+        )
+        string_to_sign = f"GET&%2F&{_rfc3986_quote(canonical_query)}"
+        digest = hmac.new(
+            f"{ali_secret}&".encode("utf-8"),
+            string_to_sign.encode("utf-8"),
+            hashlib.sha1,
+        ).digest()
+        sig = _rfc3986_quote(base64.b64encode(digest).decode("ascii"))
+        url = f"https://alidns.aliyuncs.com/?Signature={sig}&{canonical_query}"
+
+        req = urllib.request.Request(url, headers={"Accept": "application/json"})
+        body = ""
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                body = resp.read(65536).decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            try:
+                body = exc.read(65536).decode("utf-8", errors="replace")
+            except OSError:
+                return redact_acme_line(f"AliDNS API HTTP {exc.code}", ali_key=ali_key, ali_secret=ali_secret)
+        except Exception as exc:
+            return redact_acme_line(f"AliDNS API unreachable: {exc}", ali_key=ali_key, ali_secret=ali_secret)
+
+        if "PageNumber" in body:
+            return ""
+        try:
+            data = json.loads(body)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        code = str(data.get("Code") or "").strip()
+        msg = str(data.get("Message") or "").strip()
+        if code == "InvalidDomainName.NoExist":
+            saw_not_found = True
+            continue
+        if code or msg:
+            detail = f"AliDNS API: {code} - {msg}" if (code and msg) else f"AliDNS API: {code or msg}"
+            return redact_acme_line(detail, ali_key=ali_key, ali_secret=ali_secret)
+
+    if saw_not_found:
+        return "AliDNS API: InvalidDomainName.NoExist - Domain not found under this Alibaba Cloud account"
+    return ""
+
+
 def _build_acme_cmd(acme_sh: Path, acme_home_dir: Path, args: list[str]) -> list[str]:
     prefix = [str(acme_sh)] if os.access(acme_sh, os.X_OK) else ["/bin/sh", str(acme_sh)]
     return [
@@ -528,6 +609,9 @@ def run_acme_certificate_job(
     lock_file = _lock_path(data_dir)
     fh = open(lock_file, "a+", encoding="utf-8")
     acquired = False
+    st_ref: dict[str, Any] | None = None
+    job_ref: dict[str, Any] | None = None
+    log_buf: deque[str] = deque(maxlen=MAX_JOB_LOG_LINES)
     try:
         try:
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -546,7 +630,6 @@ def run_acme_certificate_job(
         st = load_tls_state(data_dir)
         st["ca"] = resolved_ca
         st["wildcard"] = resolved_wildcard
-        log_buf: deque[str] = deque(maxlen=MAX_JOB_LOG_LINES)
         job: dict[str, Any] = {
             "state": "running",
             "action": action,
@@ -559,9 +642,17 @@ def run_acme_certificate_job(
             "logs": [],
         }
         st["last_job"] = job
+        st_ref = st
+        job_ref = job
         save_tls_state(data_dir, st)
 
         last_flush = [time.monotonic()]
+
+        def _flush_logs() -> None:
+            job["logs"] = list(log_buf)
+            st["last_job"] = job
+            save_tls_state(data_dir, st)
+            last_flush[0] = time.monotonic()
 
         def _emit(line: str, *, force_flush: bool = False) -> None:
             safe = redact_acme_line(line, ali_key=ali_key, ali_secret=ali_secret)
@@ -574,11 +665,8 @@ def run_acme_certificate_job(
                     log_callback(f"[acme] {safe}")
                 except Exception:
                     pass
-            now = time.monotonic()
-            if force_flush or (now - last_flush[0]) >= 1.5:
-                last_flush[0] = now
-                st["last_job"] = job
-                save_tls_state(data_dir, st)
+            if force_flush or (time.monotonic() - last_flush[0]) >= 1.5:
+                _flush_logs()
 
         # Credentials passed ONLY via subprocess env (never argv).
         env = dict(os.environ)
@@ -615,8 +703,9 @@ def run_acme_certificate_job(
             ["--register-account", "-m", effective_email, "--server", resolved_ca],
         )
         reg_rc = _run_step(reg_cmd, env=env, deadline=deadline, on_line=_emit)
+        _flush_logs()
         if reg_rc != 0:
-            _emit(f"Account registration exited with code {reg_rc} (continuing)")
+            _emit(f"Account registration exited with code {reg_rc} (continuing)", force_flush=True)
 
         # Step 2: Issue certificate via Alibaba Cloud DNS-01.
         issue_args = [
@@ -633,8 +722,16 @@ def run_acme_certificate_job(
             issue_args.append("--force")
         issue_cmd = _build_acme_cmd(acme_sh, acme_dir, issue_args)
         issue_rc = _run_step(issue_cmd, env=env, deadline=deadline, on_line=_emit)
+        _flush_logs()
         # acme.sh exit code 2 means cert already valid and not due for renewal (skip).
         if issue_rc != 0 and not (issue_rc == 2 and not force):
+            diag = _probe_alidns_zone(domain, ali_key, ali_secret)
+            if diag:
+                _emit(diag, force_flush=True)
+                raise RuntimeError(f"acme.sh --issue failed (exit {issue_rc}): {diag}")
+            tail = log_buf[-1] if log_buf else ""
+            if tail:
+                raise RuntimeError(f"acme.sh --issue failed (exit {issue_rc}): {tail}")
             raise RuntimeError(f"acme.sh --issue failed (exit {issue_rc})")
 
         # Step 3: Install to temp files, validate keypair, then atomically replace data/certs/.
@@ -655,6 +752,7 @@ def run_acme_certificate_job(
                 ],
             )
             install_rc = _run_step(install_cmd, env=env, deadline=deadline, on_line=_emit)
+            _flush_logs()
             if install_rc != 0:
                 raise RuntimeError(f"acme.sh --install-cert failed (exit {install_rc})")
 
@@ -672,8 +770,8 @@ def run_acme_certificate_job(
         ali_key, ali_secret, _ = parse_alidns_env(data_dir)
         err_msg = redact_acme_line(str(exc), ali_key=ali_key, ali_secret=ali_secret)
         try:
-            st = load_tls_state(data_dir)
-            job = dict(st.get("last_job") or _default_job())
+            st = st_ref if st_ref is not None else load_tls_state(data_dir)
+            job = job_ref if job_ref is not None else dict(st.get("last_job") or _default_job())
             job["state"] = "failed"
             job["action"] = action
             job["finished_at"] = _iso_now()
@@ -683,7 +781,7 @@ def run_acme_certificate_job(
                     log_callback(f"[acme] ERROR: {err_msg}")
                 except Exception:
                     pass
-            logs = list(job.get("logs") or [])
+            logs = list(log_buf) if job_ref is not None else list(job.get("logs") or [])
             logs.append(f"ERROR: {err_msg}")
             job["logs"] = logs[-MAX_JOB_LOG_LINES:]
             st["last_job"] = job
@@ -755,6 +853,10 @@ def start_acme_job_async(
         save_tls_state(data_dir, st)
         _active_data_dirs.add(data_key)
 
+    def _stdout_log(line: str) -> None:
+        sys.stdout.write(line + "\n")
+        sys.stdout.flush()
+
     def _worker() -> None:
         try:
             run_acme_certificate_job(
@@ -763,6 +865,7 @@ def start_acme_job_async(
                 wildcard=resolved_wildcard,
                 force=force,
                 action=action,
+                log_callback=_stdout_log,
                 _already_registered_active=True,
             )
         finally:
