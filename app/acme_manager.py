@@ -548,6 +548,15 @@ def _probe_alidns_zone(domain: str, ali_key: str, ali_secret: str) -> str:
     return ""
 
 
+def _pick_acme_error_line(lines: deque[str]) -> str:
+    """Return the most informative trailing acme.sh line, skipping boilerplate debug hints."""
+    for raw in reversed(lines):
+        if "Please add '--debug'" in raw or "See: https://github.com/acmesh-official/" in raw:
+            continue
+        return raw
+    return lines[-1] if lines else ""
+
+
 def _build_acme_cmd(acme_sh: Path, acme_home_dir: Path, args: list[str]) -> list[str]:
     prefix = [str(acme_sh)] if os.access(acme_sh, os.X_OK) else ["/bin/sh", str(acme_sh)]
     return [
@@ -729,7 +738,7 @@ def run_acme_certificate_job(
             if diag:
                 _emit(diag, force_flush=True)
                 raise RuntimeError(f"acme.sh --issue failed (exit {issue_rc}): {diag}")
-            tail = log_buf[-1] if log_buf else ""
+            tail = _pick_acme_error_line(log_buf)
             if tail:
                 raise RuntimeError(f"acme.sh --issue failed (exit {issue_rc}): {tail}")
             raise RuntimeError(f"acme.sh --issue failed (exit {issue_rc})")

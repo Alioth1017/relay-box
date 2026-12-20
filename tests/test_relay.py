@@ -1013,6 +1013,17 @@ sys.exit(0)
             persisted = acme_mod.load_tls_state(data_dir)["last_job"]
             self.assertTrue(any("Simulated DNS error detail" in ln for ln in persisted["logs"]))
 
+        from collections import deque
+
+        lines = deque(
+            [
+                "[Sun Dec 20 09:28:48 CST 2026] Error adding TXT record to domain: _acme-challenge.k.alio.wang",
+                "[Sun Dec 20 09:28:48 CST 2026] Please add '--debug' or '--log' to see more information.",
+                "[Sun Dec 20 09:28:48 CST 2026] See: https://github.com/acmesh-official/acme.sh/wiki/How-to-debug-acme.sh",
+            ]
+        )
+        self.assertIn("Error adding TXT record", acme_mod._pick_acme_error_line(lines))
+
     def test_probe_alidns_zone_parses_aliyun_errors(self) -> None:
         import io
         import urllib.error
