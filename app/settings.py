@@ -58,6 +58,20 @@ def curl_escape(val: str) -> str:
     return val.replace("\\", "\\\\").replace('"', '\\"').replace("\r", "").replace("\n", "")
 
 
+def format_url_host(host: str) -> str:
+    """Wrap bare IPv6 literals in brackets for valid URI authority formatting."""
+    clean = str(host or "").strip()
+    if clean.startswith("[") and clean.endswith("]"):
+        return clean
+    try:
+        ip_obj = ipaddress.ip_address(clean)
+        if isinstance(ip_obj, ipaddress.IPv6Address):
+            return f"[{clean}]"
+    except ValueError:
+        pass
+    return clean
+
+
 def validate_proxy_url(proxy_url: str, label: str = "fetch_proxy") -> str:
     """Validate an optional HTTP(S) or SOCKS5(H) proxy URL."""
     val = str(proxy_url or "").strip()
@@ -178,11 +192,17 @@ def get_log_file() -> Path:
     return get_runtime_dir() / "relay.log"
 
 
-def _parse_port(value: Any, label: str) -> int:
+def _parse_int(value: Any, label: str) -> int:
+    if isinstance(value, (bool, float)):
+        raise ValueError(f"{label} must be an integer, got {value!r}")
     try:
-        port = int(value)
+        return int(value)
     except (TypeError, ValueError) as exc:
-        raise ValueError(f"{label} must be a valid integer port, got {value!r}") from exc
+        raise ValueError(f"{label} must be an integer, got {value!r}") from exc
+
+
+def _parse_port(value: Any, label: str) -> int:
+    port = _parse_int(value, label)
     if not (1 <= port <= 65535):
         raise ValueError(f"{label} must be between 1 and 65535, got {port}")
     return port
@@ -359,10 +379,10 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
     if not any(r["enabled"] for r in regions):
         raise ValueError(f"{source_label} must have at least one enabled region")
 
-    sync_interval = int(raw.get("sync_interval_minutes", 60))
+    sync_interval = _parse_int(raw.get("sync_interval_minutes", 60), "sync_interval_minutes")
     if sync_interval < 0:
         raise ValueError("sync_interval_minutes must be >= 0")
-    fetch_timeout = int(raw.get("fetch_timeout_seconds", 15))
+    fetch_timeout = _parse_int(raw.get("fetch_timeout_seconds", 15), "fetch_timeout_seconds")
     if not (1 <= fetch_timeout <= 120):
         raise ValueError("fetch_timeout_seconds must be between 1 and 120")
     fetch_proxy = validate_proxy_url(str(raw.get("fetch_proxy") or "").strip(), "fetch_proxy")

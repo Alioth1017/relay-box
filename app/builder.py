@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import copy
+import fcntl
 import hashlib
 import json
 import os
@@ -13,6 +15,7 @@ import shutil
 import string
 import subprocess
 import tempfile
+import threading
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,11 +24,50 @@ from urllib.parse import quote, urlencode
 
 from app.fetcher import fetch_region_nodes
 from app.parsers.models import ParsedNode
-from app.settings import load_settings
+from app.settings import format_url_host, load_settings
 
 PUBLIC_INBOUND_TAG = "in-vless-public"
 SUB_ID_RE = re.compile(r"^sub_[a-f0-9]{8}$")
 _TOKEN_ALPHABET = string.ascii_letters + string.digits
+SYNC_LOCK_FILENAME = ".sync.lock"
+_sync_tls = threading.local()
+
+
+@contextlib.contextmanager
+def sync_lock(data_dir: Path):
+    """Cross-process exclusive lock (reentrant per thread) guarding config & subscription mutations."""
+    key = str(data_dir.resolve())
+    depths: dict[str, int] = getattr(_sync_tls, "depths", {})
+    if depths.get(key, 0) > 0:
+        depths[key] += 1
+        _sync_tls.depths = depths
+        try:
+            yield
+        finally:
+            depths[key] -= 1
+        return
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = data_dir / SYNC_LOCK_FILENAME
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(lock_path, flags, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        depths[key] = 1
+        _sync_tls.depths = depths
+        try:
+            yield
+        finally:
+            depths[key] -= 1
+            if depths[key] <= 0:
+                depths.pop(key, None)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+    finally:
+        os.close(fd)
 
 
 def generate_sub_token(length: int = 32) -> str:
@@ -174,12 +216,16 @@ def generate_reality_keypair(sing_box_bin: Path) -> tuple[str, str]:
     """Generate a Reality X25519 keypair via sing-box CLI."""
     if not sing_box_bin.exists():
         raise FileNotFoundError(f"sing-box binary not found: {sing_box_bin}")
-    proc = subprocess.run(
-        [str(sing_box_bin), "generate", "reality-keypair"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            [str(sing_box_bin), "generate", "reality-keypair"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("sing-box generate reality-keypair timed out after 15s") from exc
     if proc.returncode != 0:
         raise RuntimeError(f"sing-box generate reality-keypair failed: {proc.stderr}")
 
@@ -475,8 +521,9 @@ def generate_subscription_files(
         }
     )
 
+    url_host = format_url_host(domain)
     links = [
-        f"vless://{users_map[name]}@{domain}:{port}?{query}#{quote(remark_map[name])}"
+        f"vless://{users_map[name]}@{url_host}:{port}?{query}#{quote(remark_map[name])}"
         for name in user_order
     ]
     plain_text = "\n".join(links) + "\n"
@@ -690,8 +737,9 @@ def write_subscription_bundle(
             "type": "tcp",
         }
     )
+    url_host = format_url_host(domain)
     links = [
-        f"vless://{users_map[name]}@{domain}:{port}?{query}#{quote(remark_map[name])}"
+        f"vless://{users_map[name]}@{url_host}:{port}?{query}#{quote(remark_map[name])}"
         for name in filtered_order
     ]
     plain_text = ("\n".join(links) + "\n") if links else ""
@@ -742,12 +790,16 @@ def validate_and_write_config(
         os.chmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(serialized)
-        proc = subprocess.run(
-            [str(sing_box_bin), "check", "-c", str(tmp_path)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        try:
+            proc = subprocess.run(
+                [str(sing_box_bin), "check", "-c", str(tmp_path)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("sing-box check timed out after 30s") from exc
         if proc.returncode != 0:
             raise RuntimeError(
                 f"sing-box check failed (exit {proc.returncode}):\n{proc.stdout}{proc.stderr}"
@@ -781,99 +833,100 @@ def sync_once(
     cache_dir = data_dir / "cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
 
-    settings = load_settings(settings_path)
-    all_regions: list[dict[str, Any]] = settings["regions"]
-    regions = [r for r in all_regions if r.get("enabled", True)]
-    if not regions:
-        raise ValueError("settings.json must have at least one enabled region")
-    user_order = ["auto", *(str(r["tag"]) for r in regions)]
+    with sync_lock(data_dir):
+        settings = load_settings(settings_path)
+        all_regions: list[dict[str, Any]] = settings["regions"]
+        regions = [r for r in all_regions if r.get("enabled", True)]
+        if not regions:
+            raise ValueError("settings.json must have at least one enabled region")
+        user_order = ["auto", *(str(r["tag"]) for r in regions)]
 
-    users = load_or_create_auth(auth_path)
+        users = load_or_create_auth(auth_path)
 
-    selected_nodes: dict[str, ParsedNode] = {}
-    cache_fallback_tags: list[str] = []
-    url_memo: dict[str, list[ParsedNode]] = {}
+        selected_nodes: dict[str, ParsedNode] = {}
+        cache_fallback_tags: list[str] = []
+        url_memo: dict[str, list[ParsedNode]] = {}
 
-    for region in regions:
-        tag = str(region["tag"])
-        nodes, used_cache = fetch_region_nodes(
-            tag=tag,
-            sub_url=str(region["sub_url"]),
-            cache_dir=cache_dir,
-            timeout=int(settings["fetch_timeout_seconds"]),
-            user_agent=str(settings["fetch_user_agent"]),
-            proxy_url=str(settings["fetch_proxy"]),
-            url_memo=url_memo,
+        for region in regions:
+            tag = str(region["tag"])
+            nodes, used_cache = fetch_region_nodes(
+                tag=tag,
+                sub_url=str(region["sub_url"]),
+                cache_dir=cache_dir,
+                timeout=int(settings["fetch_timeout_seconds"]),
+                user_agent=str(settings["fetch_user_agent"]),
+                proxy_url=str(settings["fetch_proxy"]),
+                url_memo=url_memo,
+            )
+            if used_cache:
+                if strict_tags and tag in strict_tags:
+                    raise RuntimeError(
+                        f"无法拉取地区 '{tag}' 的新订阅链接，请先检查链接有效性后再保存"
+                    )
+                cache_fallback_tags.append(tag)
+            selected_nodes[tag] = select_node_for_region(nodes, region)
+
+        # Only mutate/create public_inbound.json after all subscriptions fetch and select cleanly.
+        public_cfg = load_or_create_public_inbound(public_path, sing_box_bin, settings, user_order)
+        config = build_config(users, selected_nodes, public_cfg, regions, settings, user_order)
+        changed = validate_and_write_config(config, config_path, sing_box_bin)
+        sub_path, share_links_path, sub_clash_path, sub_singbox_path = write_subscription_bundle(
+            data_dir, public_cfg, regions, settings, include_auto=True
         )
-        if used_cache:
-            if strict_tags and tag in strict_tags:
-                raise RuntimeError(
-                    f"无法拉取地区 '{tag}' 的新订阅链接，请先检查链接有效性后再保存"
-                )
-            cache_fallback_tags.append(tag)
-        selected_nodes[tag] = select_node_for_region(nodes, region)
 
-    # Only mutate/create public_inbound.json after all subscriptions fetch and select cleanly.
-    public_cfg = load_or_create_public_inbound(public_path, sing_box_bin, settings, user_order)
-    config = build_config(users, selected_nodes, public_cfg, regions, settings, user_order)
-    changed = validate_and_write_config(config, config_path, sing_box_bin)
-    sub_path, share_links_path, sub_clash_path, sub_singbox_path = write_subscription_bundle(
-        data_dir, public_cfg, regions, settings, include_auto=True
-    )
+        # Render custom downstream subscriptions and prune disabled/orphan directories.
+        subs_root = data_dir / "subs"
+        regions_by_tag = {str(r["tag"]): r for r in regions}
+        active_sub_ids: set[str] = set()
+        for sub in public_cfg.get("subscriptions") or []:
+            if not isinstance(sub, dict) or not sub.get("enabled", True):
+                continue
+            sub_id = str(sub.get("id") or "")
+            if not SUB_ID_RE.match(sub_id):
+                continue
+            include_auto = bool(sub.get("include_auto", False))
+            sub_regions = [
+                regions_by_tag[str(t)]
+                for t in (sub.get("regions") or [])
+                if str(t) in regions_by_tag
+            ]
+            if not include_auto and not sub_regions:
+                shutil.rmtree(subs_root / sub_id, ignore_errors=True)
+                continue
+            subs_root.mkdir(parents=True, exist_ok=True)
+            os.chmod(subs_root, 0o700)
+            sub_dir = subs_root / sub_id
+            sub_dir.mkdir(parents=True, exist_ok=True)
+            os.chmod(sub_dir, 0o700)
+            write_subscription_bundle(
+                sub_dir,
+                public_cfg,
+                sub_regions,
+                settings,
+                include_auto=include_auto,
+                users_override=sub.get("users") if isinstance(sub.get("users"), dict) else {},
+            )
+            active_sub_ids.add(sub_id)
+        if subs_root.is_dir():
+            for entry in subs_root.iterdir():
+                if entry.is_dir() and entry.name not in active_sub_ids:
+                    shutil.rmtree(entry, ignore_errors=True)
 
-    # Render custom downstream subscriptions and prune disabled/orphan directories.
-    subs_root = data_dir / "subs"
-    regions_by_tag = {str(r["tag"]): r for r in regions}
-    active_sub_ids: set[str] = set()
-    for sub in public_cfg.get("subscriptions") or []:
-        if not isinstance(sub, dict) or not sub.get("enabled", True):
-            continue
-        sub_id = str(sub.get("id") or "")
-        if not SUB_ID_RE.match(sub_id):
-            continue
-        include_auto = bool(sub.get("include_auto", False))
-        sub_regions = [
-            regions_by_tag[str(t)]
-            for t in (sub.get("regions") or [])
-            if str(t) in regions_by_tag
-        ]
-        if not include_auto and not sub_regions:
-            shutil.rmtree(subs_root / sub_id, ignore_errors=True)
-            continue
-        subs_root.mkdir(parents=True, exist_ok=True)
-        os.chmod(subs_root, 0o700)
-        sub_dir = subs_root / sub_id
-        sub_dir.mkdir(parents=True, exist_ok=True)
-        os.chmod(sub_dir, 0o700)
-        write_subscription_bundle(
-            sub_dir,
-            public_cfg,
-            sub_regions,
-            settings,
-            include_auto=include_auto,
-            users_override=sub.get("users") if isinstance(sub.get("users"), dict) else {},
+        return SyncResult(
+            changed=changed,
+            config_path=config_path,
+            sub_path=sub_path,
+            share_links_path=share_links_path,
+            users=users,
+            selected_nodes=selected_nodes,
+            cache_fallback_tags=cache_fallback_tags,
+            public_cfg=public_cfg,
+            regions=regions,
+            settings=settings,
+            user_order=user_order,
+            sub_clash_path=sub_clash_path,
+            sub_singbox_path=sub_singbox_path,
         )
-        active_sub_ids.add(sub_id)
-    if subs_root.is_dir():
-        for entry in subs_root.iterdir():
-            if entry.is_dir() and entry.name not in active_sub_ids:
-                shutil.rmtree(entry, ignore_errors=True)
-
-    return SyncResult(
-        changed=changed,
-        config_path=config_path,
-        sub_path=sub_path,
-        share_links_path=share_links_path,
-        users=users,
-        selected_nodes=selected_nodes,
-        cache_fallback_tags=cache_fallback_tags,
-        public_cfg=public_cfg,
-        regions=regions,
-        settings=settings,
-        user_order=user_order,
-        sub_clash_path=sub_clash_path,
-        sub_singbox_path=sub_singbox_path,
-    )
 
 
 def print_summary(result: SyncResult) -> None:

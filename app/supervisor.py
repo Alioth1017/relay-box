@@ -365,12 +365,19 @@ def main() -> int:
         logger=logger,
     )
 
+    last_state_json: str | None = None
+
     def _flush_state() -> None:
+        nonlocal last_state_json
         with state_lock:
             state["sing_box_pid"] = sing_box_proc.pid
             state["sub_server_pid"] = sub_server_proc.pid
             state["admin_server_pid"] = admin_server_proc.pid if admin_enabled else None
+            serialized = json.dumps(state, sort_keys=True, ensure_ascii=False)
+            if serialized == last_state_json:
+                return
             _write_state(dict(state))
+            last_state_json = serialized
 
     def _run_sync_and_maybe_reload() -> None:
         nonlocal sync_interval_min
@@ -408,14 +415,25 @@ def main() -> int:
                         _run_sync_and_maybe_reload()
                 continue
 
-            deadline = time.monotonic() + (interval * 60.0)
-            while not stop_event.is_set() and time.monotonic() < deadline:
+            cycle_start = time.monotonic()
+            triggered = False
+            while not stop_event.is_set():
+                with state_lock:
+                    cur_interval = sync_interval_min
+                    cur_setup = bool(state["setup_mode"])
+                if cur_setup or cur_interval <= 0:
+                    break
+                if (time.monotonic() - cycle_start) >= (cur_interval * 60.0):
+                    triggered = True
+                    break
                 if resync_event.wait(timeout=1.0):
                     resync_event.clear()
+                    triggered = True
                     break
             if stop_event.is_set():
                 break
-            _run_sync_and_maybe_reload()
+            if triggered:
+                _run_sync_and_maybe_reload()
 
     def _tls_renew_loop() -> None:
         # Delay initial check so startup sync and admin console settle first.

@@ -14,6 +14,7 @@ from app.parsers.models import (
     normalize_protocol,
     parse_bandwidth_mbps,
     split_csv,
+    strip_ctrl_chars,
 )
 
 
@@ -106,10 +107,10 @@ def _convert_clash_proxy(proxy: dict[str, Any]) -> ParsedNode | None:
             "password": password,
             "tls": tls_cfg,
         }
-        obfs = str(proxy.get("obfs") or "").strip()
+        obfs = strip_ctrl_chars(str(proxy.get("obfs") or "")).strip()
         if obfs and obfs.lower() != "none":
             obfs_cfg: dict[str, Any] = {"type": obfs}
-            obfs_pw = str(proxy.get("obfs-password") or "")
+            obfs_pw = strip_ctrl_chars(str(proxy.get("obfs-password") or ""))
             if obfs_pw:
                 obfs_cfg["password"] = obfs_pw
             outbound["obfs"] = obfs_cfg
@@ -197,14 +198,16 @@ def _convert_clash_proxy(proxy: dict[str, Any]) -> ParsedNode | None:
             "method": method,
             "password": password,
         }
-        plugin = str(proxy.get("plugin") or "").strip()
+        plugin = strip_ctrl_chars(str(proxy.get("plugin") or "")).strip()
         if plugin and plugin.lower() in ALLOWED_SS_PLUGINS:
             outbound["plugin"] = plugin
             plugin_opts = proxy.get("plugin-opts")
-            if isinstance(plugin_opts, str) and plugin_opts.strip():
-                outbound["plugin_opts"] = plugin_opts.strip()
+            if isinstance(plugin_opts, str):
+                clean_opts = strip_ctrl_chars(plugin_opts).strip()
+                if clean_opts:
+                    outbound["plugin_opts"] = clean_opts
             elif isinstance(plugin_opts, dict) and plugin_opts:
-                outbound["plugin_opts"] = _format_ss_plugin_opts(plugin, plugin_opts)
+                outbound["plugin_opts"] = strip_ctrl_chars(_format_ss_plugin_opts(plugin, plugin_opts))
         return ParsedNode(protocol="shadowsocks", remark=remark, outbound=outbound)
 
     return None
@@ -249,9 +252,9 @@ def _build_clash_transport(proxy: dict[str, Any]) -> dict[str, Any] | None:
                 ed = int(opts["max-early-data"])
                 if ed > 0:
                     transport["max_early_data"] = ed
-                    transport["early_data_header_name"] = str(
-                        opts.get("early-data-header-name") or "Sec-WebSocket-Protocol"
-                    )
+                    transport["early_data_header_name"] = strip_ctrl_chars(
+                        str(opts.get("early-data-header-name") or "Sec-WebSocket-Protocol")
+                    ).strip() or "Sec-WebSocket-Protocol"
             except (TypeError, ValueError):
                 pass
         return transport

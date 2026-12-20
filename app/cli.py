@@ -20,6 +20,7 @@ from app.admin_auth import clear_admin_lockout
 from app.builder import print_summary, sync_once
 from app.settings import (
     curl_escape,
+    format_url_host,
     get_admin_enabled,
     get_admin_port,
     get_data_dir,
@@ -146,13 +147,20 @@ def run_doctor_checks(
     # Step 1: sing-box config check
     step1_name = _msg("sing-box 配置语法校验", "sing-box config syntax check")
     if sing_box_bin.exists() and config_path.is_file():
-        proc = subprocess.run(
-            [str(sing_box_bin), "check", "-c", str(config_path)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proc.returncode == 0:
+        try:
+            proc = subprocess.run(
+                [str(sing_box_bin), "check", "-c", str(config_path)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            step1_rc = proc.returncode
+            step1_err = (proc.stderr or proc.stdout).strip() or f"exit {proc.returncode}"
+        except subprocess.TimeoutExpired:
+            step1_rc = -1
+            step1_err = _msg("sing-box check 超时（15s）", "sing-box check timed out (15s)")
+        if step1_rc == 0:
             checks.append(
                 {
                     "step": 1,
@@ -167,7 +175,7 @@ def run_doctor_checks(
                     "step": 1,
                     "name": step1_name,
                     "status": "fail",
-                    "detail": (proc.stderr or proc.stdout).strip() or f"exit {proc.returncode}",
+                    "detail": step1_err,
                 }
             )
     else:
@@ -218,27 +226,36 @@ def run_doctor_checks(
     scheme = "https" if is_sub_https_active(data_dir) else "http"
     if has_certs:
         cert_path = data_dir / "certs" / "fullchain.pem"
-        proc = subprocess.run(
-            ["openssl", "x509", "-in", str(cert_path), "-noout", "-checkend", "86400"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proc.returncode == 0:
-            end_proc = subprocess.run(
-                ["openssl", "x509", "-in", str(cert_path), "-noout", "-enddate"],
+        try:
+            proc = subprocess.run(
+                ["openssl", "x509", "-in", str(cert_path), "-noout", "-checkend", "86400"],
                 capture_output=True,
                 text=True,
+                timeout=10,
                 check=False,
             )
+        except subprocess.TimeoutExpired:
+            proc = None
+        if proc is not None and proc.returncode == 0:
+            try:
+                end_proc = subprocess.run(
+                    ["openssl", "x509", "-in", str(cert_path), "-noout", "-enddate"],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+                end_text = end_proc.stdout.strip()
+            except subprocess.TimeoutExpired:
+                end_text = ""
             checks.append(
                 {
                     "step": 3,
                     "name": step3_name,
                     "status": "ok",
                     "detail": _msg(
-                        f"有效期超过 24 小时 ({end_proc.stdout.strip()})",
-                        f"Valid for more than 24 hours ({end_proc.stdout.strip()})",
+                        f"有效期超过 24 小时 ({end_text})",
+                        f"Valid for more than 24 hours ({end_text})",
                     ),
                 }
             )
@@ -311,22 +328,27 @@ def run_doctor_checks(
 
     # Step 5: Unauthenticated SOCKS5 rejection
     step5_name = _msg("局域网未鉴权拦截", "Unauthenticated LAN proxy rejection")
-    unauth = subprocess.run(
-        [
-            "curl",
-            "-4",
-            "-sS",
-            "--max-time",
-            "5",
-            "-x",
-            f"socks5h://127.0.0.1:{auto_port}",
-            "https://ifconfig.me",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if unauth.returncode == 0:
+    try:
+        unauth = subprocess.run(
+            [
+                "curl",
+                "-4",
+                "-sS",
+                "--max-time",
+                "5",
+                "-x",
+                f"socks5h://127.0.0.1:{auto_port}",
+                "https://ifconfig.me",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        unauth_ok = unauth.returncode == 0
+    except subprocess.TimeoutExpired:
+        unauth_ok = False
+    if unauth_ok:
         checks.append(
             {
                 "step": 5,
@@ -370,14 +392,17 @@ def run_doctor_checks(
                 f'proxy-user = "{curl_escape(f"{raw_user}:{raw_pass}")}"',
                 f'url = "{curl_escape(ep)}"',
             ]
-            proc = subprocess.run(
-                ["curl", "-K", "-"],
-                input="\n".join(cfg_lines) + "\n",
-                capture_output=True,
-                text=True,
-                timeout=20,
-                check=False,
-            )
+            try:
+                proc = subprocess.run(
+                    ["curl", "-K", "-"],
+                    input="\n".join(cfg_lines) + "\n",
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                continue
             if proc.returncode == 0 and proc.stdout.strip():
                 egress_ip = proc.stdout.strip()
                 used_ep = ep
@@ -498,17 +523,21 @@ def cmd_status(args: argparse.Namespace) -> int:
     print("=== TLS Certificate ===")
     cert_path = data_dir / "certs" / "fullchain.pem"
     if _has_tls_certs(data_dir):
-        proc = subprocess.run(
-            ["openssl", "x509", "-in", str(cert_path), "-noout", "-subject", "-dates"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proc.returncode == 0:
-            for line in proc.stdout.splitlines():
-                print(f"  {line}")
-        else:
-            print(f"  Error reading cert: {proc.stderr.strip()}")
+        try:
+            proc = subprocess.run(
+                ["openssl", "x509", "-in", str(cert_path), "-noout", "-subject", "-dates"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            if proc.returncode == 0:
+                for line in proc.stdout.splitlines():
+                    print(f"  {line}")
+            else:
+                print(f"  Error reading cert: {proc.stderr.strip()}")
+        except subprocess.TimeoutExpired:
+            print("  Error reading cert: openssl timed out after 10s")
     else:
         print("  Not installed (subscription server running in HTTP mode)")
 
@@ -517,7 +546,9 @@ def cmd_status(args: argparse.Namespace) -> int:
         pub = json.loads(pub_path.read_text(encoding="utf-8"))
         scheme = "https" if is_sub_https_active(data_dir) else "http"
         print("=== Subscription URL ===")
-        print(f"  Public: {scheme}://{pub['domain']}:{pub['sub_port']}/sub/{pub['sub_token']}")
+        print(
+            f"  Public: {scheme}://{format_url_host(pub['domain'])}:{pub['sub_port']}/sub/{pub['sub_token']}"
+        )
         auth_path = data_dir / "auth.json"
         if auth_path.is_file():
             users = json.loads(auth_path.read_text(encoding="utf-8")).get("users", [])

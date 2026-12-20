@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import os
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import urllib.request
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit
@@ -33,6 +36,7 @@ _METADATA_IPS = {
     ipaddress.ip_address("fd00:ec2::254"),
 }
 SENSITIVE_DATA_FILES = {
+    ".sync.lock",
     "admin.json",
     "admin_lockout.json",
     "admin_password.txt",
@@ -144,6 +148,74 @@ def _read_local_sub_file(file_path: Path, *, allowed_file_root: Path | None) -> 
     return resolved.read_text(encoding="utf-8")
 
 
+def _run_curl_bounded(cfg_data: str, *, max_bytes: int, timeout: float) -> tuple[int, bytes, str]:
+    """Run curl -K - while bounding stdout size incrementally and enforcing a wall deadline."""
+    proc = subprocess.Popen(
+        ["curl", "-K", "-"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    timed_out = False
+
+    def _kill_on_timeout() -> None:
+        nonlocal timed_out
+        timed_out = True
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+    timer = threading.Timer(max(1.0, timeout), _kill_on_timeout)
+    timer.daemon = True
+    timer.start()
+    try:
+        if proc.stdin is not None:
+            try:
+                proc.stdin.write(cfg_data.encode("utf-8"))
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
+        buf = bytearray()
+        if proc.stdout is not None:
+            while True:
+                chunk = proc.stdout.read(65536)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                if len(buf) > max_bytes:
+                    timer.cancel()
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                    try:
+                        proc.wait(timeout=2.0)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+                    raise ValueError(f"Subscription response exceeds size limit ({max_bytes} bytes)")
+        err_bytes = proc.stderr.read(65536) if proc.stderr is not None else b""
+        rc = proc.wait()
+        timer.cancel()
+        if timed_out:
+            raise TimeoutError("curl fetch timed out")
+        return rc, bytes(buf), err_bytes.decode("utf-8", errors="replace")
+    finally:
+        timer.cancel()
+        if proc.poll() is None:
+            try:
+                proc.kill()
+                proc.wait(timeout=2.0)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+
+
 def fetch_text(
     sub_url: str,
     *,
@@ -171,16 +243,20 @@ def fetch_text(
 
     if proxy_clean and proxy_clean.lower().startswith("socks"):
         current_url = url
+        deadline = time.monotonic() + max(1, int(timeout))
         with tempfile.TemporaryDirectory(prefix="relay-curl-") as tmp_dir:
             headers_path = Path(tmp_dir) / "headers.txt"
             for hop in range(MAX_REDIRECTS + 1):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(f"Subscription fetch timed out after {timeout}s")
                 if headers_path.exists():
                     headers_path.unlink(missing_ok=True)
                 cfg_lines = [
                     "silent",
                     "show-error",
                     'proto = "=http,https"',
-                    f"max-time = {int(timeout)}",
+                    f"max-time = {max(1, math.ceil(remaining))}",
                     f"max-filesize = {int(MAX_SUB_BYTES)}",
                     f'dump-header = "{curl_escape(str(headers_path))}"',
                     f'user-agent = "{curl_escape(user_agent)}"',
@@ -188,17 +264,14 @@ def fetch_text(
                     f'url = "{curl_escape(current_url)}"',
                 ]
                 cfg_data = "\n".join(cfg_lines) + "\n"
-                proc = subprocess.run(
-                    ["curl", "-K", "-"],
-                    input=cfg_data,
-                    capture_output=True,
-                    text=True,
-                    timeout=max(5, int(timeout) + 5),
-                    check=False,
+                rc, stdout_bytes, stderr_text = _run_curl_bounded(
+                    cfg_data,
+                    max_bytes=MAX_SUB_BYTES,
+                    timeout=remaining + 3.0,
                 )
-                if proc.returncode != 0:
-                    err_detail = redact_sensitive_text(proc.stderr.strip())
-                    raise RuntimeError(f"curl fetch failed (exit {proc.returncode}): {err_detail}")
+                if rc != 0:
+                    err_detail = redact_sensitive_text(stderr_text.strip())
+                    raise RuntimeError(f"curl fetch failed (exit {rc}): {err_detail}")
 
                 status = 0
                 location = ""
@@ -229,9 +302,7 @@ def fetch_text(
                     continue
                 if status >= 400:
                     raise RuntimeError(f"curl fetch failed (HTTP {status})")
-                if len(proc.stdout.encode("utf-8")) > MAX_SUB_BYTES:
-                    raise ValueError(f"Subscription response exceeds size limit ({MAX_SUB_BYTES} bytes)")
-                return proc.stdout
+                return stdout_bytes.decode("utf-8", errors="replace")
         raise ValueError(f"Too many HTTP redirects (>{MAX_REDIRECTS})")
 
     handlers: list[urllib.request.BaseHandler] = [_SafeRedirectHandler(has_proxy=bool(proxy_clean))]

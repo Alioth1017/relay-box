@@ -8,14 +8,21 @@ ENV_EXAMPLE="${REPO_DIR}/data/baremetal.env.example"
 VENV_DIR="${VENV_DIR:-${REPO_DIR}/.venv}"
 
 if [[ -f "${ENV_FILE}" ]]; then
-  env_mode="$(python3 - "${ENV_FILE}" <<'PY'
+  env_mode=""
+  if command -v python3 >/dev/null 2>&1; then
+    env_mode="$(python3 - "${ENV_FILE}" <<'PY'
 import os, stat, sys
-p = sys.argv[1]
-st = os.stat(p)
+st = os.stat(sys.argv[1])
 if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
     print("insecure")
 PY
 )"
+  else
+    oct_mode="$(stat -L -f '%Lp' "${ENV_FILE}" 2>/dev/null || stat -L -c '%a' "${ENV_FILE}" 2>/dev/null || true)"
+    if [[ "${oct_mode}" =~ [2367][0-7]$ ]] || [[ "${oct_mode}" =~ [2367]$ ]]; then
+      env_mode="insecure"
+    fi
+  fi
   if [[ "${env_mode}" == "insecure" ]]; then
     echo "Error: ${ENV_FILE} is group- or world-writable; run: chmod 600 '${ENV_FILE}'" >&2
     exit 1
@@ -58,10 +65,11 @@ Commands:
   start                Start installed service
   stop                 Stop installed service
   restart              Restart installed service
-  sync [args...]       Run `app.cli sync` (supports --reload, --force-reload, --no-reload)
+  sync [args...]       Run `app.cli sync` (supports --no-reload, --force-reload)
   status               Run `app.cli status`
   doctor               Run `app.cli doctor`
   healthcheck          Run `app.cli healthcheck`
+  unlock-admin         Clear persisted Web Admin login lockout state
   logs [lines]         Tail runtime relay.log (default: 100 lines)
 EOF
 }
@@ -420,7 +428,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory="${REPO_DIR}"
+WorkingDirectory=${REPO_DIR}
 ExecStart="${REPO_DIR}/scripts/baremetal.sh" run
 NoNewPrivileges=true
 UMask=0077
@@ -544,7 +552,7 @@ main() {
     install-service) cmd_install_service ;;
     uninstall-service) cmd_uninstall_service ;;
     start|stop|restart) cmd_service_action "${cmd}" ;;
-    sync|status|doctor|healthcheck) cmd_cli "${cmd}" "$@" ;;
+    sync|status|doctor|healthcheck|unlock-admin) cmd_cli "${cmd}" "$@" ;;
     logs) cmd_logs "$@" ;;
     -h|--help|help) usage ;;
     *)

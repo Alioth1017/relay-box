@@ -15,6 +15,7 @@ from app.parsers.models import (
     is_truthy,
     parse_bandwidth_mbps,
     split_csv,
+    strip_ctrl_chars,
 )
 
 SUPPORTED_URI_SCHEMES = (
@@ -168,8 +169,8 @@ def _parse_hysteria2(line: str) -> ParsedNode:
         "password": password,
         "tls": tls_cfg,
     }
-    obfs_type = _qs_first(qs, "obfs")
-    obfs_password = unquote(_qs_first(qs, "obfs-password", "obfs_password"))
+    obfs_type = strip_ctrl_chars(_qs_first(qs, "obfs")).strip()
+    obfs_password = strip_ctrl_chars(unquote(_qs_first(qs, "obfs-password", "obfs_password")))
     if obfs_type and obfs_type.lower() != "none":
         obfs_cfg: dict[str, Any] = {"type": obfs_type}
         if obfs_password:
@@ -380,8 +381,9 @@ def _parse_shadowsocks(line: str) -> ParsedNode:
             clean_name = plugin_name.strip()
             if clean_name.lower() in ALLOWED_SS_PLUGINS:
                 outbound["plugin"] = clean_name
-                if plugin_opts.strip():
-                    outbound["plugin_opts"] = plugin_opts.strip()
+                clean_opts = strip_ctrl_chars(plugin_opts).strip()
+                if clean_opts:
+                    outbound["plugin_opts"] = clean_opts
         else:
             clean_name = plugin_raw.strip()
             if clean_name.lower() in ALLOWED_SS_PLUGINS:

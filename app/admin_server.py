@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hmac
 import ipaddress
 import json
@@ -46,6 +47,7 @@ from app.admin_auth import (
     ADMIN_LOCKOUT_FILE,
     SESSION_TTL_SECONDS,
     LoginRateLimiter,
+    acquire_auth_slot,
     change_admin_password,
     ensure_admin_credentials,
     get_password_source,
@@ -58,6 +60,7 @@ from app.builder import (
     generate_reality_keypair,
     generate_sub_token,
     select_node_for_region,
+    sync_lock,
     sync_once,
     write_secure_file,
 )
@@ -74,6 +77,7 @@ from app.settings import (
     _validate_hostname,
     curl_escape,
     default_settings_template,
+    format_url_host,
     get_admin_host,
     get_admin_port,
     get_data_dir,
@@ -404,6 +408,12 @@ class AdminState:
             self.data_dir / "config.json"
         ).is_file()
 
+    @contextlib.contextmanager
+    def mutation_guard(self):
+        """Hold both in-process mutation lock and cross-process sync lock."""
+        with self.mutation_lock, sync_lock(self.data_dir):
+            yield
+
 
 def make_admin_handler(state: AdminState):
     class AdminHandler(BaseHTTPRequestHandler):
@@ -553,6 +563,13 @@ def make_admin_handler(state: AdminState):
                                 ]
                         except Exception:
                             pass
+                else:
+                    blocked, retry_after, scope = state.rate_limiter.check_block(
+                        self.client_address[0]
+                    )
+                    if blocked:
+                        resp["retry_after"] = retry_after
+                        resp["locked_scope"] = scope
                 self._send_json(200, resp, extra_headers=extra_headers)
                 return
 
@@ -715,8 +732,34 @@ def make_admin_handler(state: AdminState):
                 self._send_json(400, {"error": str(exc)})
                 return
             password = str(body.get("password") or "")
-            if not verify_password(state.data_dir, password):
-                info = state.rate_limiter.record_failure(client_ip)
+            info: dict[str, Any] = {}
+            ok = False
+            with acquire_auth_slot(timeout=2.0) as acquired:
+                if not acquired:
+                    self._send_json(
+                        429,
+                        {
+                            "error": self._msg(
+                                "认证请求过于频繁，请稍后再试",
+                                "Too many concurrent authentication attempts; please retry shortly",
+                            ),
+                            "retry_after": 2,
+                            "locked_scope": "busy",
+                        },
+                        extra_headers=[("Retry-After", "2")],
+                    )
+                    return
+                blocked, retry_after, scope = state.rate_limiter.check_block(client_ip)
+                if blocked:
+                    self._send_rate_limited(retry_after, scope)
+                    return
+                ok = verify_password(state.data_dir, password, _acquire_slot=False)
+                if ok:
+                    state.rate_limiter.record_success(client_ip)
+                else:
+                    info = state.rate_limiter.record_failure(client_ip)
+
+            if not ok:
                 if info["locked"]:
                     sys.stdout.write(
                         f"[admin] Auth lockout triggered from {client_ip} "
@@ -759,7 +802,6 @@ def make_admin_handler(state: AdminState):
                         },
                     )
                 return
-            state.rate_limiter.record_success(client_ip)
             cookie_val, csrf_token = issue_session(state.session_secret, SESSION_TTL_SECONDS)
             cookie_header = (
                 f"{SESSION_COOKIE_NAME}={cookie_val}; HttpOnly; SameSite=Strict; "
@@ -926,7 +968,7 @@ def make_admin_handler(state: AdminState):
             raw_settings = body.get("settings") if isinstance(body.get("settings"), dict) else body
             validated = validate_settings_dict(raw_settings, source_label="settings payload")
 
-            with state.mutation_lock:
+            with state.mutation_guard():
                 settings_path = state.data_dir / "settings.json"
                 pub_path = state.data_dir / "public_inbound.json"
                 config_path = state.data_dir / "config.json"
@@ -1156,7 +1198,7 @@ def make_admin_handler(state: AdminState):
                 )
             body = self._read_json_body()
             force = bool(body.get("force_reload", False))
-            with state.mutation_lock:
+            with state.mutation_guard():
                 result = sync_once(state.data_dir, state.sing_box_bin)
                 reloaded = False
                 if result.changed or force:
@@ -1227,7 +1269,7 @@ def make_admin_handler(state: AdminState):
                 seen.add(u)
                 cleaned.append({"username": u, "password": p})
 
-            with state.mutation_lock:
+            with state.mutation_guard():
                 auth_path = state.data_dir / "auth.json"
                 had_old = auth_path.is_file()
                 old_text = auth_path.read_text(encoding="utf-8") if had_old else ""
@@ -1267,7 +1309,7 @@ def make_admin_handler(state: AdminState):
             pub: dict[str, Any],
             active_tags: set[str],
         ) -> dict[str, Any]:
-            base_url = f"{scheme}://{pub['domain']}:{pub['sub_port']}/sub/{token}"
+            base_url = f"{scheme}://{format_url_host(pub['domain'])}:{pub['sub_port']}/sub/{token}"
             urls = {
                 "v2rayn": base_url,
                 "clash": f"{base_url}?format=clash",
@@ -1495,7 +1537,7 @@ def make_admin_handler(state: AdminState):
             active_tags = {str(r["tag"]) for r in settings["regions"] if r.get("enabled", True)}
             name, enabled, include_auto, regions = self._validate_custom_sub_payload(body, all_region_tags)
 
-            with state.mutation_lock:
+            with state.mutation_guard():
                 pub = json.loads(pub_path.read_text(encoding="utf-8"))
                 old_text = pub_path.read_text(encoding="utf-8")
                 subs = pub.get("subscriptions") if isinstance(pub.get("subscriptions"), list) else []
@@ -1575,7 +1617,7 @@ def make_admin_handler(state: AdminState):
             all_region_tags = {str(r["tag"]) for r in settings["regions"]}
             active_tags = {str(r["tag"]) for r in settings["regions"] if r.get("enabled", True)}
 
-            with state.mutation_lock:
+            with state.mutation_guard():
                 pub = json.loads(pub_path.read_text(encoding="utf-8"))
                 old_text = pub_path.read_text(encoding="utf-8")
                 subs = pub.get("subscriptions") if isinstance(pub.get("subscriptions"), list) else []
@@ -1644,7 +1686,7 @@ def make_admin_handler(state: AdminState):
             if state.is_setup_mode():
                 raise ValueError(self._msg("尚未完成初始化配置", "Setup not complete yet"))
             pub_path = state.data_dir / "public_inbound.json"
-            with state.mutation_lock:
+            with state.mutation_guard():
                 pub = json.loads(pub_path.read_text(encoding="utf-8"))
                 old_text = pub_path.read_text(encoding="utf-8")
                 subs = pub.get("subscriptions") if isinstance(pub.get("subscriptions"), list) else []
@@ -1681,7 +1723,7 @@ def make_admin_handler(state: AdminState):
                     )
                 )
             pub_path = state.data_dir / "public_inbound.json"
-            with state.mutation_lock:
+            with state.mutation_guard():
                 pub = json.loads(pub_path.read_text(encoding="utf-8"))
                 old_text = pub_path.read_text(encoding="utf-8")
                 subs = pub.get("subscriptions") if isinstance(pub.get("subscriptions"), list) else []
@@ -1753,7 +1795,7 @@ def make_admin_handler(state: AdminState):
                 )
             body = self._read_json_body()
             target = str(body.get("target") or "").strip()
-            with state.mutation_lock:
+            with state.mutation_guard():
                 pub = json.loads(pub_path.read_text(encoding="utf-8"))
                 old_text = pub_path.read_text(encoding="utf-8")
 
@@ -1916,7 +1958,7 @@ def make_admin_handler(state: AdminState):
 
         def _handle_put_alidns(self) -> None:
             body = self._read_json_body()
-            with state.mutation_lock:
+            with state.mutation_guard():
                 env_path = state.data_dir / "alidns.env"
                 existing = _parse_env_file(env_path)
 
@@ -1972,7 +2014,7 @@ def make_admin_handler(state: AdminState):
                     )
                 )
 
-            with state.mutation_lock:
+            with state.mutation_guard():
                 certs_dir = state.data_dir / "certs"
                 certs_dir.mkdir(parents=True, exist_ok=True)
                 os.chmod(certs_dir, 0o700)
@@ -2057,10 +2099,42 @@ def make_admin_handler(state: AdminState):
             body = self._read_json_body()
             current_password = str(body.get("current_password") or "")
             new_password = str(body.get("new_password") or "")
-            try:
-                new_secret = change_admin_password(state.data_dir, current_password, new_password)
-            except PermissionError:
-                info = state.rate_limiter.record_failure(client_ip)
+            info: dict[str, Any] = {}
+            new_secret = ""
+            wrong_current = False
+            with acquire_auth_slot(timeout=2.0) as acquired:
+                if not acquired:
+                    self._send_json(
+                        429,
+                        {
+                            "error": self._msg(
+                                "认证请求过于频繁，请稍后再试",
+                                "Too many concurrent authentication attempts; please retry shortly",
+                            ),
+                            "retry_after": 2,
+                            "locked_scope": "busy",
+                        },
+                        extra_headers=[("Retry-After", "2")],
+                    )
+                    return
+                blocked, retry_after, scope = state.rate_limiter.check_block(client_ip)
+                if blocked:
+                    self._send_rate_limited(retry_after, scope)
+                    return
+                try:
+                    new_secret = change_admin_password(
+                        state.data_dir,
+                        current_password,
+                        new_password,
+                        _acquire_slot=False,
+                    )
+                except PermissionError:
+                    wrong_current = True
+                    info = state.rate_limiter.record_failure(client_ip)
+                else:
+                    state.rate_limiter.record_success(client_ip)
+
+            if wrong_current:
                 if info["locked"]:
                     sys.stdout.write(
                         f"[admin] Auth lockout triggered on password change from {client_ip} "
@@ -2103,7 +2177,6 @@ def make_admin_handler(state: AdminState):
                         },
                     )
                 return
-            state.rate_limiter.record_success(client_ip)
             state.session_secret = new_secret
             cookie_val, csrf_token = issue_session(state.session_secret, SESSION_TTL_SECONDS)
             cookie_header = (
@@ -2459,7 +2532,7 @@ def make_admin_handler(state: AdminState):
                     self._msg("备份中的 tls_prefs 无效", "Invalid tls_prefs in backup")
                 )
 
-            with state.mutation_lock:
+            with state.mutation_guard():
                 snapshot_names = (
                     "settings.json",
                     "auth.json",
@@ -2553,6 +2626,9 @@ def make_admin_handler(state: AdminState):
                         )
                     ) from exc
 
+                admin_https_active = self.server.set_admin_https(
+                    bool(load_tls_state(state.data_dir).get("admin_https", False))
+                )
                 reloaded = _signal_supervisor(signal.SIGUSR2)
                 self._send_json(
                     200,
@@ -2560,6 +2636,7 @@ def make_admin_handler(state: AdminState):
                         "ok": True,
                         "reloaded": reloaded,
                         "regions_count": len(result.regions),
+                        "admin_https_active": bool(admin_https_active),
                     },
                 )
 

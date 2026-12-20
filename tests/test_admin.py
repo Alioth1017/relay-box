@@ -289,6 +289,50 @@ class TestAdminServer(unittest.TestCase):
             with self.assertRaises(ValueError):
                 change_admin_password(self.data_dir, self.initial_pw, bad_pw)
 
+    def test_concurrent_login_burst_and_me_lockout_and_active_lock_retention(self) -> None:
+        # Active lock retention under eviction from many unlocked single-failure IPs
+        ev_limiter = LoginRateLimiter(
+            max_failures=2,
+            max_tracked_ips=3,
+            global_max_failures=100,
+            failure_delay_base=0.0,
+        )
+        ev_limiter.record_failure("192.0.2.1")
+        ev_limiter.record_failure("192.0.2.1")
+        self.assertTrue(ev_limiter.is_blocked("192.0.2.1"))
+        for idx in range(10):
+            ev_limiter.record_failure(f"192.0.2.{10 + idx}")
+        self.assertTrue(ev_limiter.is_blocked("192.0.2.1"))
+
+        # Concurrent login burst: strictly 5 x 401 and 7 x 429 (no TOCTOU bypass)
+        barrier = threading.Barrier(12)
+        statuses: list[int] = []
+        lock = threading.Lock()
+
+        def worker() -> None:
+            client = _AdminClient(self.client.base_url)
+            barrier.wait(timeout=5.0)
+            code, _, _ = client.request("POST", "/api/login", {"password": "wrong-burst-password"})
+            with lock:
+                statuses.append(code)
+
+        threads = [threading.Thread(target=worker) for _ in range(12)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=15.0)
+
+        self.assertEqual(len(statuses), 12)
+        self.assertEqual(statuses.count(401), 5, msg=f"Unexpected statuses: {statuses}")
+        self.assertEqual(statuses.count(429), 7, msg=f"Unexpected statuses: {statuses}")
+
+        # GET /api/me reports active lockout so page refresh keeps countdown UI
+        code, me, _ = self.client.request("GET", "/api/me", include_cookie=False)
+        self.assertEqual(code, 200)
+        self.assertFalse(me["authenticated"])
+        self.assertGreater(me.get("retry_after", 0), 0)
+        self.assertEqual(me.get("locked_scope"), "ip")
+
     def test_rate_limiter_eviction(self) -> None:
         limiter = LoginRateLimiter(max_failures=2, window_seconds=300.0, max_tracked_ips=3)
         limiter.record_failure("192.0.2.1")
@@ -1673,6 +1717,36 @@ sys.exit(0)
                 },
             )
             self.assertEqual(code, 400, msg=f"Should reject public_inbound override {overrides}")
+
+        # Backup restore with tls_prefs.admin_https=True immediately syncs live server TLS state
+        self.assertFalse(self.server.is_tls_active())
+        sub_file = self.data_dir / "us_restore.txt"
+        sub_file.write_text("anytls://pw@192.0.2.10:443?sni=a.example.com#US\n", encoding="utf-8")
+        restore_settings = {
+            **good_settings,
+            "regions": [
+                {
+                    "tag": "us",
+                    "lan_port": 20811,
+                    "remark": "us",
+                    "sub_url": sub_file.as_uri(),
+                }
+            ],
+        }
+        code, res, _ = self.client.request(
+            "POST",
+            "/api/backup/restore",
+            {
+                "schema_version": 1,
+                "settings": restore_settings,
+                "tls_prefs": {"admin_https": True},
+            },
+        )
+        self.assertEqual(code, 200, msg=res)
+        self.assertTrue(res.get("admin_https_active"))
+        self.assertTrue(self.server.is_tls_active())
+        # Turn off via server helper so tearDown stays tidy
+        self.server.set_admin_https(False)
 
 
 if __name__ == "__main__":

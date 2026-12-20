@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -29,7 +30,18 @@ LOCKOUT_STEPS_SECONDS = (300, 900, 1800, 3600)
 STRIKE_RESET_SECONDS = 86400.0
 DEFAULT_FAILURE_DELAY_BASE = 0.2
 MAX_FAILURE_DELAY_SECONDS = 1.5
-_VERIFY_SEMAPHORE = threading.Semaphore(4)
+_AUTH_VERIFY_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def acquire_auth_slot(timeout: float = 2.0):
+    """Serialize password verification checks with bounded wait to prevent burst bypass and CPU DoS."""
+    acquired = _AUTH_VERIFY_LOCK.acquire(timeout=timeout)
+    try:
+        yield acquired
+    finally:
+        if acquired:
+            _AUTH_VERIFY_LOCK.release()
 
 
 def _hash_password(password: str, salt_hex: str) -> str:
@@ -91,11 +103,12 @@ def get_password_source() -> str:
     return "env" if os.environ.get("ADMIN_PASSWORD", "").strip() else "file"
 
 
-def verify_password(data_dir: Path, candidate: str) -> bool:
+def verify_password(data_dir: Path, candidate: str, *, _acquire_slot: bool = True) -> bool:
     """Verify candidate password against ADMIN_PASSWORD env var or PBKDF2 hash in admin.json."""
     if not isinstance(candidate, str) or not candidate:
         return False
-    with _VERIFY_SEMAPHORE:
+
+    def _check() -> bool:
         env_pw = os.environ.get("ADMIN_PASSWORD", "").strip()
         if env_pw:
             return hmac.compare_digest(candidate.encode("utf-8"), env_pw.encode("utf-8"))
@@ -112,12 +125,25 @@ def verify_password(data_dir: Path, candidate: str) -> bool:
         actual_hash = _hash_password(candidate, salt_hex)
         return hmac.compare_digest(actual_hash, expected_hash)
 
+    if _acquire_slot:
+        with _AUTH_VERIFY_LOCK:
+            return _check()
+    return _check()
 
-def change_admin_password(data_dir: Path, current_password: str, new_password: str) -> str:
+
+def change_admin_password(
+    data_dir: Path,
+    current_password: str,
+    new_password: str,
+    *,
+    _acquire_slot: bool = True,
+) -> str:
     """Change file-managed admin password, rotate session_secret, and remove plaintext password file."""
     if get_password_source() == "env":
         raise ValueError("Admin password is locked by the ADMIN_PASSWORD environment variable")
-    if not isinstance(current_password, str) or not verify_password(data_dir, current_password):
+    if not isinstance(current_password, str) or not verify_password(
+        data_dir, current_password, _acquire_slot=_acquire_slot
+    ):
         raise PermissionError("Current password is incorrect")
     if not isinstance(new_password, str):
         raise ValueError("New password must be a string")
@@ -359,16 +385,31 @@ class LoginRateLimiter:
                 k
                 for k, info in self._ip_locks.items()
                 if float(info.get("locked_until") or 0.0) <= now
-                and (now - float(info.get("last_failure") or 0.0)) >= self.strike_reset_seconds
+                and (
+                    int(info.get("strikes") or 0) <= 0
+                    or (now - float(info.get("last_failure") or 0.0)) >= self.strike_reset_seconds
+                )
             ]
             for k in expired_locks:
                 self._ip_locks.pop(k, None)
             if len(self._ip_locks) >= self.max_tracked_ips:
-                oldest_lock_ip = min(
-                    self._ip_locks,
-                    key=lambda k: float(self._ip_locks[k].get("last_failure") or 0.0),
-                )
-                self._ip_locks.pop(oldest_lock_ip, None)
+                unlocked_keys = [
+                    k
+                    for k, info in self._ip_locks.items()
+                    if float(info.get("locked_until") or 0.0) <= now
+                ]
+                if unlocked_keys:
+                    oldest_unlocked = min(
+                        unlocked_keys,
+                        key=lambda k: float(self._ip_locks[k].get("last_failure") or 0.0),
+                    )
+                    self._ip_locks.pop(oldest_unlocked, None)
+                else:
+                    soonest_expiring = min(
+                        self._ip_locks,
+                        key=lambda k: float(self._ip_locks[k].get("locked_until") or 0.0),
+                    )
+                    self._ip_locks.pop(soonest_expiring, None)
 
     def _compute_block_unlocked(self, ip: str, now: float) -> tuple[bool, int, str]:
         ip_info = self._ip_locks.get(ip)
@@ -428,11 +469,14 @@ class LoginRateLimiter:
                 ip_until = max(ip_until, now + dur)
                 self._failures.pop(ip, None)
 
-            self._ip_locks[ip] = {
-                "locked_until": ip_until,
-                "strikes": ip_strikes,
-                "last_failure": ip_last,
-            }
+            if ip_until > now or ip_strikes > 0:
+                self._ip_locks[ip] = {
+                    "locked_until": ip_until,
+                    "strikes": ip_strikes,
+                    "last_failure": ip_last,
+                }
+            else:
+                self._ip_locks.pop(ip, None)
 
             if global_fails_count >= self.global_max_failures:
                 self._global_strikes += 1

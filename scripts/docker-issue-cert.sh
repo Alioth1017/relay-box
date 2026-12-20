@@ -42,14 +42,30 @@ if ! docker compose ps --status running relay | grep -q "relay"; then
 fi
 
 docker compose exec -T relay python3 -m app.acme_manager "${ACME_ARGS[@]}"
-echo "Note: sub_server auto-detects updated certs within ~5s (no container restart needed)."
 
 if [[ -f "${PUBLIC_CFG}" ]]; then
-  SUB_URL="$(python3 - "${PUBLIC_CFG}" <<'PY'
-import json, sys
-cfg = json.load(open(sys.argv[1], encoding="utf-8"))
-print(f"https://{cfg['domain']}:{cfg['sub_port']}/sub/{cfg['sub_token']}")
+  TLS_STATE="${DATA_DIR}/tls_state.json"
+  python3 - "${PUBLIC_CFG}" "${TLS_STATE}" <<'PY'
+import ipaddress, json, pathlib, sys
+cfg = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+tls_path = pathlib.Path(sys.argv[2])
+sub_https = False
+if tls_path.is_file():
+    try:
+        sub_https = bool(json.loads(tls_path.read_text(encoding="utf-8")).get("sub_https", False))
+    except Exception:
+        sub_https = False
+scheme = "https" if sub_https else "http"
+host = str(cfg["domain"]).strip()
+try:
+    if isinstance(ipaddress.ip_address(host), ipaddress.IPv6Address):
+        host = f"[{host}]"
+except ValueError:
+    pass
+print(f"Subscription URL ({scheme.upper()}): {scheme}://{host}:{cfg['sub_port']}/sub/{cfg['sub_token']}")
+if sub_https:
+    print("Note: sub_server auto-reloads updated certificates within ~5s (no container restart needed).")
+else:
+    print("Note: Subscription HTTPS is currently OFF. Enable it in Web Admin -> TLS & Logs if desired.")
 PY
-)"
-  echo "HTTPS subscription URL: ${SUB_URL}"
 fi

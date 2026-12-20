@@ -1576,23 +1576,91 @@ proxies:
                 fetch_text("http://meta-rebind.example.invalid/sub")
 
         # SOCKS curl redirect loop blocks redirect to metadata endpoint
-        def fake_curl_run(cmd, input="", capture_output=True, text=True, timeout=0, check=False):
-            dump_path = ""
-            for line in input.splitlines():
-                if line.startswith('dump-header = "'):
-                    dump_path = line.split('"', 2)[1]
-            if dump_path:
-                Path(dump_path).write_text(
-                    "HTTP/1.1 302 Found\r\n"
-                    "Location: http://169.254.169.254/latest/meta-data/\r\n"
-                    "\r\n",
-                    encoding="latin-1",
-                )
-            return mock.Mock(returncode=0, stdout="", stderr="")
+        import io
 
-        with mock.patch("app.fetcher.subprocess.run", side_effect=fake_curl_run):
+        class _FakeStdin:
+            def __init__(self, on_close):
+                self._buf = bytearray()
+                self._on_close = on_close
+
+            def write(self, data: bytes) -> int:
+                self._buf.extend(data)
+                return len(data)
+
+            def close(self) -> None:
+                self._on_close(self._buf.decode("utf-8", errors="replace"))
+
+        class _FakeRedirectPopen:
+            def __init__(self, *args, **kwargs):
+                self.returncode = 0
+                self.stdout = io.BytesIO(b"")
+                self.stderr = io.BytesIO(b"")
+                self.stdin = _FakeStdin(self._handle_cfg)
+
+            def _handle_cfg(self, cfg_text: str) -> None:
+                dump_path = ""
+                for line in cfg_text.splitlines():
+                    if line.startswith('dump-header = "'):
+                        dump_path = line.split('"', 2)[1]
+                if dump_path:
+                    Path(dump_path).write_text(
+                        "HTTP/1.1 302 Found\r\n"
+                        "Location: http://169.254.169.254/latest/meta-data/\r\n"
+                        "\r\n",
+                        encoding="latin-1",
+                    )
+
+            def wait(self, timeout=None) -> int:
+                return 0
+
+            def poll(self) -> int:
+                return self.returncode
+
+            def kill(self) -> None:
+                self.returncode = -9
+
+        with mock.patch("app.fetcher.subprocess.Popen", side_effect=_FakeRedirectPopen):
             with self.assertRaises(ValueError):
                 fetch_text("https://safe.example.invalid/sub", proxy_url="socks5h://127.0.0.1:10808")
+
+        # SOCKS curl streaming stdout terminates & kills curl immediately when exceeding MAX_SUB_BYTES
+        from app import fetcher as fetcher_mod
+
+        killed_flag = {"killed": False, "reads": 0}
+
+        class _FakeEndlessStdout:
+            def read(self, n: int = 65536) -> bytes:
+                killed_flag["reads"] += 1
+                return b"A" * 65536
+
+            def close(self) -> None:
+                pass
+
+        class _FakeOversizedPopen:
+            def __init__(self, *args, **kwargs):
+                self.returncode = 0
+                self.stdin = _FakeStdin(lambda _cfg: None)
+                self.stdout = _FakeEndlessStdout()
+                self.stderr = io.BytesIO(b"")
+
+            def wait(self, timeout=None) -> int:
+                return self.returncode
+
+            def poll(self) -> int:
+                return self.returncode
+
+            def kill(self) -> None:
+                killed_flag["killed"] = True
+                self.returncode = -9
+
+        with (
+            mock.patch.object(fetcher_mod, "MAX_SUB_BYTES", 100 * 1024),
+            mock.patch("app.fetcher.subprocess.Popen", side_effect=_FakeOversizedPopen),
+        ):
+            with self.assertRaises(ValueError):
+                fetch_text("https://safe.example.invalid/huge", proxy_url="socks5h://127.0.0.1:10808")
+        self.assertTrue(killed_flag["killed"])
+        self.assertLessEqual(killed_flag["reads"], 3)
 
         # sing-box JSON parser strips disallowed SS plugins and CR/LF/NUL in TLS/transport fields
         sb_doc = {
@@ -1696,6 +1764,109 @@ proxies:
         eff, used_fb = resolve_effective_acme_email("--evil@example.org", "k.example.net")
         self.assertEqual(eff, "admin@k.example.net")
         self.assertTrue(used_fb)
+
+    def test_code_review_round2_synclock_ipv6_strict_ints_and_ctrl_chars(self) -> None:
+        import os
+        import stat
+        import tempfile
+        from pathlib import Path
+
+        from app.builder import SYNC_LOCK_FILENAME, sync_lock, write_subscription_bundle
+        from app.fetcher import fetch_text
+        from app.settings import format_url_host, validate_settings_dict
+
+        # IPv6 URL host formatting
+        self.assertEqual(format_url_host("::1"), "[::1]")
+        self.assertEqual(format_url_host("2001:db8::1"), "[2001:db8::1]")
+        self.assertEqual(format_url_host("[::1]"), "[::1]")
+        self.assertEqual(format_url_host("127.0.0.1"), "127.0.0.1")
+        self.assertEqual(format_url_host("relay.example.com"), "relay.example.com")
+
+        # Strict integer validation rejects bool and float
+        base = {
+            "domain": "relay.example.com",
+            "sni": "www.apple.com",
+            "public_vless_port": 20820,
+            "sub_port": 20880,
+            "lan_auto_port": 20810,
+            "lan_auto_remark": "auto",
+            "regions": [
+                {
+                    "tag": "us",
+                    "lan_port": 20811,
+                    "remark": "us",
+                    "sub_url": "https://example.invalid/sub",
+                }
+            ],
+        }
+        for field, bad_val in (
+            ("public_vless_port", True),
+            ("public_vless_port", 20820.5),
+            ("sync_interval_minutes", True),
+            ("sync_interval_minutes", 10.5),
+            ("fetch_timeout_seconds", False),
+            ("fetch_timeout_seconds", 15.2),
+        ):
+            payload = {**base, field: bad_val}
+            with self.assertRaises(ValueError, msg=f"Should reject {field}={bad_val!r}"):
+                validate_settings_dict(payload)
+
+        # Control chars stripped from SS plugin_opts, Hy2 obfs, and Clash early-data header
+        ss_uri = "ss://YWVzLTI1Ni1nY206cGFzcw@198.51.100.1:8388?plugin=obfs-local%3Bobfs%3Dhttp%0D%0A#SS"
+        ss_nodes = parse_subscription(ss_uri)
+        self.assertEqual(ss_nodes[0].outbound["plugin_opts"], "obfs=http")
+
+        hy2_uri = "hy2://pw@198.51.100.2:443?obfs=salamander%0D%0A&obfs-password=op%0A#HY2"
+        hy2_nodes = parse_subscription(hy2_uri)
+        self.assertEqual(hy2_nodes[0].outbound["obfs"]["type"], "salamander")
+        self.assertEqual(hy2_nodes[0].outbound["obfs"]["password"], "op")
+
+        clash_ws = """
+proxies:
+  - name: "WS-Ctrl"
+    type: vless
+    server: 198.51.100.3
+    port: 443
+    uuid: 11111111-1111-4111-8111-111111111111
+    tls: true
+    network: ws
+    ws-opts:
+      path: /ws
+      max-early-data: 2048
+      early-data-header-name: "Sec-WebSocket-Protocol\\r\\nX-Bad: 1"
+"""
+        clash_nodes = parse_subscription(clash_ws)
+        self.assertEqual(
+            clash_nodes[0].outbound["transport"]["early_data_header_name"],
+            "Sec-WebSocket-ProtocolX-Bad: 1",
+        )
+
+        # sync_lock is reentrant per thread, creates 0600 file, and is blocked as sensitive
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            with sync_lock(data_dir):
+                with sync_lock(data_dir):
+                    lock_file = data_dir / SYNC_LOCK_FILENAME
+                    self.assertTrue(lock_file.is_file())
+                    self.assertEqual(stat.S_IMODE(os.stat(lock_file).st_mode), 0o600)
+            with self.assertRaises(ValueError):
+                fetch_text((data_dir / SYNC_LOCK_FILENAME).as_uri(), allowed_file_root=data_dir)
+
+            # write_subscription_bundle brackets IPv6 domain in share links
+            pub_cfg = {
+                "domain": "2001:db8::1",
+                "vless_port": 20820,
+                "sub_port": 20880,
+                "sub_token": "tok12345678901234567890",
+                "sni": "www.apple.com",
+                "public_key": "pub",
+                "short_id": "abcd1234",
+                "users": {"auto": "11111111-1111-4111-8111-111111111111"},
+            }
+            settings = {"lan_auto_remark": "auto"}
+            _, share_path, _, _ = write_subscription_bundle(data_dir, pub_cfg, [], settings, include_auto=True)
+            links_text = share_path.read_text(encoding="utf-8")
+            self.assertIn("@[2001:db8::1]:20820?", links_text)
 
 
 if __name__ == "__main__":

@@ -339,14 +339,19 @@
     state.loginLockTimer = setInterval(tick, 1000);
   }
 
-  function showLogin(setupMode) {
+  function showLogin(setupMode, retryAfter = 0) {
     state.setupMode = !!setupMode;
     stopLogPolling();
     stopTlsJobPolling();
     $("#app-shell").hidden = true;
     $("#login-view").hidden = false;
     $("#login-setup-banner").hidden = !setupMode;
-    $("#login-api-error").hidden = true;
+    if (Number(retryAfter) > 0) {
+      startLoginLockCountdown(Number(retryAfter));
+    } else {
+      stopLoginLockCountdown();
+      $("#login-api-error").hidden = true;
+    }
     $("#login-password").focus();
   }
 
@@ -384,6 +389,7 @@
     if (tab === "tls") {
       loadTls();
       loadLogs({ scrollToBottom: true });
+      if ($("#log-auto")?.checked) startLogPolling();
     } else {
       stopLogPolling();
     }
@@ -1175,7 +1181,8 @@
 
   function renderLanExportRows() {
     const tbody = $("#export-lan-tbody");
-    const host = ($("#export-lan-host").value || location.hostname || "127.0.0.1").trim();
+    const rawHost = ($("#export-lan-host").value || location.hostname || "127.0.0.1").trim();
+    const host = rawHost.includes(":") && !rawHost.startsWith("[") ? `[${rawHost}]` : rawHost;
     const list = state.exportData?.lan_proxies || [];
     tbody.innerHTML = list
       .map((p) => {
@@ -1893,7 +1900,10 @@
 
     // Auth users
     $("#btn-add-auth-user").addEventListener("click", () => {
-      state.authUsers.push({ username: `user${state.authUsers.length + 1}`, password: randomPassword(20) });
+      const existing = new Set(state.authUsers.map((u) => String(u.username || "")));
+      let n = state.authUsers.length + 1;
+      while (existing.has(`user${n}`)) n += 1;
+      state.authUsers.push({ username: `user${n}`, password: randomPassword(20) });
       renderAuthUsers();
     });
     $("#auth-users-list").addEventListener("input", (e) => {
@@ -2019,8 +2029,20 @@
       const btn = $("#btn-backup-import");
       setBtnLoading(btn, true, t("btn.saving"));
       try {
-        await api("/api/backup/restore", { method: "POST", body: { backup: parsed } });
+        const res = await api("/api/backup/restore", { method: "POST", body: { backup: parsed } });
         showToast(t("global.backup_restored"), "ok");
+        if (
+          typeof res.admin_https_active === "boolean" &&
+          res.admin_https_active !== (window.location.protocol === "https:")
+        ) {
+          stopLogPolling();
+          stopTlsJobPolling();
+          const targetUrl = `${res.admin_https_active ? "https:" : "http:"}//${window.location.host}${window.location.pathname}${window.location.search}${window.location.hash}`;
+          setTimeout(() => {
+            window.location.href = targetUrl;
+          }, 350);
+          return;
+        }
         await Promise.all([loadSettings(), loadAuthUsers(), loadStatus(), loadExport(), loadTls()]);
       } catch (err) {
         showToast(err.message, "error");
@@ -2633,7 +2655,7 @@
         state.csrfToken = me.csrf_token || "";
         await showApp();
       } else {
-        showLogin(me.setup_mode);
+        showLogin(me.setup_mode, Number(me.retry_after || 0));
       }
     } catch {
       showLogin(false);
