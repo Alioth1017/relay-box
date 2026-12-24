@@ -2529,3 +2529,64 @@ details.custom-sub-rotate summary {
   margin: 0;
   font-weight: 500;
 }
+
+.export-ua-hint {
+  margin: -0.35rem 0 0.85rem;
+  font-size: var(--text-sm);
+}
+
+.dns-provider-hint {
+  margin: -0.25rem 0 0.75rem;
+  font-size: var(--text-sm);
+}
+
+.notify-top-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.25rem;
+}
+
+.notify-section {
+  margin-top: 1rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--border);
+}
+
+.notify-section-title {
+  display: block;
+  margin-bottom: 0.55rem;
+  font-size: var(--text-sm);
+}
+
+.notify-events-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(12.5rem, 1fr));
+  gap: 0.45rem 0.9rem;
+}
+
+.notify-channels-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(16.5rem, 1fr));
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.notify-ch-card {
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--surface-2) 45%, var(--surface));
+}
+
+.notify-ch-head {
+  margin-bottom: 0.55rem;
+}
+
+.notify-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.6rem;
+  margin-top: 1rem;
+}

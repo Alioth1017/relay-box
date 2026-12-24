@@ -1869,5 +1869,355 @@ proxies:
             self.assertIn("@[2001:db8::1]:20820?", links_text)
 
 
+class TestV06Features(unittest.TestCase):
+    """Tests for v0.6 security rules, templates, smart sub_server, DNS providers, and notifier."""
+
+    def test_public_inbound_private_reject_and_cn_direct_templates(self) -> None:
+        from app.builder import (
+            PUBLIC_INBOUND_TAG,
+            build_clash_yaml_subscription,
+            build_config,
+            build_singbox_json_subscription,
+            validate_and_write_config,
+        )
+        from app.settings import get_sing_box_bin, validate_settings_dict
+
+        base_settings = {
+            "domain": "relay.example.com",
+            "sni": "www.apple.com",
+            "public_vless_port": 20820,
+            "sub_port": 20880,
+            "lan_auto_port": 20810,
+            "lan_auto_remark": "relay-auto",
+            "sub_rule_template": "cn_direct",
+            "regions": [
+                {
+                    "tag": "us",
+                    "lan_port": 20811,
+                    "remark": "relay-US",
+                    "sub_url": "https://example.com/sub",
+                    "protocols": ["anytls"],
+                }
+            ],
+        }
+        validated = validate_settings_dict(base_settings)
+        self.assertEqual(validated["sub_rule_template"], "cn_direct")
+        with self.assertRaises(ValueError):
+            validate_settings_dict({**base_settings, "sub_rule_template": "invalid"})
+
+        node = parse_subscription("anytls://pw@198.51.100.10:443?sni=a.example.com#US")[0]
+        pub_cfg = {
+            "domain": "relay.example.com",
+            "sni": "www.apple.com",
+            "vless_port": 20820,
+            "sub_port": 20880,
+            "sub_token": "tok1234567890",
+            "private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "public_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+            "short_id": "abcd1234",
+            "users": {
+                "auto": "11111111-1111-4111-8111-111111111111",
+                "us": "22222222-2222-4222-8222-222222222222",
+            },
+            "subscriptions": [],
+        }
+        cfg = build_config(
+            [{"username": "u", "password": "p"}],
+            {"us": node},
+            pub_cfg,
+            validated["regions"],
+            validated,
+            ["auto", "us"],
+        )
+        rules = cfg["route"]["rules"]
+        self.assertEqual(rules[0], {"action": "sniff"})
+        self.assertEqual(rules[1], {"inbound": [PUBLIC_INBOUND_TAG], "ip_is_private": True, "action": "reject"})
+        self.assertEqual(rules[2]["action"], "reject")
+        self.assertIn("169.254.0.0/16", rules[2]["ip_cidr"])
+
+        sb_sub_json = build_singbox_json_subscription(pub_cfg, validated, validated["regions"])
+        sb_sub = json.loads(sb_sub_json)
+        self.assertTrue(any(".cn" in (r.get("domain_suffix") or []) for r in sb_sub["route"]["rules"]))
+
+        sb_bin = get_sing_box_bin()
+        if sb_bin.exists():
+            with tempfile.TemporaryDirectory() as tmp:
+                # Client template must pass real sing-box check
+                validate_and_write_config(sb_sub, Path(tmp) / "client.json", sb_bin)
+                # Server config with reject rules must pass real sing-box check (with generated keypair)
+                from app.builder import generate_reality_keypair
+
+                priv, pub = generate_reality_keypair(sb_bin)
+                pub_cfg_real = {**pub_cfg, "private_key": priv, "public_key": pub}
+                cfg_real = build_config(
+                    [{"username": "u", "password": "p"}],
+                    {"us": node},
+                    pub_cfg_real,
+                    validated["regions"],
+                    validated,
+                    ["auto", "us"],
+                )
+                validate_and_write_config(cfg_real, Path(tmp) / "server.json", sb_bin)
+
+        try:
+            import yaml  # noqa: F401
+        except ImportError:
+            return
+        clash_out = build_clash_yaml_subscription(pub_cfg, validated, validated["regions"])
+        self.assertIn("DOMAIN-SUFFIX,cn,DIRECT", clash_out)
+        self.assertIn("DOMAIN-SUFFIX,qq.com,DIRECT", clash_out)
+
+    def test_concurrent_prefetch_deduplicates_urls(self) -> None:
+        from unittest import mock
+        from app.builder import sync_once
+        from app.settings import get_sing_box_bin
+
+        sb_bin = get_sing_box_bin()
+        if not sb_bin.exists():
+            self.skipTest("sing-box binary not found")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            shared_url = "https://example.com/shared-sub"
+            settings = {
+                "domain": "relay.example.com",
+                "sni": "www.apple.com",
+                "public_vless_port": 20820,
+                "sub_port": 20880,
+                "lan_auto_port": 20810,
+                "lan_auto_remark": "auto",
+                "regions": [
+                    {"tag": "us", "lan_port": 20811, "remark": "US", "sub_url": shared_url, "protocols": ["anytls"]},
+                    {"tag": "jp", "lan_port": 20812, "remark": "JP", "sub_url": shared_url, "protocols": ["anytls"]},
+                ],
+            }
+            (data_dir / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+            fake_sub = (
+                "anytls://pw1@198.51.100.1:443?sni=a.example.com#US-Node\n"
+                "anytls://pw2@198.51.100.2:443?sni=b.example.com#JP-Node\n"
+            )
+            calls: list[str] = []
+
+            def _fake_fetch(url: str, **_kwargs):
+                calls.append(url)
+                return fake_sub
+
+            with (
+                mock.patch("app.builder.fetch_text", side_effect=_fake_fetch),
+                mock.patch("app.fetcher.fetch_text", side_effect=_fake_fetch),
+            ):
+                # Same URL across 2 regions -> unique_urls has length 1 -> fetched once via fetch_region_nodes url_memo
+                sync_once(data_dir, sb_bin)
+                self.assertEqual(len(calls), 1)
+
+            calls.clear()
+            settings["regions"][1]["sub_url"] = "https://example.com/jp-sub"
+            (data_dir / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+            with (
+                mock.patch("app.builder.fetch_text", side_effect=_fake_fetch),
+                mock.patch("app.fetcher.fetch_text", side_effect=_fake_fetch),
+            ):
+                sync_once(data_dir, sb_bin)
+                self.assertEqual(sorted(calls), ["https://example.com/jp-sub", "https://example.com/shared-sub"])
+
+    def test_sub_server_ua_autodetect_headers_and_cache(self) -> None:
+        import http.client
+        import threading
+        import app.sub_server as sub_srv_mod
+
+        self.assertEqual(sub_srv_mod.detect_format_from_ua("ClashVerge/2.0"), "clash")
+        self.assertEqual(sub_srv_mod.detect_format_from_ua("mihomo/1.19"), "clash")
+        self.assertEqual(sub_srv_mod.detect_format_from_ua("sing-box 1.14"), "singbox")
+        self.assertEqual(sub_srv_mod.detect_format_from_ua("SFA/1.12"), "singbox")
+        self.assertEqual(sub_srv_mod.detect_format_from_ua("v2rayN/7.0"), "v2rayn")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            (data_dir / "sub.txt").write_text("dmxlc3M6Ly90ZXN0\n", encoding="utf-8")
+            (data_dir / "sub_clash.yaml").write_text("proxies: []\n", encoding="utf-8")
+            (data_dir / "sub_singbox.json").write_text('{"outbounds":[]}\n', encoding="utf-8")
+            pub_path = data_dir / "public_inbound.json"
+            pub_path.write_text(
+                json.dumps({"sub_port": 20880, "sub_token": "tok123456", "subscriptions": []}),
+                encoding="utf-8",
+            )
+            reloader = sub_srv_mod.SubRegistryReloader(pub_path, data_dir, check_interval=0.0)
+            cert_reloader = sub_srv_mod.CertReloader(
+                data_dir / "certs" / "fullchain.pem", data_dir / "certs" / "privkey.pem"
+            )
+            srv = sub_srv_mod.ReusableThreadingHTTPServer(
+                ("127.0.0.1", 0),
+                sub_srv_mod.make_handler("", data_dir / "sub.txt", registry_reloader=reloader),
+                cert_reloader,
+            )
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request("GET", "/sub/tok123456", headers={"User-Agent": "clash-verge/2.1"})
+                r = conn.getresponse()
+                body = r.read().decode("utf-8")
+                self.assertEqual(r.status, 200)
+                self.assertIn("text/yaml", r.getheader("Content-Type", ""))
+                self.assertEqual(body, "proxies: []\n")
+                self.assertTrue(r.getheader("Profile-Title", "").startswith("base64:"))
+                self.assertIn("relay-box-default.yaml", r.getheader("Content-Disposition", ""))
+                conn.close()
+
+                # Explicit ?format= overrides UA
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request("GET", "/sub/tok123456?format=singbox", headers={"User-Agent": "clash-verge/2.1"})
+                r = conn.getresponse()
+                body = r.read().decode("utf-8")
+                self.assertEqual(r.status, 200)
+                self.assertIn("application/json", r.getheader("Content-Type", ""))
+                self.assertIn("outbounds", body)
+                conn.close()
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_dns_providers_registry_migration_and_redaction(self) -> None:
+        import os
+        import stat
+        from app.acme_manager import redact_acme_line
+        from app.dns_providers import (
+            DNS_PROVIDERS,
+            collect_dns_secret_values,
+            get_dns_status_payload,
+            load_dns_credentials,
+            save_dns_credentials,
+        )
+
+        self.assertEqual(
+            set(DNS_PROVIDERS.keys()),
+            {"alidns", "cloudflare", "tencent", "dnspod", "aws", "huaweicloud", "godaddy", "namecheap"},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            with self.assertRaises(ValueError):
+                save_dns_credentials(data_dir, "evil;rm -rf /", {"k": "v"})
+
+            # Legacy alidns.env fallback
+            (data_dir / "alidns.env").write_text("Ali_Key=LTAI_LEGACY_1234\nAli_Secret=SECRET_LEGACY_5678\n", encoding="utf-8")
+            loaded = load_dns_credentials(data_dir)
+            self.assertEqual(loaded["provider"], "alidns")
+            self.assertTrue(loaded["configured"])
+            self.assertEqual(loaded["credentials"]["Ali_Key"], "LTAI_LEGACY_1234")
+
+            # Save Cloudflare -> dns_creds.json 0600, masked status never leaks secret
+            status = save_dns_credentials(data_dir, "cloudflare", {"CF_Token": "cf_secret_token_987654"})
+            self.assertEqual(status["provider"], "cloudflare")
+            self.assertTrue(status["configured"])
+            self.assertEqual(stat.S_IMODE(os.stat(data_dir / "dns_creds.json").st_mode), 0o600)
+            self.assertNotIn("cf_secret_token_987654", json.dumps(status))
+
+            # Redaction covers new provider env vars and stored values
+            line = "export CF_Token=cf_secret_token_987654 AWS_SECRET_ACCESS_KEY=aws_key_abcdef"
+            redacted = redact_acme_line(line, extra_secrets=collect_dns_secret_values(data_dir))
+            self.assertNotIn("cf_secret_token_987654", redacted)
+            self.assertNotIn("aws_key_abcdef", redacted)
+
+            # Namecheap SOURCEIP validation
+            with self.assertRaises(ValueError):
+                save_dns_credentials(
+                    data_dir,
+                    "namecheap",
+                    {
+                        "NAMECHEAP_USERNAME": "alice",
+                        "NAMECHEAP_API_KEY": "nc_key_123456",
+                        "NAMECHEAP_SOURCEIP": "http://169.254.169.254/latest",
+                    },
+                )
+            nc_status = save_dns_credentials(
+                data_dir,
+                "namecheap",
+                {
+                    "NAMECHEAP_USERNAME": "alice",
+                    "NAMECHEAP_API_KEY": "nc_key_123456",
+                },
+            )
+            self.assertEqual(nc_status["provider"], "namecheap")
+            self.assertTrue(nc_status["configured"])
+            self.assertEqual(get_dns_status_payload(data_dir)["acme_plugin"], "dns_namecheap")
+
+    def test_notifier_ssrf_redaction_and_cooldown(self) -> None:
+        import os
+        import stat
+        from unittest import mock
+        from app.notifier import (
+            dispatch_event,
+            get_notifications_public_config,
+            reset_cooldowns_for_test,
+            save_notifications_config,
+            validate_webhook_url,
+        )
+
+        # SSRF protections
+        for bad_url in (
+            "http://example.com/hook",
+            "file:///etc/passwd",
+            "https://127.0.0.1/hook",
+            "https://localhost/hook",
+            "https://169.254.169.254/latest/meta-data",
+            "https://10.0.0.5/hook",
+            "https://192.168.1.1/hook",
+        ):
+            with self.assertRaises(ValueError, msg=f"Should block {bad_url}"):
+                validate_webhook_url(bad_url, allow_private=False)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            reset_cooldowns_for_test()
+            with mock.patch("app.notifier.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]):
+                save_notifications_config(
+                    data_dir,
+                    {
+                        "enabled": True,
+                        "cooldown_minutes": 60,
+                        "events": {"sync_failed": True},
+                        "channels": {
+                            "webhook": {
+                                "enabled": True,
+                                "url": "https://hooks.example.com/secret-path",
+                                "bearer_token": "tok_super_secret",
+                            }
+                        },
+                    },
+                )
+            self.assertEqual(stat.S_IMODE(os.stat(data_dir / "notifications.json").st_mode), 0o600)
+            pub = get_notifications_public_config(data_dir)
+            self.assertNotIn("secret-path", json.dumps(pub))
+            self.assertNotIn("tok_super_secret", json.dumps(pub))
+
+            sent_payloads: list[dict] = []
+
+            def _fake_post(_url, payload, **_kwargs):
+                sent_payloads.append(payload)
+                return True, ""
+
+            with mock.patch("app.notifier._post_json", side_effect=_fake_post):
+                r1 = dispatch_event(
+                    data_dir,
+                    "sync_failed",
+                    "Sync error",
+                    "Failed fetching /sub/abc123secret",
+                    dedupe_key="us",
+                )
+                r2 = dispatch_event(
+                    data_dir,
+                    "sync_failed",
+                    "Sync error",
+                    "Second hit",
+                    dedupe_key="us",
+                )
+            self.assertTrue(r1["webhook"]["ok"])
+            self.assertEqual(r2, {})  # deduplicated by cooldown
+            self.assertEqual(len(sent_payloads), 1)
+            self.assertNotIn("abc123secret", sent_payloads[0]["body"])
+            self.assertIn("/sub/<redacted>", sent_payloads[0]["body"])
+
+
 if __name__ == "__main__":
     unittest.main()

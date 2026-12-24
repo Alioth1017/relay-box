@@ -1748,6 +1748,95 @@ sys.exit(0)
         # Turn off via server helper so tearDown stays tidy
         self.server.set_admin_https(False)
 
+    def test_v06_dns_providers_and_notifications_apis(self) -> None:
+        from unittest import mock
+
+        self._login()
+
+        # Unknown DNS provider rejected
+        code, _, _ = self.client.request(
+            "PUT", "/api/tls/dns", {"provider": "unknown_dns", "credentials": {"a": "b"}}
+        )
+        self.assertEqual(code, 400)
+
+        # Save Cloudflare credentials via /api/tls/dns and verify masked GET /api/tls
+        code, res, _ = self.client.request(
+            "PUT",
+            "/api/tls/dns",
+            {"provider": "cloudflare", "credentials": {"CF_Token": "cf_api_token_abcdef1234"}},
+        )
+        self.assertEqual(code, 200, msg=res)
+        self.assertEqual(res["dns"]["provider"], "cloudflare")
+        self.assertTrue(res["dns"]["configured"])
+        self.assertNotIn("cf_api_token_abcdef1234", json.dumps(res))
+
+        code, tls_data, _ = self.client.request("GET", "/api/tls")
+        self.assertEqual(code, 200)
+        self.assertEqual(tls_data["dns"]["provider"], "cloudflare")
+        self.assertNotIn("cf_api_token_abcdef1234", json.dumps(tls_data))
+
+        # Legacy /api/tls/alidns still works and mirrors alidns.env
+        code, ali_res, _ = self.client.request(
+            "PUT",
+            "/api/tls/alidns",
+            {"ali_key": "LTAI_COMPAT_1111", "ali_secret": "SECRET_COMPAT_2222"},
+        )
+        self.assertEqual(code, 200, msg=ali_res)
+        self.assertTrue((self.data_dir / "alidns.env").is_file())
+        self.assertEqual(ali_res["dns"]["provider"], "alidns")
+
+        # Notifications API: reject SSRF target, accept HTTPS public target, mask secrets, test dispatch
+        code, _, _ = self.client.request(
+            "PUT",
+            "/api/notifications",
+            {
+                "enabled": True,
+                "cooldown_minutes": 30,
+                "channels": {"webhook": {"enabled": True, "url": "http://127.0.0.1:8080/hook"}},
+            },
+        )
+        self.assertEqual(code, 400)
+
+        import socket
+        orig_getaddrinfo = socket.getaddrinfo
+
+        def _fake_gai(host, port, *args, **kwargs):
+            if host == "hooks.example.com":
+                return [(2, 1, 6, "", ("93.184.216.34", 443))]
+            return orig_getaddrinfo(host, port, *args, **kwargs)
+
+        with mock.patch("app.notifier.socket.getaddrinfo", side_effect=_fake_gai):
+            code, saved_n, _ = self.client.request(
+                "PUT",
+                "/api/notifications",
+                {
+                    "enabled": True,
+                    "cooldown_minutes": 30,
+                    "events": {"sync_fallback": True, "admin_lockout": True},
+                    "channels": {
+                        "webhook": {
+                            "enabled": True,
+                            "url": "https://hooks.example.com/relay-alert",
+                            "bearer_token": "bearer_secret_xyz",
+                        }
+                    },
+                },
+            )
+        self.assertEqual(code, 200, msg=saved_n)
+        self.assertNotIn("bearer_secret_xyz", json.dumps(saved_n))
+        self.assertNotIn("relay-alert", json.dumps(saved_n))
+
+        code, got_n, _ = self.client.request("GET", "/api/notifications")
+        self.assertEqual(code, 200)
+        self.assertTrue(got_n["enabled"])
+        self.assertTrue(got_n["channels"]["webhook"]["has_bearer_token"])
+
+        with mock.patch("app.notifier._post_json", return_value=(True, "")):
+            code, test_n, _ = self.client.request("POST", "/api/notifications/test", {})
+        self.assertEqual(code, 200, msg=test_n)
+        self.assertTrue(test_n["ok"])
+        self.assertTrue(test_n["results"]["webhook"]["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

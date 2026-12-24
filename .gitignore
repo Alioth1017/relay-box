@@ -1,5 +1,7 @@
 # Secrets & generated runtime state
 alidns.env
+dns_creds.json
+notifications.json
 auth.json
 admin.json
 admin_password.txt

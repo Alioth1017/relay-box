@@ -65,7 +65,14 @@ from app.builder import (
     write_secure_file,
 )
 from app.cli import run_doctor_checks
+from app.dns_providers import get_dns_status_payload, save_dns_credentials
 from app.fetcher import fetch_text
+from app.notifier import (
+    dispatch_event_async,
+    get_notifications_public_config,
+    save_notifications_config,
+    send_test_notification,
+)
 from app.parsers import parse_subscription
 from app.parsers.models import decode_base64_flexible
 from app.parsers.uri import SUPPORTED_URI_SCHEMES
@@ -587,6 +594,8 @@ def make_admin_handler(state: AdminState):
                     self._handle_export()
                 elif path == "/api/tls":
                     self._handle_get_tls()
+                elif path == "/api/notifications":
+                    self._handle_get_notifications()
                 elif path == "/api/logs":
                     self._handle_get_logs(parse_qs(parsed.query))
                 elif path == "/api/version":
@@ -629,6 +638,8 @@ def make_admin_handler(state: AdminState):
                     self._handle_rotate()
                 elif path == "/api/tls/issue":
                     self._handle_issue_tls()
+                elif path == "/api/notifications/test":
+                    self._handle_test_notifications()
                 elif path == "/api/admin/password":
                     self._handle_change_password()
                 elif path == "/api/probe":
@@ -666,10 +677,14 @@ def make_admin_handler(state: AdminState):
                     self._handle_put_auth()
                 elif path == "/api/tls/alidns":
                     self._handle_put_alidns()
+                elif path == "/api/tls/dns":
+                    self._handle_put_dns()
                 elif path == "/api/tls/auto-renew":
                     self._handle_put_auto_renew()
                 elif path == "/api/tls/upload":
                     self._handle_upload_tls()
+                elif path == "/api/notifications":
+                    self._handle_put_notifications()
                 elif (m := _SUB_ITEM_PATH_RE.match(path)) is not None:
                     self._handle_update_subscription(m.group(1))
                 else:
@@ -764,6 +779,13 @@ def make_admin_handler(state: AdminState):
                     sys.stdout.write(
                         f"[admin] Auth lockout triggered from {client_ip} "
                         f"(scope={info['scope']}, retry_after={info['retry_after']}s, strikes={info['strikes']})\n"
+                    )
+                    dispatch_event_async(
+                        state.data_dir,
+                        "admin_lockout",
+                        "Admin console login locked",
+                        f"Brute-force protection engaged from {client_ip} (scope={info['scope']}, retry_after={info['retry_after']}s).",
+                        dedupe_key=f"{client_ip}:{info['scope']}",
                     )
                 else:
                     sys.stdout.write(
@@ -1892,6 +1914,7 @@ def make_admin_handler(state: AdminState):
                     "supported_cas": list(SUPPORTED_CAS),
                     "last_auto_check_at": tls_state["last_auto_check_at"],
                     "job": tls_state["last_job"],
+                    "dns": get_dns_status_payload(state.data_dir),
                     "alidns": {
                         "configured": configured,
                         "ali_key_masked": _mask_secret(ali_key),
@@ -1959,41 +1982,86 @@ def make_admin_handler(state: AdminState):
         def _handle_put_alidns(self) -> None:
             body = self._read_json_body()
             with state.mutation_guard():
-                env_path = state.data_dir / "alidns.env"
-                existing = _parse_env_file(env_path)
-
-                ali_key = str(body.get("ali_key") or "").strip() or existing.get("Ali_Key", "")
-                ali_secret = str(body.get("ali_secret") or "").strip() or existing.get("Ali_Secret", "")
-                if not ali_key or not ali_secret:
+                ali_key = str(body.get("ali_key") or "").strip()
+                ali_secret = str(body.get("ali_secret") or "").strip()
+                try:
+                    dns_status = save_dns_credentials(
+                        state.data_dir,
+                        "alidns",
+                        {"Ali_Key": ali_key, "Ali_Secret": ali_secret},
+                    )
+                except ValueError as exc:
                     raise ValueError(
                         self._msg(
-                            "Ali_Key 与 Ali_Secret 不能为空",
-                            "Ali_Key and Ali_Secret cannot be empty",
+                            f"AliDNS 凭据无效: {exc}",
+                            f"Invalid AliDNS credentials: {exc}",
                         )
-                    )
-                if not ALIDNS_CRED_RE.match(ali_key) or not ALIDNS_CRED_RE.match(ali_secret):
-                    raise ValueError(
-                        self._msg(
-                            "Ali_Key 或 Ali_Secret 包含非法字符（仅允许字母、数字、.、_、-）",
-                            "Ali_Key or Ali_Secret contains invalid characters (only letters, digits, ., _, - allowed)",
-                        )
-                    )
-
-                content = (
-                    "# Alibaba Cloud RAM credentials (managed via Web Admin)\n"
-                    f"Ali_Key={ali_key}\n"
-                    f"Ali_Secret={ali_secret}\n"
-                )
-                write_secure_file(env_path, content)
+                    ) from exc
+                new_key, new_secret, configured = parse_alidns_env(state.data_dir)
                 self._send_json(
                     200,
                     {
                         "ok": True,
-                        "configured": True,
-                        "ali_key_masked": _mask_secret(ali_key),
-                        "ali_secret_masked": _mask_secret(ali_secret),
+                        "configured": configured,
+                        "ali_key_masked": _mask_secret(new_key),
+                        "ali_secret_masked": _mask_secret(new_secret),
+                        "dns": dns_status,
                     },
                 )
+
+        def _handle_put_dns(self) -> None:
+            body = self._read_json_body()
+            provider = str(body.get("provider") or "").strip().lower()
+            credentials = body.get("credentials")
+            if not isinstance(credentials, dict):
+                raise ValueError(
+                    self._msg(
+                        "credentials 必须是对象",
+                        "credentials must be an object",
+                    )
+                )
+            with state.mutation_guard():
+                dns_status = save_dns_credentials(state.data_dir, provider, credentials)
+                ali_key, ali_secret, ali_cfg = parse_alidns_env(state.data_dir)
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "dns": dns_status,
+                        "alidns": {
+                            "configured": ali_cfg,
+                            "ali_key_masked": _mask_secret(ali_key),
+                            "ali_secret_masked": _mask_secret(ali_secret),
+                        },
+                    },
+                )
+
+        def _handle_get_notifications(self) -> None:
+            self._send_json(200, get_notifications_public_config(state.data_dir))
+
+        def _handle_put_notifications(self) -> None:
+            body = self._read_json_body()
+            with state.mutation_guard():
+                cfg = save_notifications_config(state.data_dir, body)
+                self._send_json(200, {"ok": True, "notifications": cfg})
+
+        def _handle_test_notifications(self) -> None:
+            results = send_test_notification(state.data_dir)
+            if not results:
+                self._send_json(
+                    200,
+                    {
+                        "ok": False,
+                        "results": {},
+                        "message": self._msg(
+                            "没有已启用的通知渠道，请先配置并启用至少一个渠道",
+                            "No enabled notification channels; enable at least one channel first",
+                        ),
+                    },
+                )
+                return
+            all_ok = all(bool(v.get("ok")) for v in results.values())
+            self._send_json(200, {"ok": all_ok, "results": results})
 
         def _handle_upload_tls(self) -> None:
             body = self._read_json_body()
@@ -2671,6 +2739,7 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
         )
         self._tls_lock = threading.Lock()
         self._admin_https = bool(load_tls_state(data_dir).get("admin_https", False))
+        self._conn_sem = threading.BoundedSemaphore(64)
         super().__init__(server_address, RequestHandlerClass)
 
     def set_admin_https(self, enabled: bool) -> bool:
@@ -2744,44 +2813,59 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
                 pass
 
     def finish_request(self, request, client_address) -> None:
-        request.settimeout(15)
-        if self.is_tls_active():
+        if not self._conn_sem.acquire(blocking=False):
             try:
-                first = request.recv(1, socket.MSG_PEEK)
+                request.sendall(
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
             except OSError:
+                pass
+            try:
+                request.close()
+            except OSError:
+                pass
+            return
+        try:
+            request.settimeout(15)
+            if self.is_tls_active():
                 try:
-                    request.close()
+                    first = request.recv(1, socket.MSG_PEEK)
                 except OSError:
-                    pass
-                return
-            if not first:
-                try:
-                    request.close()
-                except OSError:
-                    pass
-                return
-            if first[0] != 0x16:
-                self._redirect_http_to_https(request)
-                return
-            ssl_context = self.cert_reloader.get_context()
-            if ssl_context is not None:
-                try:
-                    wrapped = ssl_context.wrap_socket(request, server_side=True)
-                except (ssl.SSLError, OSError):
                     try:
                         request.close()
                     except OSError:
                         pass
                     return
-                try:
-                    super().finish_request(wrapped, client_address)
-                finally:
+                if not first:
                     try:
-                        wrapped.close()
+                        request.close()
                     except OSError:
                         pass
-                return
-        super().finish_request(request, client_address)
+                    return
+                if first[0] != 0x16:
+                    self._redirect_http_to_https(request)
+                    return
+                ssl_context = self.cert_reloader.get_context()
+                if ssl_context is not None:
+                    try:
+                        wrapped = ssl_context.wrap_socket(request, server_side=True)
+                    except (ssl.SSLError, OSError):
+                        try:
+                            request.close()
+                        except OSError:
+                            pass
+                        return
+                    try:
+                        super().finish_request(wrapped, client_address)
+                    finally:
+                        try:
+                            wrapped.close()
+                        except OSError:
+                            pass
+                    return
+            super().finish_request(request, client_address)
+        finally:
+            self._conn_sem.release()
 
 
 def create_server(

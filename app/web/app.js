@@ -31,6 +31,8 @@
     lastStatus: null,
     lastDoctor: null,
     lastTls: null,
+    lastNotifications: null,
+    selectedDnsProvider: null,
     versionInfo: null,
     lastConfigJson: "",
     lastLogsEmpty: null,
@@ -159,6 +161,7 @@
     renderAuthUsers();
     if (state.exportData) renderExport(state.exportData);
     if (state.lastTls) renderTls(state.lastTls);
+    if (state.lastNotifications) renderNotifications(state.lastNotifications);
     if (state.versionInfo) renderVersionUi();
     if (state.lastLogsLines.length) {
       renderLogLines($("#log-output"), state.lastLogsLines);
@@ -360,7 +363,7 @@
     $("#login-view").hidden = true;
     $("#app-shell").hidden = false;
     $("#setup-alert").hidden = !state.setupMode;
-    await Promise.all([loadStatus(), loadSettings(), loadAuthUsers(), loadExport(), loadTls()]);
+    await Promise.all([loadStatus(), loadSettings(), loadAuthUsers(), loadExport(), loadTls(), loadNotifications()]);
     loadVersion({ silent: true });
     if (state.setupMode) {
       switchTab("regions");
@@ -808,6 +811,7 @@
     $("#g-fetch-ua").value = s.fetch_user_agent || "v2rayN/7.0";
     $("#g-fetch-proxy").value = s.fetch_proxy || "";
     $("#g-default-sub-url").value = s.default_sub_url || "";
+    $("#g-sub-rule-template").value = s.sub_rule_template === "cn_direct" ? "cn_direct" : "minimal";
     $("#g-default-exclude").value = s.default_exclude_regex ?? DEFAULT_EXCLUDE_REGEX;
     $("#global-port-warn").hidden = true;
   }
@@ -836,6 +840,7 @@
     s.fetch_user_agent = $("#g-fetch-ua").value.trim() || "v2rayN/7.0";
     s.fetch_proxy = $("#g-fetch-proxy").value.trim();
     s.default_sub_url = $("#g-default-sub-url").value.trim();
+    s.sub_rule_template = $("#g-sub-rule-template").value === "cn_direct" ? "cn_direct" : "minimal";
     s.default_exclude_regex = $("#g-default-exclude").value;
     return s;
   }
@@ -1239,10 +1244,28 @@
     }
 
     $("#tls-issue-cmd").textContent = data.issue_command || "./scripts/docker-issue-cert.sh";
-    const ali = data.alidns || {};
-    $("#alidns-status").textContent = ali.configured
-      ? t("tls.alidns_configured", { masked: ali.ali_key_masked })
-      : t("tls.alidns_missing");
+    const dnsPayload = data.dns || {};
+    const providers = Array.isArray(dnsPayload.providers) ? dnsPayload.providers : [];
+    const providerSelect = $("#dns-provider");
+    if (providerSelect && providers.length) {
+      const targetPid = state.selectedDnsProvider || dnsPayload.provider || providers[0].id;
+      const isZh = state.lang === "zh-CN";
+      providerSelect.innerHTML = providers
+        .map((p) => {
+          const name = isZh ? p.name_zh : p.name_en;
+          const mark = p.configured ? " ✓" : "";
+          return `<option value="${escapeHtml(p.id)}">${escapeHtml(name + mark)}</option>`;
+        })
+        .join("");
+      providerSelect.value = providers.some((p) => p.id === targetPid) ? targetPid : providers[0].id;
+      renderDnsProviderFields(dnsPayload, providerSelect.value);
+    }
+    const activeDnsConfigured = Boolean(dnsPayload.configured ?? data.alidns?.configured);
+    const activeMeta = providers.find((p) => p.id === dnsPayload.provider);
+    const activeLabel = activeMeta ? (state.lang === "zh-CN" ? activeMeta.name_zh : activeMeta.name_en) : (dnsPayload.provider || "AliDNS");
+    $("#dns-status").textContent = activeDnsConfigured
+      ? t("tls.dns_configured", { provider: activeLabel })
+      : t("tls.dns_missing", { provider: activeLabel });
 
     const job = data.job || { state: "idle", logs: [] };
     const prevJobState = state.lastTlsJobState;
@@ -1289,8 +1312,8 @@
     let showGotoGlobal = false;
     if (!data.acme_available) {
       prereqMsg = t("tls.prereq_no_acme");
-    } else if (!ali.configured) {
-      prereqMsg = t("tls.prereq_no_alidns");
+    } else if (!activeDnsConfigured) {
+      prereqMsg = t("tls.dns_missing", { provider: activeLabel });
     } else if (!data.domain_issuable) {
       const reason = data.domain_issue_reason;
       showGotoGlobal = true;
@@ -1401,6 +1424,80 @@
       clearInterval(state.tlsJobTimer);
       state.tlsJobTimer = null;
     }
+  }
+
+  function renderDnsProviderFields(dnsPayload, providerId) {
+    const providers = Array.isArray(dnsPayload?.providers) ? dnsPayload.providers : [];
+    const spec = providers.find((p) => p.id === providerId) || providers[0];
+    const hintEl = $("#dns-hint");
+    const fieldsEl = $("#dns-fields");
+    if (!spec || !fieldsEl) return;
+    const isZh = state.lang === "zh-CN";
+    if (hintEl) hintEl.textContent = isZh ? spec.hint_zh : spec.hint_en;
+    fieldsEl.innerHTML = (spec.fields || [])
+      .map((f, idx) => {
+        const label = isZh ? f.label_zh : f.label_en;
+        const placeholder = f.has_value
+          ? t("tls.dns_current_masked", { masked: f.masked })
+          : ((isZh ? f.placeholder_zh : f.placeholder_en) || t("tls.keep_existing"));
+        const inputType = f.secret ? "password" : "text";
+        const lastMargin = idx === spec.fields.length - 1 ? ' style="margin-bottom:0;"' : "";
+        return `
+          <div class="field"${lastMargin}>
+            <label for="dns-f-${escapeHtml(f.env_key)}">${escapeHtml(label)}</label>
+            <input id="dns-f-${escapeHtml(f.env_key)}" data-dns-env="${escapeHtml(f.env_key)}" type="${inputType}" class="mono" placeholder="${escapeHtml(placeholder)}" autocomplete="off">
+          </div>`;
+      })
+      .join("");
+  }
+
+  function renderNotifications(cfg) {
+    if (!cfg) return;
+    const badge = $("#notify-summary-badge");
+    if (badge) {
+      badge.classList.remove("badge-ok", "badge-warn");
+      badge.classList.add(cfg.enabled ? "badge-ok" : "badge-warn");
+      badge.textContent = cfg.enabled ? t("notify.badge_on") : t("notify.badge_off");
+    }
+    $("#notify-enabled").checked = Boolean(cfg.enabled);
+    $("#notify-cooldown").value = Number(cfg.cooldown_minutes || 60);
+    const privHint = $("#notify-private-hint");
+    if (privHint) privHint.hidden = !cfg.allow_private_webhook;
+
+    const ev = cfg.events || {};
+    for (const k of ["sync_fallback", "sync_failed", "cert_expiring", "cert_renew_failed", "admin_lockout", "update_available"]) {
+      const box = $(`#notify-ev-${k}`);
+      if (box) box.checked = Boolean(ev[k]);
+    }
+    const ch = cfg.channels || {};
+    const setMaskPlaceholder = (sel, hasVal, masked) => {
+      const el = $(sel);
+      if (!el) return;
+      el.value = "";
+      el.placeholder = hasVal ? t("tls.dns_current_masked", { masked }) : t("tls.keep_existing");
+    };
+    $("#notify-ch-telegram-enabled").checked = Boolean(ch.telegram?.enabled);
+    setMaskPlaceholder("#notify-ch-telegram-token", ch.telegram?.has_bot_token, ch.telegram?.bot_token_masked || "");
+    $("#notify-ch-telegram-chat-id").value = ch.telegram?.chat_id || "";
+    $("#notify-ch-bark-enabled").checked = Boolean(ch.bark?.enabled);
+    setMaskPlaceholder("#notify-ch-bark-url", ch.bark?.has_url, ch.bark?.url_masked || "");
+    $("#notify-ch-feishu-enabled").checked = Boolean(ch.feishu?.enabled);
+    setMaskPlaceholder("#notify-ch-feishu-url", ch.feishu?.has_webhook_url, ch.feishu?.webhook_url_masked || "");
+    $("#notify-ch-wecom-enabled").checked = Boolean(ch.wecom?.enabled);
+    setMaskPlaceholder("#notify-ch-wecom-url", ch.wecom?.has_webhook_url, ch.wecom?.webhook_url_masked || "");
+    $("#notify-ch-dingtalk-enabled").checked = Boolean(ch.dingtalk?.enabled);
+    setMaskPlaceholder("#notify-ch-dingtalk-url", ch.dingtalk?.has_webhook_url, ch.dingtalk?.webhook_url_masked || "");
+    $("#notify-ch-webhook-enabled").checked = Boolean(ch.webhook?.enabled);
+    setMaskPlaceholder("#notify-ch-webhook-url", ch.webhook?.has_url, ch.webhook?.url_masked || "");
+    setMaskPlaceholder("#notify-ch-webhook-token", ch.webhook?.has_bearer_token, ch.webhook?.bearer_token_masked || "");
+  }
+
+  async function loadNotifications() {
+    try {
+      const data = await api("/api/notifications");
+      state.lastNotifications = data;
+      renderNotifications(data);
+    } catch {}
   }
 
   async function loadTls() {
@@ -2368,22 +2465,108 @@
         await loadTls();
       }
     });
-    $("#alidns-form").addEventListener("submit", async (e) => {
+    $("#dns-provider").addEventListener("change", (e) => {
+      state.selectedDnsProvider = e.target.value;
+      if (state.lastTls?.dns) {
+        renderDnsProviderFields(state.lastTls.dns, state.selectedDnsProvider);
+      }
+    });
+    $("#dns-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const btn = e.submitter || e.target.querySelector("button[type='submit']");
+      const provider = $("#dns-provider").value;
+      const credentials = {};
+      for (const inp of $$("#dns-fields input[data-dns-env]")) {
+        const val = inp.value.trim();
+        if (val) credentials[inp.dataset.dnsEnv] = val;
+      }
       setBtnLoading(btn, true, t("btn.saving"));
       try {
-        await api("/api/tls/alidns", {
+        await api("/api/tls/dns", {
           method: "PUT",
-          body: {
-            ali_key: $("#ali-key").value.trim(),
-            ali_secret: $("#ali-secret").value.trim(),
-          },
+          body: { provider, credentials },
         });
-        $("#ali-key").value = "";
-        $("#ali-secret").value = "";
-        showToast(t("tls.alidns_saved"), "ok");
+        state.selectedDnsProvider = provider;
+        showToast(t("tls.dns_saved"), "ok");
         await loadTls();
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        setBtnLoading(btn, false);
+      }
+    });
+    $("#notifications-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = e.submitter || $("#btn-notify-save");
+      setBtnLoading(btn, true, t("btn.saving"));
+      try {
+        const payload = {
+          enabled: $("#notify-enabled").checked,
+          cooldown_minutes: Number($("#notify-cooldown").value) || 60,
+          events: {
+            sync_fallback: $("#notify-ev-sync_fallback").checked,
+            sync_failed: $("#notify-ev-sync_failed").checked,
+            cert_expiring: $("#notify-ev-cert_expiring").checked,
+            cert_renew_failed: $("#notify-ev-cert_renew_failed").checked,
+            admin_lockout: $("#notify-ev-admin_lockout").checked,
+            update_available: $("#notify-ev-update_available").checked,
+          },
+          channels: {
+            telegram: {
+              enabled: $("#notify-ch-telegram-enabled").checked,
+              bot_token: $("#notify-ch-telegram-token").value.trim(),
+              chat_id: $("#notify-ch-telegram-chat-id").value.trim(),
+            },
+            bark: {
+              enabled: $("#notify-ch-bark-enabled").checked,
+              url: $("#notify-ch-bark-url").value.trim(),
+            },
+            feishu: {
+              enabled: $("#notify-ch-feishu-enabled").checked,
+              webhook_url: $("#notify-ch-feishu-url").value.trim(),
+            },
+            wecom: {
+              enabled: $("#notify-ch-wecom-enabled").checked,
+              webhook_url: $("#notify-ch-wecom-url").value.trim(),
+            },
+            dingtalk: {
+              enabled: $("#notify-ch-dingtalk-enabled").checked,
+              webhook_url: $("#notify-ch-dingtalk-url").value.trim(),
+            },
+            webhook: {
+              enabled: $("#notify-ch-webhook-enabled").checked,
+              url: $("#notify-ch-webhook-url").value.trim(),
+              bearer_token: $("#notify-ch-webhook-token").value.trim(),
+            },
+          },
+        };
+        const res = await api("/api/notifications", { method: "PUT", body: payload });
+        state.lastNotifications = res.notifications;
+        renderNotifications(res.notifications);
+        showToast(t("notify.saved"), "ok");
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        setBtnLoading(btn, false);
+      }
+    });
+    $("#btn-notify-test").addEventListener("click", async () => {
+      const btn = $("#btn-notify-test");
+      setBtnLoading(btn, true, t("btn.testing") || "...");
+      try {
+        const res = await api("/api/notifications/test", { method: "POST" });
+        const entries = Object.entries(res.results || {});
+        if (!entries.length) {
+          showToast(res.message || t("notify.test_none"), "warn");
+        } else if (res.ok) {
+          showToast(t("notify.test_ok"), "ok");
+        } else {
+          const detail = entries
+            .filter(([, v]) => !v.ok)
+            .map(([k, v]) => `${k}: ${v.error || "failed"}`)
+            .join("; ");
+          showToast(t("notify.test_partial", { detail }), "error");
+        }
       } catch (err) {
         showToast(err.message, "error");
       } finally {

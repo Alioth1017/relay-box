@@ -43,6 +43,8 @@ SENSITIVE_DATA_FILES = {
     "auth.json",
     "public_inbound.json",
     "alidns.env",
+    "dns_creds.json",
+    "notifications.json",
     "baremetal.env",
     "settings.json",
     "config.json",

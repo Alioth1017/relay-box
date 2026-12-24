@@ -10,6 +10,8 @@ __pycache__/
 # Runtime & secrets (never bake into image)
 data/
 alidns.env
+dns_creds.json
+notifications.json
 auth.json
 admin.json
 admin_password.txt

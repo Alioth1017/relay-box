@@ -27,6 +27,13 @@ from typing import Any, Callable
 from urllib.parse import quote
 
 from app.builder import write_secure_file
+from app.dns_providers import (
+    ALL_DNS_ENV_KEYS,
+    DEFAULT_DNS_PROVIDER,
+    DNS_PROVIDERS,
+    collect_dns_secret_values,
+    load_dns_credentials,
+)
 from app.settings import (
     EMAIL_RE,
     HOSTNAME_LABEL_RE,
@@ -48,7 +55,10 @@ MAX_JOB_LOG_LINES = 80
 TLS_STATE_FILENAME = "tls_state.json"
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
-_ENV_CRED_RE = re.compile(r"((?:Ali_Key|Ali_Secret)\s*=\s*)[^\s\"']+", re.IGNORECASE)
+_ENV_CRED_RE = re.compile(
+    r"((?:" + "|".join(re.escape(k) for k in ALL_DNS_ENV_KEYS) + r")\s*=\s*)[^\s\"']+",
+    re.IGNORECASE,
+)
 _RESERVED_EMAIL_DOMAINS = ("example.com", "example.org", "example.net", "localhost", "invalid", "test")
 
 _launch_lock = threading.Lock()
@@ -252,13 +262,24 @@ def parse_cert_info(data_dir: Path) -> dict[str, Any]:
     return info
 
 
-def redact_acme_line(line: str, ali_key: str = "", ali_secret: str = "") -> str:
-    """Strip ANSI codes and redact AliDNS credentials and sensitive tokens from a log line."""
+def redact_acme_line(
+    line: str,
+    ali_key: str = "",
+    ali_secret: str = "",
+    *,
+    extra_secrets: list[str] | tuple[str, ...] | None = None,
+) -> str:
+    """Strip ANSI codes and redact DNS credentials and sensitive tokens from a log line."""
     clean = _ANSI_RE.sub("", line).rstrip("\r\n")
     if ali_key:
         clean = clean.replace(ali_key, "<redacted>")
     if ali_secret:
         clean = clean.replace(ali_secret, "<redacted>")
+    if extra_secrets:
+        for secret_val in extra_secrets:
+            s = str(secret_val or "").strip()
+            if len(s) >= 6:
+                clean = clean.replace(s, "<redacted>")
     clean = _ENV_CRED_RE.sub(r"\1<redacted>", clean)
     return redact_sensitive_text(clean)
 
@@ -268,6 +289,7 @@ def _default_job() -> dict[str, Any]:
         "state": "idle",
         "action": "",
         "domain": "",
+        "provider": DEFAULT_DNS_PROVIDER,
         "ca": DEFAULT_CA,
         "wildcard": False,
         "started_at": "",
@@ -350,7 +372,7 @@ def load_tls_state(data_dir: Path) -> dict[str, Any]:
                 raw_job = raw.get("last_job")
                 if isinstance(raw_job, dict):
                     job = _default_job()
-                    for field in ("state", "action", "domain", "ca", "started_at", "finished_at", "error"):
+                    for field in ("state", "action", "domain", "provider", "ca", "started_at", "finished_at", "error"):
                         if field in raw_job and isinstance(raw_job[field], str):
                             job[field] = raw_job[field]
                     if isinstance(raw_job.get("wildcard"), bool):
@@ -664,14 +686,15 @@ def _prepare_job_params(
     *,
     ca: str | None,
     wildcard: bool | None,
-) -> tuple[Path, str, str, str, str, str, bool]:
+) -> tuple[Path, str, str, dict[str, str], str, str, str, bool]:
     acme_sh = find_acme_sh()
     if acme_sh is None:
         raise ValueError("acme.sh is not installed; unable to issue certificates automatically")
 
-    ali_key, ali_secret, configured = parse_alidns_env(data_dir)
-    if not configured:
-        raise ValueError("Alibaba Cloud DNS credentials are not configured")
+    dns_cfg = load_dns_credentials(data_dir)
+    if not dns_cfg["configured"]:
+        spec = DNS_PROVIDERS[dns_cfg["provider"]]
+        raise ValueError(f"DNS credentials for {spec.name_en} are not configured")
 
     domain, email = _load_domain_and_email(data_dir)
     issuable, reason = validate_issuable_domain(domain)
@@ -681,7 +704,16 @@ def _prepare_job_params(
     st = load_tls_state(data_dir)
     resolved_ca = _normalize_ca(ca if ca is not None else st["ca"])
     resolved_wildcard = bool(wildcard) if wildcard is not None else bool(st["wildcard"])
-    return acme_sh, ali_key, ali_secret, domain, email, resolved_ca, resolved_wildcard
+    return (
+        acme_sh,
+        str(dns_cfg["provider"]),
+        str(dns_cfg["acme_plugin"]),
+        dict(dns_cfg["credentials"]),
+        domain,
+        email,
+        resolved_ca,
+        resolved_wildcard,
+    )
 
 
 def run_acme_certificate_job(
@@ -694,7 +726,7 @@ def run_acme_certificate_job(
     log_callback: Callable[[str], None] | None = None,
     _already_registered_active: bool = False,
 ) -> dict[str, Any]:
-    """Execute AliDNS ACME issuance/renewal synchronously with cross-process lock."""
+    """Execute DNS-01 ACME issuance/renewal synchronously with cross-process lock."""
     data_key = str(data_dir.resolve())
     acme_dir = data_dir / "acme"
     acme_dir.mkdir(parents=True, exist_ok=True)
@@ -709,6 +741,7 @@ def run_acme_certificate_job(
     st_ref: dict[str, Any] | None = None
     job_ref: dict[str, Any] | None = None
     log_buf: deque[str] = deque(maxlen=MAX_JOB_LOG_LINES)
+    all_secrets: list[str] = []
     try:
         try:
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -720,9 +753,19 @@ def run_acme_certificate_job(
             with _launch_lock:
                 _active_data_dirs.add(data_key)
 
-        acme_sh, ali_key, ali_secret, domain, email, resolved_ca, resolved_wildcard = (
-            _prepare_job_params(data_dir, ca=ca, wildcard=wildcard)
-        )
+        (
+            acme_sh,
+            provider_id,
+            acme_plugin,
+            provider_creds,
+            domain,
+            email,
+            resolved_ca,
+            resolved_wildcard,
+        ) = _prepare_job_params(data_dir, ca=ca, wildcard=wildcard)
+        all_secrets = [v for v in provider_creds.values() if isinstance(v, str) and len(v.strip()) >= 6]
+        ali_key = provider_creds.get("Ali_Key", "")
+        ali_secret = provider_creds.get("Ali_Secret", "")
 
         st = load_tls_state(data_dir)
         st["ca"] = resolved_ca
@@ -731,6 +774,7 @@ def run_acme_certificate_job(
             "state": "running",
             "action": action,
             "domain": domain,
+            "provider": provider_id,
             "ca": resolved_ca,
             "wildcard": resolved_wildcard,
             "started_at": _iso_now(),
@@ -752,7 +796,9 @@ def run_acme_certificate_job(
             last_flush[0] = time.monotonic()
 
         def _emit(line: str, *, force_flush: bool = False) -> None:
-            safe = redact_acme_line(line, ali_key=ali_key, ali_secret=ali_secret)
+            safe = redact_acme_line(
+                line, ali_key=ali_key, ali_secret=ali_secret, extra_secrets=all_secrets
+            )
             if not safe:
                 return
             log_buf.append(safe)
@@ -767,8 +813,8 @@ def run_acme_certificate_job(
 
         # Credentials passed ONLY via subprocess env (never argv).
         env = dict(os.environ)
-        env["Ali_Key"] = ali_key
-        env["Ali_Secret"] = ali_secret
+        for env_key, env_val in provider_creds.items():
+            env[env_key] = env_val
         env["LE_WORKING_DIR"] = str(acme_sh.parent)
         env["LE_CONFIG_HOME"] = str(acme_dir)
         env["AUTO_UPGRADE"] = "0"
@@ -783,7 +829,7 @@ def run_acme_certificate_job(
         _emit(
             f"Starting {action} for {domain}"
             + (f" ({', '.join(domain_args)})" if resolved_wildcard else "")
-            + f" using CA={resolved_ca}",
+            + f" using provider={provider_id} ({acme_plugin}) CA={resolved_ca}",
             force_flush=True,
         )
 
@@ -804,11 +850,11 @@ def run_acme_certificate_job(
         if reg_rc != 0:
             _emit(f"Account registration exited with code {reg_rc} (continuing)", force_flush=True)
 
-        # Step 2: Issue certificate via Alibaba Cloud DNS-01.
+        # Step 2: Issue certificate via whitelisted DNS-01 plugin.
         issue_args = [
             "--issue",
             "--dns",
-            "dns_ali",
+            acme_plugin,
             *domain_args,
             "--server",
             resolved_ca,
@@ -822,10 +868,11 @@ def run_acme_certificate_job(
         _flush_logs()
         # acme.sh exit code 2 means cert already valid and not due for renewal (skip).
         if issue_rc != 0 and not (issue_rc == 2 and not force):
-            diag = _probe_alidns_zone(domain, ali_key, ali_secret)
-            if diag:
-                _emit(diag, force_flush=True)
-                raise RuntimeError(f"acme.sh --issue failed (exit {issue_rc}): {diag}")
+            if provider_id == "alidns":
+                diag = _probe_alidns_zone(domain, ali_key, ali_secret)
+                if diag:
+                    _emit(diag, force_flush=True)
+                    raise RuntimeError(f"acme.sh --issue failed (exit {issue_rc}): {diag}")
             tail = _pick_acme_error_line(log_buf)
             if tail:
                 raise RuntimeError(f"acme.sh --issue failed (exit {issue_rc}): {tail}")
@@ -864,8 +911,8 @@ def run_acme_certificate_job(
     except AcmeJobBusyError:
         raise
     except Exception as exc:
-        ali_key, ali_secret, _ = parse_alidns_env(data_dir)
-        err_msg = redact_acme_line(str(exc), ali_key=ali_key, ali_secret=ali_secret)
+        secrets_list = all_secrets or collect_dns_secret_values(data_dir)
+        err_msg = redact_acme_line(str(exc), extra_secrets=secrets_list)
         try:
             st = st_ref if st_ref is not None else load_tls_state(data_dir)
             job = job_ref if job_ref is not None else dict(st.get("last_job") or _default_job())
@@ -928,7 +975,7 @@ def start_acme_job_async(
             except OSError:
                 pass
 
-        _, _, _, domain, _, resolved_ca, resolved_wildcard = _prepare_job_params(
+        _, provider_id, _, _, domain, _, resolved_ca, resolved_wildcard = _prepare_job_params(
             data_dir, ca=ca, wildcard=wildcard
         )
 
@@ -939,12 +986,13 @@ def start_acme_job_async(
             "state": "running",
             "action": action,
             "domain": domain,
+            "provider": provider_id,
             "ca": resolved_ca,
             "wildcard": resolved_wildcard,
             "started_at": _iso_now(),
             "finished_at": "",
             "error": "",
-            "logs": [f"Queued {action} for {domain} (CA={resolved_ca})"],
+            "logs": [f"Queued {action} for {domain} (provider={provider_id}, CA={resolved_ca})"],
         }
         st["last_job"] = job
         save_tls_state(data_dir, st)
@@ -988,9 +1036,9 @@ def maybe_auto_renew_certificate(
         return {"action": "skipped", "reason": "disabled"}
     if find_acme_sh() is None:
         return {"action": "skipped", "reason": "acme_unavailable"}
-    _, _, configured = parse_alidns_env(data_dir)
-    if not configured:
-        return {"action": "skipped", "reason": "alidns_missing"}
+    dns_cfg = load_dns_credentials(data_dir)
+    if not dns_cfg["configured"]:
+        return {"action": "skipped", "reason": "dns_missing"}
     try:
         domain, _ = _load_domain_and_email(data_dir)
     except Exception:

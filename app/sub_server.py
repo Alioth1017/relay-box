@@ -1,8 +1,9 @@
-"""Hardened HTTP/HTTPS subscription server with automatic TLS certificate hot-reload."""
+"""Hardened HTTP/HTTPS subscription server with smart UA adaptation, memory cache, and TLS hot-reload."""
 
 from __future__ import annotations
 
 import argparse
+import base64
 import hmac
 import json
 import re
@@ -10,6 +11,7 @@ import ssl
 import sys
 import threading
 import time
+from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -18,6 +20,8 @@ from app.settings import get_data_dir
 
 SUB_TOKEN_RE = re.compile(r"/sub/[^/\s?#]+")
 _SUB_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+MAX_CONCURRENT_REQUESTS = 64
+MAX_PAYLOAD_CACHE_ENTRIES = 64
 
 
 def load_sub_settings(public_inbound_path: Path) -> tuple[int, str]:
@@ -38,6 +42,53 @@ def _file_sig(path: Path) -> tuple[int, int] | None:
     if st.st_size == 0:
         return None
     return (st.st_mtime_ns, st.st_size)
+
+
+def detect_format_from_ua(user_agent: str) -> str:
+    """Detect subscription output format from client User-Agent when ?format= is omitted."""
+    ua = str(user_agent or "").lower()
+    if any(tok in ua for tok in ("clash", "mihomo", "stash", "flclash", "verge")):
+        return "clash"
+    if any(tok in ua for tok in ("sing-box", "singbox", "sfa", "sfi", "sfm", "hiddify", "karing")):
+        return "singbox"
+    return "v2rayn"
+
+
+def _encode_profile_title(title: str) -> str:
+    clean = str(title or "relay-box").replace("\r", " ").replace("\n", " ").strip() or "relay-box"
+    encoded = base64.b64encode(clean.encode("utf-8")).decode("ascii")
+    return f"base64:{encoded}"
+
+
+class _PayloadCache:
+    """Thread-safe LRU file payload cache invalidated by (mtime_ns, size)."""
+
+    def __init__(self, max_entries: int = MAX_PAYLOAD_CACHE_ENTRIES) -> None:
+        self.max_entries = max(1, max_entries)
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[Path, tuple[tuple[int, int], bytes]] = OrderedDict()
+
+    def read(self, path: Path) -> bytes | None:
+        sig = _file_sig(path)
+        if sig is None:
+            with self._lock:
+                self._entries.pop(path, None)
+            return None
+        with self._lock:
+            cached = self._entries.get(path)
+            if cached is not None and cached[0] == sig:
+                self._entries.move_to_end(path)
+                return cached[1]
+        try:
+            payload = path.read_bytes()
+        except OSError:
+            return None
+        with self._lock:
+            self._entries[path] = (sig, payload)
+            self._entries.move_to_end(path)
+            while len(self._entries) > self.max_entries:
+                self._entries.popitem(last=False)
+        return payload
 
 
 def build_ssl_context(cert_path: Path, key_path: Path) -> ssl.SSLContext | None:
@@ -150,41 +201,59 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
         server_address: tuple[str, int],
         RequestHandlerClass,
         cert_reloader: CertReloader,
+        *,
+        max_concurrent: int = MAX_CONCURRENT_REQUESTS,
     ) -> None:
         self.cert_reloader = cert_reloader
+        self._conn_sem = threading.BoundedSemaphore(max(1, max_concurrent))
         super().__init__(server_address, RequestHandlerClass)
 
     def finish_request(self, request, client_address) -> None:
-        request.settimeout(10)
-        ssl_context = self.cert_reloader.get_context()
-        if ssl_context is not None:
+        if not self._conn_sem.acquire(blocking=False):
             try:
-                wrapped = ssl_context.wrap_socket(request, server_side=True)
-            except (ssl.SSLError, OSError):
-                try:
-                    request.close()
-                except OSError:
-                    pass
-                return
+                request.sendall(
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+            except OSError:
+                pass
             try:
-                super().finish_request(wrapped, client_address)
-            finally:
-                try:
-                    wrapped.close()
-                except OSError:
-                    pass
+                request.close()
+            except OSError:
+                pass
             return
-        super().finish_request(request, client_address)
+        try:
+            request.settimeout(10)
+            ssl_context = self.cert_reloader.get_context()
+            if ssl_context is not None:
+                try:
+                    wrapped = ssl_context.wrap_socket(request, server_side=True)
+                except (ssl.SSLError, OSError):
+                    try:
+                        request.close()
+                    except OSError:
+                        pass
+                    return
+                try:
+                    super().finish_request(wrapped, client_address)
+                finally:
+                    try:
+                        wrapped.close()
+                    except OSError:
+                        pass
+                return
+            super().finish_request(request, client_address)
+        finally:
+            self._conn_sem.release()
 
 
-FORMAT_SPECS: dict[str, tuple[str, str]] = {
-    "v2rayn": ("sub.txt", "text/plain; charset=utf-8"),
-    "clash": ("sub_clash.yaml", "text/yaml; charset=utf-8"),
-    "mihomo": ("sub_clash.yaml", "text/yaml; charset=utf-8"),
-    "yaml": ("sub_clash.yaml", "text/yaml; charset=utf-8"),
-    "singbox": ("sub_singbox.json", "application/json; charset=utf-8"),
-    "sing-box": ("sub_singbox.json", "application/json; charset=utf-8"),
-    "json": ("sub_singbox.json", "application/json; charset=utf-8"),
+FORMAT_SPECS: dict[str, tuple[str, str, str]] = {
+    "v2rayn": ("sub.txt", "text/plain; charset=utf-8", "txt"),
+    "clash": ("sub_clash.yaml", "text/yaml; charset=utf-8", "yaml"),
+    "mihomo": ("sub_clash.yaml", "text/yaml; charset=utf-8", "yaml"),
+    "yaml": ("sub_clash.yaml", "text/yaml; charset=utf-8", "yaml"),
+    "singbox": ("sub_singbox.json", "application/json; charset=utf-8", "json"),
+    "sing-box": ("sub_singbox.json", "application/json; charset=utf-8", "json"),
+    "json": ("sub_singbox.json", "application/json; charset=utf-8", "json"),
 }
 
 
@@ -198,10 +267,10 @@ class SubRegistryReloader:
         self._lock = threading.Lock()
         self._last_check = 0.0
         self._last_sig: tuple[int, int] | None = None
-        self._routes: list[tuple[str, Path]] = []
+        self._routes: list[tuple[str, Path, str, str]] = []
         self.refresh(force=True)
 
-    def refresh(self, *, force: bool = False) -> list[tuple[str, Path]]:
+    def refresh(self, *, force: bool = False) -> list[tuple[str, Path, str, str]]:
         now = time.monotonic()
         if not force and (now - self._last_check) < self.check_interval:
             return self._routes
@@ -219,10 +288,10 @@ class SubRegistryReloader:
                 return self._routes
             try:
                 pub = json.loads(self.public_inbound_path.read_text(encoding="utf-8"))
-                routes: list[tuple[str, Path]] = []
+                routes: list[tuple[str, Path, str, str]] = []
                 default_tok = str(pub.get("sub_token") or "").strip()
                 if default_tok:
-                    routes.append((f"/sub/{default_tok}", self.data_dir))
+                    routes.append((f"/sub/{default_tok}", self.data_dir, "default", "relay-box"))
                 subs_root = self.data_dir / "subs"
                 subs_root_resolved = subs_root.resolve()
                 for sub in pub.get("subscriptions") or []:
@@ -230,10 +299,11 @@ class SubRegistryReloader:
                         continue
                     sub_id = str(sub.get("id") or "").strip()
                     tok = str(sub.get("token") or "").strip()
+                    display_name = str(sub.get("name") or sub_id).strip() or sub_id
                     if sub_id and tok and _SUB_ID_RE.match(sub_id):
                         candidate_dir = subs_root / sub_id
                         if candidate_dir.resolve().parent == subs_root_resolved:
-                            routes.append((f"/sub/{tok}", candidate_dir))
+                            routes.append((f"/sub/{tok}", candidate_dir, sub_id, display_name))
                 self._routes = routes
                 self._last_sig = sig
             except Exception as exc:
@@ -244,13 +314,17 @@ class SubRegistryReloader:
                 )
             return self._routes
 
-    def resolve(self, req_path: str) -> Path | None:
+    def resolve_entry(self, req_path: str) -> tuple[Path, str, str] | None:
         routes = self.refresh(force=False)
-        matched_dir: Path | None = None
-        for expected_path, base_dir in routes:
+        matched: tuple[Path, str, str] | None = None
+        for expected_path, base_dir, sub_id, display_name in routes:
             if hmac.compare_digest(req_path, expected_path):
-                matched_dir = base_dir
-        return matched_dir
+                matched = (base_dir, sub_id, display_name)
+        return matched
+
+    def resolve(self, req_path: str) -> Path | None:
+        entry = self.resolve_entry(req_path)
+        return entry[0] if entry is not None else None
 
 
 def make_handler(
@@ -260,6 +334,7 @@ def make_handler(
     registry_reloader: SubRegistryReloader | None = None,
 ):
     data_dir = sub_path.parent
+    payload_cache = _PayloadCache()
 
     class SubscriptionHandler(BaseHTTPRequestHandler):
         server_version = ""
@@ -268,34 +343,46 @@ def make_handler(
         def _handle(self, send_body: bool) -> None:
             parsed = urlsplit(self.path)
             req_path = parsed.path
-            base_dir: Path | None = None
+            entry: tuple[Path, str, str] | None = None
             if registry_reloader is not None:
-                base_dir = registry_reloader.resolve(req_path)
+                entry = registry_reloader.resolve_entry(req_path)
             elif hmac.compare_digest(req_path, expected_path):
-                base_dir = data_dir
+                entry = (data_dir, "default", "relay-box")
 
-            if base_dir is not None:
-                fmt_values = parse_qs(parsed.query).get("format", [""])
-                fmt_key = (fmt_values[0] or "v2rayn").strip().lower()
+            if entry is not None:
+                base_dir, sub_id, display_name = entry
+                fmt_values = parse_qs(parsed.query).get("format", [])
+                raw_fmt = (fmt_values[0] if fmt_values else "").strip().lower()
+                if raw_fmt:
+                    fmt_key = raw_fmt
+                else:
+                    fmt_key = detect_format_from_ua(self.headers.get("User-Agent", ""))
                 if fmt_key not in FORMAT_SPECS:
                     self.send_response(400)
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
-                filename, content_type = FORMAT_SPECS[fmt_key]
+                filename, content_type, ext = FORMAT_SPECS[fmt_key]
                 target_path = sub_path if (base_dir == data_dir and filename == "sub.txt") else (base_dir / filename)
-                if not target_path.exists():
+                payload = payload_cache.read(target_path)
+                if payload is None:
                     self.send_response(404)
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
-                payload = target_path.read_bytes()
+                safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", sub_id) or "default"
                 self.send_response(200)
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(payload)))
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("Vary", "User-Agent")
                 self.send_header("Profile-Update-Interval", "24")
+                self.send_header("Profile-Title", _encode_profile_title(display_name))
+                self.send_header(
+                    "Content-Disposition",
+                    f'attachment; filename="relay-box-{safe_id}.{ext}"',
+                )
                 self.end_headers()
                 if send_body:
                     self.wfile.write(payload)
@@ -333,7 +420,7 @@ def make_handler(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Serve v2rayN subscription over HTTP or HTTPS.")
+    parser = argparse.ArgumentParser(description="Serve relay-box subscriptions over HTTP or HTTPS.")
     parser.add_argument("--data-dir", type=Path, default=None, help="Runtime data directory")
     parser.add_argument("--port", type=int, default=None, help="Override listen port")
     parser.add_argument("--cert", type=Path, default=None, help="Override TLS fullchain certificate path")

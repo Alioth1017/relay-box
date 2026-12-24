@@ -26,6 +26,7 @@ DEFAULT_PROTOCOLS = [
 DEFAULT_EXCLUDE_REGEX = (
     r"(?i)(剩余流量|套餐到期|过期时间|官网|重置|流量重置|expire|traffic|notice)"
 )
+SUB_RULE_TEMPLATES = ("minimal", "cn_direct")
 
 PROTOCOL_ALIASES = {
     "hy2": "hysteria2",
@@ -237,6 +238,7 @@ def default_settings_template() -> dict[str, Any]:
         "default_protocols": list(DEFAULT_PROTOCOLS),
         "default_sub_url": "",
         "default_exclude_regex": DEFAULT_EXCLUDE_REGEX,
+        "sub_rule_template": "minimal",
         "regions": [
             {
                 "tag": "us",
@@ -407,6 +409,12 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
     except ValueError as exc:
         raise ValueError(f"lan_listen must be a valid IP address, got {lan_listen!r}") from exc
 
+    raw_tpl = str(raw.get("sub_rule_template") or "minimal").strip().lower()
+    if raw_tpl not in SUB_RULE_TEMPLATES:
+        raise ValueError(
+            f"sub_rule_template must be one of {list(SUB_RULE_TEMPLATES)}, got {raw.get('sub_rule_template')!r}"
+        )
+
     return {
         "domain": domain,
         "sni": sni,
@@ -423,6 +431,7 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         "default_protocols": default_protocols,
         "default_sub_url": default_sub_url,
         "default_exclude_regex": default_exclude_regex,
+        "sub_rule_template": raw_tpl,
         "regions": regions,
     }
 

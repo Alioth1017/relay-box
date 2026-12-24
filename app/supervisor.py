@@ -14,9 +14,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from app.acme_manager import AUTO_RENEW_CHECK_INTERVAL_SECONDS, maybe_auto_renew_certificate
+from app.acme_manager import AUTO_RENEW_CHECK_INTERVAL_SECONDS, maybe_auto_renew_certificate, parse_cert_info
 from app.admin_auth import ensure_admin_credentials
 from app.builder import print_summary, sync_once, write_secure_file
+from app.notifier import dispatch_event_async
 from app.settings import (
     get_admin_enabled,
     get_admin_host,
@@ -393,11 +394,26 @@ def main() -> int:
                 state["last_sync_ok"] = True
                 state["last_sync_error"] = ""
                 state["cache_fallback_tags"] = list(res.cache_fallback_tags)
+            if res.cache_fallback_tags:
+                tags_str = ", ".join(res.cache_fallback_tags)
+                dispatch_event_async(
+                    data_dir,
+                    "sync_fallback",
+                    "Subscription fallback to cache",
+                    f"Regions using cached nodes: {tags_str}",
+                    dedupe_key=tags_str,
+                )
             if res.changed:
                 logger.write("[supervisor] config.json changed; scheduling sing-box restart")
                 restart_sb_event.set()
         except Exception as exc:
             logger.write(f"[supervisor] Sync failed: {exc}")
+            dispatch_event_async(
+                data_dir,
+                "sync_failed",
+                "Subscription sync failed",
+                str(exc),
+            )
             with state_lock:
                 state["last_sync_at"] = _iso_now()
                 state["last_sync_ok"] = False
@@ -450,6 +466,23 @@ def main() -> int:
                     elif res.get("action") == "failed":
                         err = (res.get("job") or {}).get("error") or "unknown error"
                         logger.write(f"[supervisor] TLS certificate auto-renewal failed: {err}")
+                        dispatch_event_async(
+                            data_dir,
+                            "cert_renew_failed",
+                            "TLS auto-renewal failed",
+                            err,
+                        )
+                    elif res.get("action") == "skipped":
+                        cert_info = parse_cert_info(data_dir)
+                        days_left = cert_info.get("days_left")
+                        if cert_info.get("installed") and isinstance(days_left, int) and days_left <= 30:
+                            dispatch_event_async(
+                                data_dir,
+                                "cert_expiring",
+                                "TLS certificate expiring soon",
+                                f"Certificate expires in {days_left} day(s) (auto-renew skipped: {res.get('reason')}).",
+                                dedupe_key=f"exp-{days_left}",
+                            )
                 except Exception as exc:
                     logger.write(f"[supervisor] TLS auto-renewal check error: {exc}")
             if stop_event.wait(timeout=AUTO_RENEW_CHECK_INTERVAL_SECONDS):

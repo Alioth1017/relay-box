@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import contextlib
 import copy
 import fcntl
@@ -22,7 +23,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
 
-from app.fetcher import fetch_region_nodes
+from app.fetcher import fetch_region_nodes, fetch_text
+from app.parsers import parse_subscription
 from app.parsers.models import ParsedNode
 from app.settings import format_url_host, load_settings
 
@@ -30,6 +32,42 @@ PUBLIC_INBOUND_TAG = "in-vless-public"
 SUB_ID_RE = re.compile(r"^sub_[a-f0-9]{8}$")
 _TOKEN_ALPHABET = string.ascii_letters + string.digits
 SYNC_LOCK_FILENAME = ".sync.lock"
+_CN_DIRECT_SUFFIXES = (
+    "cn",
+    "qq.com",
+    "wechat.com",
+    "alicdn.com",
+    "alipay.com",
+    "alibaba.com",
+    "aliyun.com",
+    "taobao.com",
+    "tmall.com",
+    "jd.com",
+    "360buyimg.com",
+    "baidu.com",
+    "bdstatic.com",
+    "bilibili.com",
+    "hdslb.com",
+    "bilivideo.com",
+    "zhihu.com",
+    "zhimg.com",
+    "douyin.com",
+    "bytedance.com",
+    "163.com",
+    "126.net",
+    "netease.com",
+    "meituan.com",
+    "dianping.com",
+    "xiaomi.com",
+    "mi.com",
+    "huawei.com",
+    "ctrip.com",
+    "weibo.com",
+    "csdn.net",
+    "gitee.com",
+    "feishu.cn",
+    "dingtalk.com",
+)
 _sync_tls = threading.local()
 
 
@@ -363,6 +401,12 @@ def build_config(
     outbounds: list[dict[str, Any]] = []
     route_rules: list[dict[str, Any]] = [
         {"action": "sniff"},
+        {"inbound": [PUBLIC_INBOUND_TAG], "ip_is_private": True, "action": "reject"},
+        {
+            "inbound": [PUBLIC_INBOUND_TAG],
+            "ip_cidr": ["169.254.0.0/16", "fe80::/10", "100.64.0.0/10"],
+            "action": "reject",
+        },
         {"ip_is_private": True, "outbound": "direct"},
     ]
 
@@ -558,6 +602,7 @@ def build_clash_yaml_subscription(
     *,
     include_auto: bool = True,
     users_override: dict[str, str] | None = None,
+    rule_template: str | None = None,
 ) -> str:
     """Build a Clash / Mihomo YAML subscription profile for VLESS-Reality relay nodes."""
     import yaml
@@ -598,6 +643,12 @@ def build_clash_yaml_subscription(
             }
         )
 
+    tpl = (rule_template or str(settings.get("sub_rule_template") or "minimal")).strip().lower()
+    clash_rules = ["GEOIP,PRIVATE,DIRECT,no-resolve"]
+    if tpl == "cn_direct":
+        clash_rules.extend(f"DOMAIN-SUFFIX,{suffix},DIRECT" for suffix in _CN_DIRECT_SUFFIXES)
+    clash_rules.append("MATCH,RELAY")
+
     doc: dict[str, Any] = {
         "mixed-port": 7890,
         "allow-lan": False,
@@ -611,10 +662,7 @@ def build_clash_yaml_subscription(
                 "proxies": [*proxy_names, "DIRECT"],
             }
         ],
-        "rules": [
-            "GEOIP,PRIVATE,DIRECT,no-resolve",
-            "MATCH,RELAY",
-        ],
+        "rules": clash_rules,
     }
     return yaml.safe_dump(doc, allow_unicode=True, sort_keys=False)
 
@@ -626,6 +674,7 @@ def build_singbox_json_subscription(
     *,
     include_auto: bool = True,
     users_override: dict[str, str] | None = None,
+    rule_template: str | None = None,
 ) -> str:
     """Build a sing-box 1.14 client JSON subscription profile for VLESS-Reality relay nodes."""
     domain = str(public_cfg["domain"])
@@ -668,6 +717,19 @@ def build_singbox_json_subscription(
             }
         )
 
+    tpl = (rule_template or str(settings.get("sub_rule_template") or "minimal")).strip().lower()
+    sb_rules: list[dict[str, Any]] = [
+        {"action": "sniff"},
+        {"ip_is_private": True, "outbound": "direct"},
+    ]
+    if tpl == "cn_direct":
+        sb_rules.append(
+            {
+                "domain_suffix": [f".{s}" if "." not in s else s for s in _CN_DIRECT_SUFFIXES],
+                "outbound": "direct",
+            }
+        )
+
     doc: dict[str, Any] = {
         "log": {"level": "info", "timestamp": True},
         "dns": {
@@ -694,10 +756,7 @@ def build_singbox_json_subscription(
         ],
         "route": {
             "default_domain_resolver": "local-dns",
-            "rules": [
-                {"action": "sniff"},
-                {"ip_is_private": True, "outbound": "direct"},
-            ],
+            "rules": sb_rules,
             "final": "proxy",
         },
     }
@@ -847,15 +906,46 @@ def sync_once(
         cache_fallback_tags: list[str] = []
         url_memo: dict[str, list[ParsedNode]] = {}
 
+        # Prefetch distinct upstream subscription URLs concurrently (bounded to 4 workers).
+        timeout_sec = int(settings["fetch_timeout_seconds"])
+        user_agent = str(settings["fetch_user_agent"])
+        proxy_url = str(settings["fetch_proxy"])
+        unique_urls: list[str] = []
+        for region in regions:
+            u = str(region["sub_url"])
+            if u and u not in unique_urls:
+                unique_urls.append(u)
+
+        if len(unique_urls) > 1:
+            def _prefetch(url: str) -> tuple[str, list[ParsedNode] | None]:
+                try:
+                    raw_text = fetch_text(
+                        url,
+                        timeout=timeout_sec,
+                        user_agent=user_agent,
+                        proxy_url=proxy_url,
+                    )
+                    nodes = parse_subscription(raw_text)
+                    return (url, nodes if nodes else None)
+                except Exception:
+                    return (url, None)
+
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=min(4, len(unique_urls))
+            ) as pool:
+                for url, nodes in pool.map(_prefetch, unique_urls):
+                    if nodes:
+                        url_memo[url] = nodes
+
         for region in regions:
             tag = str(region["tag"])
             nodes, used_cache = fetch_region_nodes(
                 tag=tag,
                 sub_url=str(region["sub_url"]),
                 cache_dir=cache_dir,
-                timeout=int(settings["fetch_timeout_seconds"]),
-                user_agent=str(settings["fetch_user_agent"]),
-                proxy_url=str(settings["fetch_proxy"]),
+                timeout=timeout_sec,
+                user_agent=user_agent,
+                proxy_url=proxy_url,
                 url_memo=url_memo,
             )
             if used_cache:
