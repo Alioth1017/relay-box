@@ -35,7 +35,7 @@ jobs:
             scripts/baremetal.sh
 
       - name: JavaScript syntax check
-        run: node --check app/web/i18n.js app/web/app.js
+        run: node --check app/web/i18n.js app/web/app.js docs/main.js
 
       - name: Validate Compose files
         run: |

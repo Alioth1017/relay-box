@@ -4,7 +4,7 @@
 
 <h1 align="center">relay-box</h1>
 
-<p align="center"><strong>English</strong> | <a href="README.zh-CN.md">简体中文</a></p>
+<p align="center"><strong>English</strong> | <a href="README.zh-CN.md">简体中文</a> | <a href="https://alioth1017.github.io/relay-box/">Project Homepage</a></p>
 
 <p align="center">Self-hosted multi-region <code>sing-box</code> relay &amp; subscription hub featuring multi-protocol subscription parsing, single-port VLESS + Reality routing, AliDNS auto-HTTPS certificates, and a standalone Web Admin console. Supports both <strong>Docker</strong> (multi-arch GHCR images or local build) and <strong>cross-platform bare-metal</strong> deployment (Linux <code>systemd</code> / macOS <code>launchd</code>).</p>
 

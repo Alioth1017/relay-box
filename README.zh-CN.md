@@ -4,7 +4,7 @@
 
 <h1 align="center">relay-box</h1>
 
-<p align="center"><a href="README.md">English</a> | <strong>简体中文</strong></p>
+<p align="center"><a href="README.md">English</a> | <strong>简体中文</strong> | <a href="https://alioth1017.github.io/relay-box/">项目主页</a></p>
 
 <p align="center">基于 <code>sing-box</code> 的多地区中转与订阅汇聚服务：内置多协议订阅解析、单端口 VLESS + Reality 分流、AliDNS 自动 HTTPS 证书与独立 Web 配置控制台。支持 <strong>Docker 容器</strong>（GHCR 多架构预构建镜像 / 本地构建）与 <strong>跨平台裸金属</strong>（Linux <code>systemd</code> / macOS <code>launchd</code>）部署。</p>
 

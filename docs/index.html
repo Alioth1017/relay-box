@@ -1,0 +1,601 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#0b847a" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#051118" media="(prefers-color-scheme: dark)">
+  <title>relay-box: 多地区 sing-box 中转与订阅汇聚服务</title>
+  <meta name="description" content="基于 sing-box 的开源代理中转网关：汇聚多协议订阅、单端口 VLESS + Reality 分流、内置 AliDNS HTTPS 与独立 Web 控制台。">
+  <meta property="og:title" content="relay-box: Multi-region sing-box relay &amp; subscription hub">
+  <meta property="og:description" content="Self-hosted sing-box relay gateway with multi-protocol subscription parsing, single-port VLESS + Reality routing, built-in AliDNS HTTPS, and a standalone Web Admin console.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://alioth1017.github.io/relay-box/">
+  <meta property="og:image" content="https://alioth1017.github.io/relay-box/assets/icon-512.png">
+  <link rel="icon" type="image/svg+xml" href="./assets/icon.svg">
+  <link rel="icon" type="image/x-icon" href="./assets/favicon.ico" sizes="any">
+  <link rel="apple-touch-icon" sizes="180x180" href="./assets/apple-touch-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+  <script>
+    (function () {
+      try {
+        var savedTheme = localStorage.getItem('rb_site_theme');
+        if (savedTheme === 'light' || savedTheme === 'dark') {
+          document.documentElement.dataset.theme = savedTheme;
+        }
+        var savedLang = localStorage.getItem('rb_site_lang');
+        var lang = (savedLang === 'zh-CN' || savedLang === 'en')
+          ? savedLang
+          : ((navigator.language || '').toLowerCase().startsWith('zh') ? 'zh-CN' : 'en');
+        document.documentElement.lang = lang;
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="skip_link">跳转到主要内容</a>
+
+  <header class="site-header" id="site-header">
+    <div class="header-inner">
+      <a class="brand" href="#top" aria-label="relay-box home">
+        <img class="brand-icon" src="./assets/icon.svg" alt="" width="30" height="30" decoding="async">
+        <span class="brand-wordmark">relay-box</span>
+      </a>
+
+      <nav class="site-nav" aria-label="Primary" data-i18n-aria-label="nav.aria">
+        <button
+          class="menu-button"
+          type="button"
+          popovertarget="site-menu"
+          popovertargetaction="toggle"
+          aria-controls="site-menu"
+        >
+          <svg class="icon-svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <line x1="4" y1="7" x2="20" y2="7"></line>
+            <line x1="4" y1="12" x2="20" y2="12"></line>
+            <line x1="4" y1="17" x2="20" y2="17"></line>
+          </svg>
+          <span data-i18n="nav.menu">菜单</span>
+        </button>
+
+        <ul id="site-menu" class="site-menu" popover="auto">
+          <li><a href="#topology" data-i18n="nav.topology">架构</a></li>
+          <li><a href="#capabilities" data-i18n="nav.capabilities">特性</a></li>
+          <li><a href="#console" data-i18n="nav.console">控制台</a></li>
+          <li><a href="#deploy" data-i18n="nav.deploy">部署</a></li>
+          <li><a href="#ports" data-i18n="nav.ports">端口</a></li>
+        </ul>
+      </nav>
+
+      <div class="header-actions">
+        <div class="lang-switch" role="group" aria-label="Language" data-i18n-aria-label="lang.aria">
+          <button type="button" class="lang-btn" data-lang="zh-CN" aria-pressed="true">中文</button>
+          <button type="button" class="lang-btn" data-lang="en" aria-pressed="false">EN</button>
+        </div>
+
+        <button
+          type="button"
+          class="icon-btn"
+          id="theme-toggle"
+          aria-label="切换深浅色主题"
+          data-i18n-aria-label="theme.toggle"
+        >
+          <svg class="icon-svg icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg class="icon-svg icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+
+        <a
+          class="icon-btn"
+          href="https://github.com/Alioth1017/relay-box"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="GitHub 仓库"
+          data-i18n-aria-label="github.aria"
+        >
+          <svg class="icon-svg" viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true">
+            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"></path>
+          </svg>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- Hero + Wide Interactive Topology Stage -->
+    <section class="hero" id="top">
+      <div class="hero-backdrop" aria-hidden="true"></div>
+      <div class="hero-inner">
+        <h1 class="hero-title" data-i18n="hero.title">一台主机，掌控多地区中转与订阅</h1>
+        <p class="hero-subtitle" data-i18n="hero.subtitle">基于 sing-box 的开源代理中转网关：汇聚多协议订阅、单端口 VLESS + Reality 分流、内置 AliDNS HTTPS 与独立 Web 控制台。</p>
+        <div class="hero-cta-row">
+          <a class="cta-primary" href="#deploy" data-i18n="hero.cta">快速部署</a>
+        </div>
+
+        <div class="topology-stage" id="topology">
+          <div class="tablist topology-tablist" focusgroup="tablist nomemory" aria-label="中转流量路径" data-i18n-aria-label="topo.tablist_aria">
+            <button type="button" id="topo-tab-public" class="tab-btn" aria-selected="true" focusgroupstart data-route="public" data-i18n="topo.tab_public">公网单端口分流</button>
+            <button type="button" id="topo-tab-lan" class="tab-btn" data-route="lan" data-i18n="topo.tab_lan">局域网多端口出口</button>
+            <button type="button" id="topo-tab-sub" class="tab-btn" data-route="sub" data-i18n="topo.tab_sub">HTTPS 订阅汇聚</button>
+            <button type="button" id="topo-tab-admin" class="tab-btn" data-route="admin" data-i18n="topo.tab_admin">独立管理后台</button>
+          </div>
+
+          <div class="topology-canvas-wrap">
+            <svg
+              id="topology-svg"
+              class="topology-svg"
+              viewBox="0 0 960 300"
+              role="img"
+              aria-labelledby="topology-svg-title"
+              data-active-route="public"
+            >
+              <title id="topology-svg-title">relay-box network relay topology</title>
+              <defs>
+                <linearGradient id="core-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stop-color="#0b5f66"></stop>
+                  <stop offset="100%" stop-color="#0275b4"></stop>
+                </linearGradient>
+                <marker id="arrow-active" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--accent)"></path>
+                </marker>
+                <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+                  <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--topo-muted-line)"></path>
+                </marker>
+              </defs>
+
+              <!-- Base conduit lines (left -> center) -->
+              <path class="topo-path" data-path="public" d="M 236 58 C 304 58, 310 128, 376 128" marker-end="url(#arrow-muted)"></path>
+              <path class="topo-path" data-path="lan" d="M 236 122 C 304 122, 310 142, 376 142" marker-end="url(#arrow-muted)"></path>
+              <path class="topo-path" data-path="sub" d="M 236 186 C 304 186, 310 158, 376 158" marker-end="url(#arrow-muted)"></path>
+              <path class="topo-path" data-path="admin" d="M 236 248 C 304 248, 310 174, 376 174" marker-end="url(#arrow-muted)"></path>
+
+              <!-- Base conduit lines (center -> right) -->
+              <path class="topo-path" data-path="public lan" d="M 584 128 C 648 128, 654 62, 712 62" marker-end="url(#arrow-muted)"></path>
+              <path class="topo-path" data-path="public lan" d="M 584 142 C 648 142, 654 126, 712 126" marker-end="url(#arrow-muted)"></path>
+              <path class="topo-path" data-path="sub admin" d="M 584 158 C 648 158, 654 190, 712 190" marker-end="url(#arrow-muted)"></path>
+              <path class="topo-path" data-path="admin" d="M 584 174 C 648 174, 654 252, 712 252" marker-end="url(#arrow-muted)"></path>
+
+              <!-- Left Column: Clients -->
+              <g class="topo-node" data-node="public">
+                <rect x="24" y="34" width="212" height="48" rx="10"></rect>
+                <text x="40" y="55" class="node-title" data-i18n="svg.client_public">公网客户端</text>
+                <text x="40" y="72" class="node-meta mono">VLESS + Reality :20820</text>
+              </g>
+              <g class="topo-node" data-node="lan">
+                <rect x="24" y="98" width="212" height="48" rx="10"></rect>
+                <text x="40" y="119" class="node-title" data-i18n="svg.client_lan">局域网设备</text>
+                <text x="40" y="136" class="node-meta mono">mixed HTTP/S5 :20810+</text>
+              </g>
+              <g class="topo-node" data-node="sub">
+                <rect x="24" y="162" width="212" height="48" rx="10"></rect>
+                <text x="40" y="183" class="node-title" data-i18n="svg.client_sub">v2rayN / 移动端</text>
+                <text x="40" y="200" class="node-meta mono">HTTPS Token :20880</text>
+              </g>
+              <g class="topo-node" data-node="admin">
+                <rect x="24" y="224" width="212" height="48" rx="10"></rect>
+                <text x="40" y="245" class="node-title" data-i18n="svg.client_admin">管理员浏览器</text>
+                <text x="40" y="262" class="node-meta mono">127.0.0.1 :20890</text>
+              </g>
+
+              <!-- Center Core: relay-box -->
+              <g class="topo-core">
+                <rect class="core-halo" x="370" y="72" width="220" height="156" rx="18"></rect>
+                <rect class="core-box" x="376" y="78" width="208" height="144" rx="14" fill="url(#core-grad)"></rect>
+                <image href="./assets/icon.svg" x="458" y="96" width="44" height="44"></image>
+                <text x="480" y="164" text-anchor="middle" class="core-title">relay-box</text>
+                <text x="480" y="186" text-anchor="middle" class="core-sub mono">sing-box v1.14.9</text>
+                <text x="480" y="206" text-anchor="middle" class="core-sub mono" id="svg-core-port">:20820 · UUID routing</text>
+              </g>
+
+              <!-- Right Column: Upstreams & Engine -->
+              <g class="topo-node" data-node="public lan">
+                <rect x="712" y="38" width="224" height="48" rx="10"></rect>
+                <text x="728" y="59" class="node-title" data-i18n="svg.right_upstreams">多地区上游节点</text>
+                <text x="728" y="76" class="node-meta mono">AnyTLS / VLESS / Hy2 / SS</text>
+              </g>
+              <g class="topo-node" data-node="public lan">
+                <rect x="712" y="102" width="224" height="48" rx="10"></rect>
+                <text x="728" y="123" class="node-title" data-i18n="svg.right_cache">容错缓存与测速</text>
+                <text x="728" y="140" class="node-meta mono">cache/&lt;tag&gt;.json · urltest</text>
+              </g>
+              <g class="topo-node" data-node="sub admin">
+                <rect x="712" y="166" width="224" height="48" rx="10"></rect>
+                <text x="728" y="187" class="node-title" data-i18n="svg.right_acme">AliDNS 自动证书</text>
+                <text x="728" y="204" class="node-meta mono">acme.sh · LE / ZeroSSL</text>
+              </g>
+              <g class="topo-node" data-node="admin">
+                <rect x="712" y="228" width="224" height="48" rx="10"></rect>
+                <text x="728" y="249" class="node-title" data-i18n="svg.right_guard">校验与原子回滚</text>
+                <text x="728" y="266" class="node-meta mono">sing-box check · sync_lock</text>
+              </g>
+            </svg>
+          </div>
+
+          <p class="topology-caption" id="topology-caption" aria-live="polite" data-i18n="topo.desc_public">
+            单端口 TCP 20820（VLESS + Reality + Vision）依据客户端 UUID 自动路由至对应地区或 auto 测速组，无需为每个地区开放多个公网端口。
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Capabilities Editorial Grid -->
+    <section class="section reveal" id="capabilities">
+      <div class="container">
+        <h2 class="section-title" data-i18n="cap.title">为长期稳定运行而设计的每个细节</h2>
+        <p class="section-desc" data-i18n="cap.desc">把订阅解析、配置校验、证书续期与安全隔离收进一个轻量化服务，减少手工维护 JSON 与排障成本。</p>
+
+        <div class="editorial-grid">
+          <article class="editorial-item">
+            <h3 data-i18n="cap.1_title">多协议订阅汇聚与故障兜底</h3>
+            <p data-i18n="cap.1_body">直接解析 Base64 分享链接、明文 URI、Clash/Mihomo YAML、原生 sing-box JSON 与本地文件。支持按地区正则筛选与协议优先级排序；上游拉取失败自动回退本地缓存，仅在配置实质变化时平滑重载。</p>
+          </article>
+          <article class="editorial-item">
+            <h3 data-i18n="cap.2_title">单端口 VLESS + Reality 与强隔离订阅</h3>
+            <p data-i18n="cap.2_body">公网只需映射 TCP 20820 一个入口，即可通过独立 UUID 将连接分流到不同地区或 auto 测速组。同时支持创建多个自定义下游订阅，每条分配独立 UUID，暂停或删除后对应客户端会立刻失效。</p>
+          </article>
+          <article class="editorial-item">
+            <h3 data-i18n="cap.3_title">内置 AliDNS HTTPS，告别额外容器</h3>
+            <p data-i18n="cap.3_body">容器内已集成 acme.sh（dns_ali），无需再维护独立 acme sidecar。支持在浏览器一键签发 Let's Encrypt 或 ZeroSSL 证书及泛域名，到期前 30 天自动续期，并可分别开关订阅与管理端的 HTTPS。</p>
+          </article>
+          <article class="editorial-item">
+            <h3 data-i18n="cap.4_title">默认收口的安全边界</h3>
+            <p data-i18n="cap.4_body">独立管理端口默认仅绑定 127.0.0.1:20890，采用 HttpOnly 与 SameSite=Strict 会话 Cookie、CSRF 校验、渐进式防暴力破解锁定、容器 cap_drop: ALL 及敏感日志自动脱敏，Reality 私钥永不下发前端。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Web Admin Console Interactive Showcase -->
+    <section class="section section-tinted reveal" id="console">
+      <div class="container">
+        <h2 class="section-title" data-i18n="console.title">零手写 JSON 的内置 Web 控制台</h2>
+        <p class="section-desc" data-i18n="console.desc">首次启动自动进入引导模式，五个工作视图覆盖配置初始化、解析预览、多订阅分发、证书运维与故障排查，支持中英文一键切换。</p>
+
+        <div class="tabs-shell" data-tabs-group="console">
+          <div class="tablist" focusgroup="tablist nomemory" aria-label="Web 控制台视图" data-i18n-aria-label="console.tablist_aria">
+            <button type="button" id="c-tab-dash" class="tab-btn" aria-selected="true" focusgroupstart data-i18n="console.tab_dash">概览与体检</button>
+            <button type="button" id="c-tab-regions" class="tab-btn" data-i18n="console.tab_regions">地区与订阅</button>
+            <button type="button" id="c-tab-subs" class="tab-btn" data-i18n="console.tab_subs">自定义订阅</button>
+            <button type="button" id="c-tab-tls" class="tab-btn" data-i18n="console.tab_tls">证书与 HTTPS</button>
+            <button type="button" id="c-tab-logs" class="tab-btn" data-i18n="console.tab_logs">日志与备份</button>
+          </div>
+
+          <div class="tab-panels-stack">
+            <!-- Panel 1: Dashboard -->
+            <div role="tabpanel" aria-labelledby="c-tab-dash" tabindex="0">
+              <div class="panel-frame">
+                <div class="mock-chrome">
+                  <span class="mock-url mono">http://127.0.0.1:20890</span>
+                  <span class="mock-view-name" data-i18n="console.mock_dash_title">概览仪表盘与 Doctor 6 项体检</span>
+                </div>
+                <div class="mock-body">
+                  <div class="mock-kv-grid">
+                    <div class="mock-kv">
+                      <span class="mock-label" data-i18n="mock.dash_k1">运行状态</span>
+                      <strong class="mock-val mono">sing-box · sub_server · admin</strong>
+                    </div>
+                    <div class="mock-kv">
+                      <span class="mock-label" data-i18n="mock.dash_k2">公网入口</span>
+                      <strong class="mock-val mono">0.0.0.0:20820 (Reality)</strong>
+                    </div>
+                    <div class="mock-kv">
+                      <span class="mock-label" data-i18n="mock.dash_k3">TLS 证书</span>
+                      <strong class="mock-val" data-i18n="mock.dash_v3">Let's Encrypt，剩余 68 天</strong>
+                    </div>
+                  </div>
+                  <div class="mock-list" aria-label="Doctor checks">
+                    <div class="mock-row"><span class="mono">1</span><span data-i18n="mock.doc_1">sing-box 配置语法校验</span><span class="mock-ok" data-i18n="mock.pass">通过</span></div>
+                    <div class="mock-row"><span class="mono">2</span><span data-i18n="mock.doc_2">守护进程与端口连通性</span><span class="mock-ok" data-i18n="mock.pass">通过</span></div>
+                    <div class="mock-row"><span class="mono">3</span><span data-i18n="mock.doc_3">TLS 证书链与剩余天数</span><span class="mock-ok" data-i18n="mock.pass">通过</span></div>
+                    <div class="mock-row"><span class="mono">4</span><span data-i18n="mock.doc_4">带 Token 订阅鉴权拉取</span><span class="mock-ok" data-i18n="mock.pass">通过</span></div>
+                    <div class="mock-row"><span class="mono">5</span><span data-i18n="mock.doc_5">未鉴权路径 404 拦截</span><span class="mock-ok" data-i18n="mock.pass">通过</span></div>
+                    <div class="mock-row"><span class="mono">6</span><span data-i18n="mock.doc_6">局域网代理出口 IP 探测</span><span class="mock-ok" data-i18n="mock.pass">通过</span></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Panel 2: Regions -->
+            <div role="tabpanel" aria-labelledby="c-tab-regions" hidden>
+              <div class="panel-frame">
+                <div class="mock-chrome">
+                  <span class="mock-url mono">http://127.0.0.1:20890/#regions</span>
+                  <span class="mock-view-name" data-i18n="console.mock_reg_title">地区订阅与解析预览</span>
+                </div>
+                <div class="mock-body">
+                  <div class="mock-list">
+                    <div class="mock-row mock-row-wide">
+                      <strong class="mono">auto</strong>
+                      <span class="mono muted">:20810</span>
+                      <span data-i18n="mock.reg_auto">urltest 自动测速（复用全地区节点）</span>
+                    </div>
+                    <div class="mock-row mock-row-wide">
+                      <strong class="mono">jp</strong>
+                      <span class="mono muted">:20811</span>
+                      <span class="mono">(JP|东京|大阪) · anytls &gt; vless &gt; hy2</span>
+                    </div>
+                    <div class="mock-row mock-row-wide">
+                      <strong class="mono">sg</strong>
+                      <span class="mono muted">:20812</span>
+                      <span class="mono">(SG|新加坡) · exclude: (到期|剩余)</span>
+                    </div>
+                    <div class="mock-row mock-row-wide">
+                      <strong class="mono">us</strong>
+                      <span class="mono muted">:20813</span>
+                      <span class="mono">sub_url · Clash YAML / Base64</span>
+                    </div>
+                  </div>
+                  <p class="mock-footnote" data-i18n="mock.reg_note">保存前自动执行 sing-box check 与跨进程同步锁保护；校验失败时原子回滚，不中断当前在线连接。</p>
+                </div>
+              </div>
+            </div>
+
+            <!-- Panel 3: Custom Subscriptions -->
+            <div role="tabpanel" aria-labelledby="c-tab-subs" hidden>
+              <div class="panel-frame">
+                <div class="mock-chrome">
+                  <span class="mock-url mono">http://127.0.0.1:20890/#export</span>
+                  <span class="mock-view-name" data-i18n="console.mock_sub_title">默认订阅与强隔离自定义订阅</span>
+                </div>
+                <div class="mock-body">
+                  <div class="mock-list">
+                    <div class="mock-row mock-row-wide">
+                      <strong data-i18n="mock.sub_default">默认汇总订阅</strong>
+                      <span class="mono muted">auto, jp, sg, us</span>
+                      <span class="mono">/sub/&lt;token&gt;</span>
+                    </div>
+                    <div class="mock-row mock-row-wide">
+                      <strong data-i18n="mock.sub_team">Team 协作订阅</strong>
+                      <span class="mono muted">jp, sg (UUID #2)</span>
+                      <span data-i18n="mock.sub_active">启用中 · 支持 SVG 二维码</span>
+                    </div>
+                    <div class="mock-row mock-row-wide">
+                      <strong data-i18n="mock.sub_guest">访客临时订阅</strong>
+                      <span class="mono muted">us (UUID #3)</span>
+                      <span data-i18n="mock.sub_paused">已暂停 · 客户端即刻断连</span>
+                    </div>
+                  </div>
+                  <p class="mock-footnote" data-i18n="mock.sub_note">每条自定义订阅拥有独立 VLESS UUID 与 Token 轮换入口；高危轮换选项默认折叠，避免误操作导致现有客户端断线。</p>
+                </div>
+              </div>
+            </div>
+
+            <!-- Panel 4: TLS & HTTPS -->
+            <div role="tabpanel" aria-labelledby="c-tab-tls" hidden>
+              <div class="panel-frame">
+                <div class="mock-chrome">
+                  <span class="mock-url mono">http://127.0.0.1:20890/#tls</span>
+                  <span class="mock-view-name" data-i18n="console.mock_tls_title">AliDNS 证书签发与独立 HTTPS 开关</span>
+                </div>
+                <div class="mock-body">
+                  <div class="mock-kv-grid">
+                    <div class="mock-kv">
+                      <span class="mock-label" data-i18n="mock.tls_k1">CA 与域名选项</span>
+                      <strong class="mock-val" data-i18n="mock.tls_v1">Let's Encrypt / ZeroSSL，可选泛域名</strong>
+                    </div>
+                    <div class="mock-kv">
+                      <span class="mock-label" data-i18n="mock.tls_k2">自动续期策略</span>
+                      <strong class="mock-val" data-i18n="mock.tls_v2">每 12 小时巡检，到期前 30 天续签</strong>
+                    </div>
+                    <div class="mock-kv">
+                      <span class="mock-label" data-i18n="mock.tls_k3">热加载周期</span>
+                      <strong class="mock-val" data-i18n="mock.tls_v3">sub_server 每 5 秒无感热重载</strong>
+                    </div>
+                  </div>
+                  <div class="mock-list">
+                    <div class="mock-row"><span class="mono">sub</span><span data-i18n="mock.tls_sw1">订阅服务启用 HTTPS（独立开关）</span><span class="mock-ok" data-i18n="mock.enabled">已开启</span></div>
+                    <div class="mock-row"><span class="mono">ui</span><span data-i18n="mock.tls_sw2">管理端页面启用 HTTPS（签发后手动勾选）</span><span class="mock-ok" data-i18n="mock.optional">按需开启</span></div>
+                    <div class="mock-row"><span class="mono">pem</span><span data-i18n="mock.tls_sw3">手动粘贴上传 fullchain.pem / privkey.pem</span><span class="mock-ok" data-i18n="mock.supported">已支持</span></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Panel 5: Logs & Backup -->
+            <div role="tabpanel" aria-labelledby="c-tab-logs" hidden>
+              <div class="panel-frame">
+                <div class="mock-chrome">
+                  <span class="mock-url mono">http://127.0.0.1:20890/#tls</span>
+                  <span class="mock-view-name" data-i18n="console.mock_log_title">脱敏日志流与配置备份恢复</span>
+                </div>
+                <div class="mock-body">
+                  <pre class="mock-log mono"><code>[supervisor] Synced /data/config.json (LAN auth users: 1)
+[sub_server] 192.0.2.10 GET /sub/&lt;redacted&gt; -&gt; 200
+[sub_server] 192.0.2.44 GET / -&gt; 404
+[acme] Next renewal check scheduled in 12h (valid: 68d left)</code></pre>
+                  <p class="mock-footnote" data-i18n="mock.log_note">实时日志自动隐藏订阅 Token 与敏感凭据，支持关键词过滤；导入 JSON 备份后自动同步管理端 HTTPS 状态并提示跳转。</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Deployment Workbench & Protocol Coverage -->
+    <section class="section reveal" id="deploy">
+      <div class="container">
+        <h2 class="section-title" data-i18n="deploy.title">三步启动，容器与裸金属共用同一套引擎</h2>
+        <p class="section-desc" data-i18n="deploy.desc">提供 linux/amd64 与 linux/arm64 多架构 GHCR 预构建镜像，也支持通过 scripts/baremetal.sh 直接部署为 Linux systemd 或 macOS launchd 服务。</p>
+
+        <div class="tabs-shell" data-tabs-group="deploy">
+          <div class="tablist" focusgroup="tablist nomemory" aria-label="部署方式" data-i18n-aria-label="deploy.tablist_aria">
+            <button type="button" id="d-tab-ghcr" class="tab-btn" aria-selected="true" focusgroupstart data-i18n="deploy.tab_ghcr">Docker (GHCR 预构建)</button>
+            <button type="button" id="d-tab-local" class="tab-btn" data-i18n="deploy.tab_local">Docker (本地构建)</button>
+            <button type="button" id="d-tab-bare" class="tab-btn" data-i18n="deploy.tab_bare">Linux / macOS 裸金属</button>
+          </div>
+
+          <div class="tab-panels-stack">
+            <div role="tabpanel" aria-labelledby="d-tab-ghcr" tabindex="0">
+              <div class="panel-frame code-panel">
+                <div class="code-header">
+                  <span class="code-label mono">docker-compose.ghcr.yml</span>
+                  <span class="copy">
+                    <button type="button" class="copy-button" command="--copy" commandfor="code-ghcr" aria-label="复制 GHCR 部署命令" data-i18n-aria-label="copy.ghcr">
+                      <svg class="icon-svg icon-copy" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                      </svg>
+                      <svg class="icon-svg icon-check" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M20 6 9 17l-5-5"></path>
+                      </svg>
+                    </button>
+                    <span class="copy-tip" role="status"></span>
+                  </span>
+                </div>
+                <pre class="code-block mono" tabindex="0"><code id="code-ghcr">cp .env.example .env
+docker compose -f docker-compose.ghcr.yml up -d
+cat data/admin_password.txt</code></pre>
+                <p class="code-note" data-i18n="deploy.note_ghcr">启动后访问 http://127.0.0.1:20890，在引导模式填入至少 1 条地区订阅 URL 并保存应用即可启动中转。</p>
+              </div>
+            </div>
+
+            <div role="tabpanel" aria-labelledby="d-tab-local" hidden>
+              <div class="panel-frame code-panel">
+                <div class="code-header">
+                  <span class="code-label mono">docker-compose.yml</span>
+                  <span class="copy">
+                    <button type="button" class="copy-button" command="--copy" commandfor="code-local" aria-label="复制本地构建命令" data-i18n-aria-label="copy.local">
+                      <svg class="icon-svg icon-copy" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                      </svg>
+                      <svg class="icon-svg icon-check" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M20 6 9 17l-5-5"></path>
+                      </svg>
+                    </button>
+                    <span class="copy-tip" role="status"></span>
+                  </span>
+                </div>
+                <pre class="code-block mono" tabindex="0"><code id="code-local">cp .env.example .env
+docker compose up -d --build
+docker compose exec relay relay-cli doctor</code></pre>
+                <p class="code-note" data-i18n="deploy.note_local">镜像内置 sing-box v1.14.9 与 acme.sh v3.1.0，零 docker.sock 权限需求，默认启用 cap_drop: ALL。</p>
+              </div>
+            </div>
+
+            <div role="tabpanel" aria-labelledby="d-tab-bare" hidden>
+              <div class="panel-frame code-panel">
+                <div class="code-header">
+                  <span class="code-label mono">scripts/baremetal.sh</span>
+                  <span class="copy">
+                    <button type="button" class="copy-button" command="--copy" commandfor="code-bare" aria-label="复制裸金属部署命令" data-i18n-aria-label="copy.bare">
+                      <svg class="icon-svg icon-copy" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                      </svg>
+                      <svg class="icon-svg icon-check" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M20 6 9 17l-5-5"></path>
+                      </svg>
+                    </button>
+                    <span class="copy-tip" role="status"></span>
+                  </span>
+                </div>
+                <pre class="code-block mono" tabindex="0"><code id="code-bare">./scripts/baremetal.sh install
+./scripts/baremetal.sh run
+./scripts/baremetal.sh install-service</code></pre>
+                <p class="code-note" data-i18n="deploy.note_bare">自动创建独立 .venv、下载对应系统架构的 sing-box 并注册 systemd（Linux）或 launchd + caffeinate（macOS）。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Supported Formats & Protocols Summary -->
+        <div class="protocol-summary">
+          <div class="protocol-col">
+            <h3 data-i18n="proto.formats_title">支持的订阅格式</h3>
+            <p data-i18n="proto.formats_body">Base64 分享链接（兼容 URL-safe 与缺 = 填充）、明文 URI 列表、原生 sing-box JSON、Clash / Mihomo YAML、本地 file:// 文件。</p>
+          </div>
+          <div class="protocol-col">
+            <h3 data-i18n="proto.outbound_title">支持的出站协议</h3>
+            <p class="mono" data-i18n="proto.outbound_body">anytls, vless (Reality / TLS, tcp / ws / grpc / http / httpupgrade), hysteria2, tuic, trojan, vmess, shadowsocks (SIP002 &amp; legacy)</p>
+          </div>
+          <div class="protocol-col">
+            <h3 data-i18n="proto.public_title">公网入站</h3>
+            <p data-i18n="proto.public_body">VLESS + Reality + Vision，单端口按独立 UUID 分流至各地区或 auto 测速组。</p>
+          </div>
+          <div class="protocol-col">
+            <h3 data-i18n="proto.lan_title">局域网入站</h3>
+            <p data-i18n="proto.lan_body">mixed（HTTP + SOCKS5 同端口复用，账密认证），可通过 lan_listen 精确限制监听网卡。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Ports & Firewall Responsive Table -->
+    <section class="section section-tinted reveal" id="ports">
+      <div class="container">
+        <h2 class="section-title" data-i18n="ports.title">清晰的端口边界与防火墙策略</h2>
+        <p class="section-desc" data-i18n="ports.desc">遵循最小暴露面原则，除公网单端口入口外，管理界面与局域网代理默认不面向公网暴露。</p>
+
+        <div tabindex="0" role="region" aria-labelledby="ports-caption" class="table-wrapper">
+          <table class="ports-table" id="ports-table">
+            <caption id="ports-caption" class="visually-hidden" data-i18n="ports.caption">relay-box 默认端口与防火墙映射建议</caption>
+            <thead>
+              <tr>
+                <th scope="col" data-i18n="ports.col_port">默认端口</th>
+                <th scope="col" data-i18n="ports.col_proto">协议与用途</th>
+                <th scope="col" data-i18n="ports.col_expose">是否映射公网</th>
+                <th scope="col" data-i18n="ports.col_note">说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row" class="mono">TCP 20820</th>
+                <td data-i18n="ports.r1_proto">VLESS + Reality + Vision</td>
+                <td class="expose-required" data-i18n="ports.r1_expose">必须映射</td>
+                <td data-i18n="ports.r1_note">公网代理唯一入口，全部地区共用</td>
+              </tr>
+              <tr>
+                <th scope="row" class="mono">TCP 20880</th>
+                <td data-i18n="ports.r2_proto">订阅 HTTP/HTTPS 服务</td>
+                <td class="expose-optional" data-i18n="ports.r2_expose">按需映射</td>
+                <td data-i18n="ports.r2_note">仅需在公网刷新 v2rayN 等客户端订阅时映射</td>
+              </tr>
+              <tr>
+                <th scope="row" class="mono">20890</th>
+                <td data-i18n="ports.r3_proto">Web 配置控制台</td>
+                <td class="expose-deny" data-i18n="ports.r3_expose">严禁公网暴露</td>
+                <td data-i18n="ports.r3_note">默认仅绑定 127.0.0.1；内网访问按需改为局域网 IP 或经 VPN 访问</td>
+              </tr>
+              <tr>
+                <th scope="row" class="mono">20810-20819</th>
+                <td data-i18n="ports.r4_proto">局域网 mixed (HTTP/SOCKS5)</td>
+                <td class="expose-deny" data-i18n="ports.r4_expose">严禁公网暴露</td>
+                <td data-i18n="ports.r4_note">仅限可信局域网内设备使用，支持账密认证</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="./assets/icon.svg" alt="" width="24" height="24" decoding="async">
+        <span class="footer-wordmark">relay-box</span>
+        <span class="footer-meta mono">v0.5.3 · MIT License</span>
+      </div>
+      <nav class="footer-links" aria-label="Project links">
+        <a href="https://github.com/Alioth1017/relay-box" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/Alioth1017/relay-box/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/Alioth1017/relay-box/pkgs/container/relay-box" target="_blank" rel="noopener noreferrer">GHCR</a>
+        <a href="https://github.com/Alioth1017/relay-box/blob/main/README.zh-CN.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.readme_zh">中文文档</a>
+        <a href="https://github.com/Alioth1017/relay-box/blob/main/README.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.readme_en">English Docs</a>
+      </nav>
+    </div>
+  </footer>
+
+  <script type="module" src="./main.js"></script>
+</body>
+</html>
