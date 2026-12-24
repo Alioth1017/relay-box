@@ -282,17 +282,17 @@ const I18N = {
   },
 };
 
-let currentLang = document.documentElement.lang === 'en' ? 'en' : 'zh-CN';
+let currentLang = document.documentElement.lang === 'zh-CN' ? 'zh-CN' : 'en';
 let activeRoute = 'public';
 let lastCopyMessage = '';
 const copyTimers = new WeakMap();
 
 function t(key) {
-  return (I18N[currentLang] && I18N[currentLang][key]) || I18N['zh-CN'][key] || key;
+  return (I18N[currentLang] && I18N[currentLang][key]) || I18N.en[key] || key;
 }
 
 function applyLanguage(lang) {
-  currentLang = lang === 'en' ? 'en' : 'zh-CN';
+  currentLang = lang === 'zh-CN' ? 'zh-CN' : 'en';
   document.documentElement.lang = currentLang;
   try {
     localStorage.setItem('rb_site_lang', currentLang);

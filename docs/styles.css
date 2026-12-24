@@ -1054,10 +1054,10 @@ body {
   inline-size: 100%;
   border-collapse: separate;
   border-spacing: 0;
-  --label-1: "默认端口";
-  --label-2: "协议与用途";
-  --label-3: "是否映射公网";
-  --label-4: "说明";
+  --label-1: "Default port";
+  --label-2: "Protocol and purpose";
+  --label-3: "Public exposure";
+  --label-4: "Notes";
 }
 
 .ports-table thead {
