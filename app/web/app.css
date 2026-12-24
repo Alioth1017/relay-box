@@ -2590,3 +2590,73 @@ details.custom-sub-rotate summary {
   gap: 0.6rem;
   margin-top: 1rem;
 }
+
+.telemetry-grid {
+  display: grid;
+  grid-template-columns: minmax(14rem, 20rem) minmax(0, 1fr);
+  align-items: center;
+  gap: 1.25rem;
+}
+
+.telemetry-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.telemetry-stat {
+  display: grid;
+  gap: 0.2rem;
+}
+
+.telemetry-stat span {
+  font-size: var(--text-sm);
+}
+
+.telemetry-stat strong {
+  font-size: var(--text-body);
+}
+
+.telemetry-chart-wrap {
+  width: 100%;
+  overflow: hidden;
+}
+
+.telemetry-chart {
+  display: block;
+  width: 100%;
+  height: 72px;
+}
+
+.telemetry-baseline {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.telemetry-line-down {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.telemetry-line-up {
+  fill: none;
+  stroke: var(--accent-2);
+  stroke-width: 1.75;
+  stroke-dasharray: 4 3;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.candidate-select {
+  margin-inline-start: 0.45rem;
+  max-width: 8.5rem;
+}
+
+@media (max-width: 780px) {
+  .telemetry-grid {
+    grid-template-columns: 1fr;
+  }
+}

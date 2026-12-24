@@ -2,7 +2,11 @@
 alidns.env
 dns_creds.json
 notifications.json
+clash_api.json
 auth.json
+*.db
+*.db-wal
+*.db-shm
 admin.json
 admin_password.txt
 public_inbound.json

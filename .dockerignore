@@ -12,7 +12,11 @@ data/
 alidns.env
 dns_creds.json
 notifications.json
+clash_api.json
 auth.json
+metrics.db
+metrics.db-wal
+metrics.db-shm
 admin.json
 admin_password.txt
 public_inbound.json

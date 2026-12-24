@@ -59,10 +59,18 @@ from app.builder import (
     SUB_ID_RE,
     generate_reality_keypair,
     generate_sub_token,
+    load_or_create_clash_api_secret,
     select_node_for_region,
     sync_lock,
     sync_once,
     write_secure_file,
+)
+from app.clash_client import (
+    extract_region_selectors,
+    get_connections as clash_get_connections,
+    get_proxies as clash_get_proxies,
+    measure_delay as clash_measure_delay,
+    select_proxy as clash_select_proxy,
 )
 from app.cli import run_doctor_checks
 from app.dns_providers import get_dns_status_payload, save_dns_credentials
@@ -76,6 +84,13 @@ from app.notifier import (
 from app.parsers import parse_subscription
 from app.parsers.models import decode_base64_flexible
 from app.parsers.uri import SUPPORTED_URI_SCHEMES
+from app.quota_store import (
+    TrafficCollector,
+    get_all_sub_usage,
+    get_recent_samples,
+    normalize_expires_at,
+    normalize_traffic_limit_gb,
+)
 from app.settings import (
     DEFAULT_EXCLUDE_REGEX,
     DEFAULT_PROTOCOLS,
@@ -107,7 +122,7 @@ CLASH_PROXIES_RE = re.compile(r"(?m)^proxies\s*:")
 ALIDNS_CRED_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 MAX_BODY_BYTES = 1 * 1024 * 1024
 _REDACTED_CONFIG_KEYS = frozenset(
-    {"password", "uuid", "private_key", "short_id", "pre_shared_key", "preshared_key"}
+    {"password", "uuid", "private_key", "short_id", "pre_shared_key", "preshared_key", "secret"}
 )
 _PROBE_URLS = ("https://api.ipify.org", "https://ifconfig.me/ip")
 _MAX_CUSTOM_SUBS = 50
@@ -409,6 +424,7 @@ class AdminState:
         self.session_secret = str(creds["session_secret"])
         self.rate_limiter = LoginRateLimiter(state_path=data_dir / ADMIN_LOCKOUT_FILE)
         self.mutation_lock = threading.Lock()
+        self.collector = TrafficCollector()
 
     def is_setup_mode(self) -> bool:
         return not (self.data_dir / "settings.json").is_file() or not (
@@ -596,6 +612,8 @@ def make_admin_handler(state: AdminState):
                     self._handle_get_tls()
                 elif path == "/api/notifications":
                     self._handle_get_notifications()
+                elif path == "/api/telemetry":
+                    self._handle_get_telemetry()
                 elif path == "/api/logs":
                     self._handle_get_logs(parse_qs(parsed.query))
                 elif path == "/api/version":
@@ -640,6 +658,8 @@ def make_admin_handler(state: AdminState):
                     self._handle_issue_tls()
                 elif path == "/api/notifications/test":
                     self._handle_test_notifications()
+                elif path == "/api/proxies/delay":
+                    self._handle_proxies_delay()
                 elif path == "/api/admin/password":
                     self._handle_change_password()
                 elif path == "/api/probe":
@@ -685,6 +705,8 @@ def make_admin_handler(state: AdminState):
                     self._handle_upload_tls()
                 elif path == "/api/notifications":
                     self._handle_put_notifications()
+                elif path == "/api/proxies/select":
+                    self._handle_proxies_select()
                 elif (m := _SUB_ITEM_PATH_RE.match(path)) is not None:
                     self._handle_update_subscription(m.group(1))
                 else:
@@ -1330,6 +1352,10 @@ def make_admin_handler(state: AdminState):
             scheme: str,
             pub: dict[str, Any],
             active_tags: set[str],
+            expires_at: str = "",
+            traffic_limit_gb: float = 0.0,
+            disabled_reason: str = "",
+            usage: dict[str, int] | None = None,
         ) -> dict[str, Any]:
             base_url = f"{scheme}://{format_url_host(pub['domain'])}:{pub['sub_port']}/sub/{token}"
             urls = {
@@ -1349,6 +1375,10 @@ def make_admin_handler(state: AdminState):
                 "regions": selected_regions,
                 "active_regions": active_list,
                 "inactive_regions": inactive_list,
+                "expires_at": expires_at,
+                "traffic_limit_gb": traffic_limit_gb,
+                "disabled_reason": disabled_reason,
+                "usage": usage or {"upload_bytes": 0, "download_bytes": 0, "total_bytes": 0},
                 "urls": urls,
                 "qr_svgs": qr_svgs,
             }
@@ -1357,7 +1387,7 @@ def make_admin_handler(state: AdminState):
             self,
             body: dict[str, Any],
             all_region_tags: set[str],
-        ) -> tuple[str, bool, bool, list[str]]:
+        ) -> tuple[str, bool, bool, list[str], str, float]:
             name = str(body.get("name") or "").strip()
             if not name or len(name) > 60:
                 raise ValueError(
@@ -1397,7 +1427,9 @@ def make_admin_handler(state: AdminState):
                         "Select at least 1 region or enable include_auto",
                     )
                 )
-            return name, enabled, include_auto, regions
+            expires_at = normalize_expires_at(body.get("expires_at", ""))
+            traffic_limit_gb = normalize_traffic_limit_gb(body.get("traffic_limit_gb", 0))
+            return name, enabled, include_auto, regions, expires_at, traffic_limit_gb
 
         def _handle_export(self) -> None:
             pub_path = state.data_dir / "public_inbound.json"
@@ -1429,6 +1461,7 @@ def make_admin_handler(state: AdminState):
             active_regions = [r for r in all_regions if r.get("enabled", True)]
             active_tags = {str(r["tag"]) for r in active_regions}
             scheme = "https" if is_sub_https_active(state.data_dir) else "http"
+            usage_map = get_all_sub_usage(state.data_dir)
             default_item = self._format_subscription_item(
                 sub_id="default",
                 is_default=True,
@@ -1440,6 +1473,7 @@ def make_admin_handler(state: AdminState):
                 scheme=scheme,
                 pub=pub,
                 active_tags=active_tags,
+                usage=usage_map.get("default"),
             )
             public_sub_url = default_item["urls"]["v2rayn"]
             public_sub_urls = default_item["urls"]
@@ -1449,11 +1483,12 @@ def make_admin_handler(state: AdminState):
             for sub in pub.get("subscriptions") or []:
                 if not isinstance(sub, dict) or not sub.get("id") or not sub.get("token"):
                     continue
+                sub_id_str = str(sub["id"])
                 subscriptions.append(
                     self._format_subscription_item(
-                        sub_id=str(sub["id"]),
+                        sub_id=sub_id_str,
                         is_default=False,
-                        name=str(sub.get("name") or sub["id"]),
+                        name=str(sub.get("name") or sub_id_str),
                         token=str(sub["token"]),
                         enabled=bool(sub.get("enabled", True)),
                         include_auto=bool(sub.get("include_auto", False)),
@@ -1461,6 +1496,10 @@ def make_admin_handler(state: AdminState):
                         scheme=scheme,
                         pub=pub,
                         active_tags=active_tags,
+                        expires_at=str(sub.get("expires_at") or ""),
+                        traffic_limit_gb=float(sub.get("traffic_limit_gb") or 0.0),
+                        disabled_reason=str(sub.get("disabled_reason") or ""),
+                        usage=usage_map.get(sub_id_str),
                     )
                 )
 
@@ -1557,7 +1596,7 @@ def make_admin_handler(state: AdminState):
             settings = load_settings(settings_path)
             all_region_tags = {str(r["tag"]) for r in settings["regions"]}
             active_tags = {str(r["tag"]) for r in settings["regions"] if r.get("enabled", True)}
-            name, enabled, include_auto, regions = self._validate_custom_sub_payload(body, all_region_tags)
+            name, enabled, include_auto, regions, expires_at, traffic_limit_gb = self._validate_custom_sub_payload(body, all_region_tags)
 
             with state.mutation_guard():
                 pub = json.loads(pub_path.read_text(encoding="utf-8"))
@@ -1589,6 +1628,9 @@ def make_admin_handler(state: AdminState):
                     "include_auto": include_auto,
                     "regions": regions,
                     "users": {t: str(uuid.uuid4()) for t in targets},
+                    "expires_at": expires_at,
+                    "traffic_limit_gb": traffic_limit_gb,
+                    "disabled_reason": "",
                 }
                 subs.append(new_sub)
                 pub["subscriptions"] = subs
@@ -1621,6 +1663,9 @@ def make_admin_handler(state: AdminState):
                             scheme=scheme,
                             pub=pub,
                             active_tags=active_tags,
+                            expires_at=expires_at,
+                            traffic_limit_gb=traffic_limit_gb,
+                            disabled_reason="",
                         ),
                     },
                 )
@@ -1653,19 +1698,25 @@ def make_admin_handler(state: AdminState):
                     "enabled": body.get("enabled", target_sub.get("enabled", True)),
                     "include_auto": body.get("include_auto", target_sub.get("include_auto", False)),
                     "regions": body.get("regions", target_sub.get("regions", [])),
+                    "expires_at": body.get("expires_at", target_sub.get("expires_at", "")),
+                    "traffic_limit_gb": body.get("traffic_limit_gb", target_sub.get("traffic_limit_gb", 0)),
                 }
-                name, enabled, include_auto, regions = self._validate_custom_sub_payload(merged, all_region_tags)
+                name, enabled, include_auto, regions, expires_at, traffic_limit_gb = self._validate_custom_sub_payload(merged, all_region_tags)
                 old_users = target_sub.get("users") if isinstance(target_sub.get("users"), dict) else {}
                 new_targets = (["auto"] if include_auto else []) + regions
                 new_users = {
                     t: (str(old_users[t]) if old_users.get(t) else str(uuid.uuid4()))
                     for t in new_targets
                 }
+                disabled_reason = "" if enabled else str(target_sub.get("disabled_reason") or "")
                 target_sub["name"] = name
                 target_sub["enabled"] = enabled
                 target_sub["include_auto"] = include_auto
                 target_sub["regions"] = regions
                 target_sub["users"] = new_users
+                target_sub["expires_at"] = expires_at
+                target_sub["traffic_limit_gb"] = traffic_limit_gb
+                target_sub["disabled_reason"] = disabled_reason
 
                 write_secure_file(pub_path, json.dumps(pub, indent=2, ensure_ascii=False) + "\n")
                 try:
@@ -1680,6 +1731,7 @@ def make_admin_handler(state: AdminState):
                     ) from exc
                 reloaded = _signal_supervisor(signal.SIGUSR1) if res.changed else False
                 scheme = "https" if is_sub_https_active(state.data_dir) else "http"
+                usage_map = get_all_sub_usage(state.data_dir)
                 self._send_json(
                     200,
                     {
@@ -1696,6 +1748,10 @@ def make_admin_handler(state: AdminState):
                             scheme=scheme,
                             pub=pub,
                             active_tags=active_tags,
+                            expires_at=expires_at,
+                            traffic_limit_gb=traffic_limit_gb,
+                            disabled_reason=disabled_reason,
+                            usage=usage_map.get(sub_id),
                         ),
                     },
                 )
@@ -2062,6 +2118,118 @@ def make_admin_handler(state: AdminState):
                 return
             all_ok = all(bool(v.get("ok")) for v in results.values())
             self._send_json(200, {"ok": all_ok, "results": results})
+
+        def _get_clash_api_conn(self) -> tuple[int, str, list[str]]:
+            settings_path = state.data_dir / "settings.json"
+            if not settings_path.is_file():
+                return (0, "", [])
+            s = load_settings(settings_path)
+            c_port = int(s.get("clash_api_port", 0) or 0)
+            tags = [str(r["tag"]) for r in s["regions"] if r.get("enabled", True)]
+            if c_port <= 0:
+                return (0, "", tags)
+            secret = load_or_create_clash_api_secret(state.data_dir)
+            return (c_port, secret, tags)
+
+        def _handle_get_telemetry(self) -> None:
+            sub_usage = get_all_sub_usage(state.data_dir)
+            try:
+                c_port, c_secret, tags = self._get_clash_api_conn()
+            except Exception:
+                c_port, c_secret, tags = (0, "", [])
+            if c_port <= 0 or state.is_setup_mode():
+                self._send_json(
+                    200,
+                    {
+                        "available": False,
+                        "clash_api_port": c_port,
+                        "up_bps": 0,
+                        "down_bps": 0,
+                        "active_conns": 0,
+                        "history": get_recent_samples(state.data_dir, limit=30),
+                        "regions": {},
+                        "sub_usage": sub_usage,
+                    },
+                )
+                return
+            try:
+                conns_payload = clash_get_connections(c_port, c_secret)
+                proxies_payload = clash_get_proxies(c_port, c_secret)
+                snap = state.collector.record_connections_snapshot(state.data_dir, conns_payload)
+                regions_info = extract_region_selectors(proxies_payload, tags)
+                sub_usage = get_all_sub_usage(state.data_dir)
+                self._send_json(
+                    200,
+                    {
+                        "available": True,
+                        "clash_api_port": c_port,
+                        "up_bps": snap["up_bps"],
+                        "down_bps": snap["down_bps"],
+                        "active_conns": snap["active_conns"],
+                        "total_up": snap["total_up"],
+                        "total_down": snap["total_down"],
+                        "history": get_recent_samples(state.data_dir, limit=30),
+                        "regions": regions_info,
+                        "sub_usage": sub_usage,
+                    },
+                )
+            except Exception:
+                self._send_json(
+                    200,
+                    {
+                        "available": False,
+                        "clash_api_port": c_port,
+                        "up_bps": 0,
+                        "down_bps": 0,
+                        "active_conns": 0,
+                        "history": get_recent_samples(state.data_dir, limit=30),
+                        "regions": {},
+                        "sub_usage": sub_usage,
+                    },
+                )
+
+        def _handle_proxies_delay(self) -> None:
+            body = self._read_json_body()
+            c_port, c_secret, tags = self._get_clash_api_conn()
+            if c_port <= 0:
+                raise ValueError(
+                    self._msg(
+                        "内部 clash_api 已禁用（clash_api_port=0）",
+                        "Internal clash_api is disabled (clash_api_port=0)",
+                    )
+                )
+            req_tag = str(body.get("tag") or "").strip().lower()
+            targets = [req_tag] if req_tag else tags
+            for t in targets:
+                if t not in tags:
+                    raise ValueError(
+                        self._msg(f"未知或未启用的地区: {t}", f"Unknown or disabled region: {t}")
+                    )
+            delays: dict[str, int | None] = {}
+            with ThreadPoolExecutor(max_workers=max(1, min(4, len(targets)))) as pool:
+                futs = {t: pool.submit(clash_measure_delay, c_port, c_secret, t) for t in targets}
+                for t, fut in futs.items():
+                    delays[t] = fut.result()
+            self._send_json(200, {"ok": True, "delays": delays})
+
+        def _handle_proxies_select(self) -> None:
+            body = self._read_json_body()
+            group = str(body.get("group") or "").strip().lower()
+            candidate = str(body.get("candidate") or "").strip()
+            c_port, c_secret, tags = self._get_clash_api_conn()
+            if c_port <= 0:
+                raise ValueError(
+                    self._msg(
+                        "内部 clash_api 已禁用（clash_api_port=0）",
+                        "Internal clash_api is disabled (clash_api_port=0)",
+                    )
+                )
+            if group not in tags:
+                raise ValueError(
+                    self._msg(f"未知或未启用的地区组: {group}", f"Unknown or disabled region group: {group}")
+                )
+            clash_select_proxy(c_port, c_secret, group, candidate)
+            self._send_json(200, {"ok": True, "group": group, "candidate": candidate})
 
         def _handle_upload_tls(self) -> None:
             body = self._read_json_body()

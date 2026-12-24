@@ -30,6 +30,7 @@ EVENT_KEYS = (
     "cert_expiring",
     "cert_renew_failed",
     "admin_lockout",
+    "sub_governance",
     "update_available",
 )
 
@@ -54,6 +55,7 @@ def _default_config() -> dict[str, Any]:
             "cert_expiring": True,
             "cert_renew_failed": True,
             "admin_lockout": True,
+            "sub_governance": True,
             "update_available": False,
         },
         "channels": {

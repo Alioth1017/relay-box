@@ -32,6 +32,7 @@ PUBLIC_INBOUND_TAG = "in-vless-public"
 SUB_ID_RE = re.compile(r"^sub_[a-f0-9]{8}$")
 _TOKEN_ALPHABET = string.ascii_letters + string.digits
 SYNC_LOCK_FILENAME = ".sync.lock"
+CLASH_API_FILENAME = "clash_api.json"
 _CN_DIRECT_SUFFIXES = (
     "cn",
     "qq.com",
@@ -183,6 +184,12 @@ def normalize_public_subscriptions(raw_subs: Any) -> tuple[list[dict[str, Any]],
                 "include_auto": include_auto,
                 "regions": regions,
                 "users": users,
+                "expires_at": str(item.get("expires_at") or "").strip(),
+                "traffic_limit_gb": float(item.get("traffic_limit_gb") or 0.0)
+                if isinstance(item.get("traffic_limit_gb"), (int, float))
+                and not isinstance(item.get("traffic_limit_gb"), bool)
+                else 0.0,
+                "disabled_reason": str(item.get("disabled_reason") or "").strip(),
             }
         )
     return normalized, changed
@@ -343,8 +350,28 @@ def load_or_create_public_inbound(
     return payload
 
 
-def select_node_for_region(nodes: list[ParsedNode], region: dict[str, Any]) -> ParsedNode:
-    """Filter out unwanted/non-matching nodes and pick the first node matching protocol priority."""
+def load_or_create_clash_api_secret(data_dir: Path) -> str:
+    """Load or generate a 64-hex random secret for the loopback-only clash_api."""
+    path = data_dir / CLASH_API_FILENAME
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            secret = str(raw.get("secret") or "").strip() if isinstance(raw, dict) else ""
+            if len(secret) >= 32:
+                return secret
+        except (OSError, json.JSONDecodeError):
+            pass
+    secret = secrets.token_hex(32)
+    write_secure_file(path, json.dumps({"secret": secret}, indent=2) + "\n")
+    return secret
+
+
+def select_nodes_for_region(
+    nodes: list[ParsedNode],
+    region: dict[str, Any],
+    limit: int | None = None,
+) -> list[ParsedNode]:
+    """Filter nodes and return up to `limit` candidates ordered by protocol priority."""
     exclude_pattern = str(region.get("exclude_regex") or "")
     include_pattern = str(region.get("node_regex") or "")
     exclude_re = re.compile(exclude_pattern) if exclude_pattern else None
@@ -364,17 +391,33 @@ def select_node_for_region(nodes: list[ParsedNode], region: dict[str, Any]) -> P
             f"(total={len(nodes)}, node_regex={include_pattern!r}, exclude_regex={exclude_pattern!r})"
         )
 
+    max_count = max(1, min(5, int(limit if limit is not None else region.get("top_n", 1))))
     protocols = [str(p).lower() for p in region.get("protocols", [])]
+    selected: list[ParsedNode] = []
+    seen_idx: set[int] = set()
     for proto in protocols:
-        for node in filtered:
+        for idx, node in enumerate(filtered):
+            if idx in seen_idx:
+                continue
             if node.protocol.lower() == proto:
-                return node
+                selected.append(node)
+                seen_idx.add(idx)
+                if len(selected) >= max_count:
+                    return selected
+
+    if selected:
+        return selected
 
     available = sorted({n.protocol for n in filtered})
     raise RuntimeError(
         f"No node matched allowed protocols {protocols} for region '{region['tag']}' "
         f"(available after filter: {available})"
     )
+
+
+def select_node_for_region(nodes: list[ParsedNode], region: dict[str, Any]) -> ParsedNode:
+    """Filter out unwanted/non-matching nodes and pick the first node matching protocol priority."""
+    return select_nodes_for_region(nodes, region, limit=1)[0]
 
 
 def build_config(
@@ -384,6 +427,9 @@ def build_config(
     regions: list[dict[str, Any]],
     settings: dict[str, Any],
     user_order: list[str],
+    *,
+    candidate_nodes: dict[str, list[ParsedNode]] | None = None,
+    clash_api_secret: str = "",
 ) -> dict[str, Any]:
     """Build a sing-box 1.14 multi-port LAN + single-port VLESS-Reality relay configuration."""
     auto_port = int(settings["lan_auto_port"])
@@ -413,11 +459,7 @@ def build_config(
     for region in regions:
         tag = str(region["tag"])
         inbound_tag = str(region["inbound_tag"])
-        node = selected_nodes[tag]
-
-        outbound = copy.deepcopy(node.outbound)
-        outbound["tag"] = tag
-        outbound.pop("detour", None)
+        cands = (candidate_nodes or {}).get(tag) or [selected_nodes[tag]]
 
         inbounds.append(
             {
@@ -428,7 +470,28 @@ def build_config(
                 "users": users,
             }
         )
-        outbounds.append(outbound)
+        if len(cands) > 1:
+            cand_tags: list[str] = []
+            for idx, cand in enumerate(cands, start=1):
+                c_tag = f"{tag}#{idx}"
+                outbound = copy.deepcopy(cand.outbound)
+                outbound["tag"] = c_tag
+                outbound.pop("detour", None)
+                outbounds.append(outbound)
+                cand_tags.append(c_tag)
+            outbounds.append(
+                {
+                    "type": "selector",
+                    "tag": tag,
+                    "outbounds": cand_tags,
+                    "default": cand_tags[0],
+                }
+            )
+        else:
+            outbound = copy.deepcopy(cands[0].outbound)
+            outbound["tag"] = tag
+            outbound.pop("detour", None)
+            outbounds.append(outbound)
         route_rules.append({"inbound": [inbound_tag], "outbound": tag})
 
     public_users_map = public_cfg["users"]
@@ -516,7 +579,7 @@ def build_config(
     route_rules.append({"inbound": [PUBLIC_INBOUND_TAG], "auth_user": ["auto"], "outbound": "auto"})
     route_rules.extend(custom_route_rules)
 
-    return {
+    cfg_doc: dict[str, Any] = {
         "log": {"level": "info", "timestamp": True},
         "dns": {
             "servers": [{"type": "local", "tag": "local-dns"}],
@@ -530,6 +593,15 @@ def build_config(
             "final": "auto",
         },
     }
+    clash_api_port = int(settings.get("clash_api_port", 0) or 0)
+    if clash_api_port > 0 and clash_api_secret:
+        cfg_doc["experimental"] = {
+            "clash_api": {
+                "external_controller": f"127.0.0.1:{clash_api_port}",
+                "secret": clash_api_secret,
+            }
+        }
+    return cfg_doc
 
 
 def generate_subscription_files(
@@ -903,6 +975,7 @@ def sync_once(
         users = load_or_create_auth(auth_path)
 
         selected_nodes: dict[str, ParsedNode] = {}
+        candidate_nodes: dict[str, list[ParsedNode]] = {}
         cache_fallback_tags: list[str] = []
         url_memo: dict[str, list[ParsedNode]] = {}
 
@@ -954,11 +1027,24 @@ def sync_once(
                         f"无法拉取地区 '{tag}' 的新订阅链接，请先检查链接有效性后再保存"
                     )
                 cache_fallback_tags.append(tag)
-            selected_nodes[tag] = select_node_for_region(nodes, region)
+            cands = select_nodes_for_region(nodes, region)
+            candidate_nodes[tag] = cands
+            selected_nodes[tag] = cands[0]
 
         # Only mutate/create public_inbound.json after all subscriptions fetch and select cleanly.
         public_cfg = load_or_create_public_inbound(public_path, sing_box_bin, settings, user_order)
-        config = build_config(users, selected_nodes, public_cfg, regions, settings, user_order)
+        clash_api_port = int(settings.get("clash_api_port", 0) or 0)
+        clash_secret = load_or_create_clash_api_secret(data_dir) if clash_api_port > 0 else ""
+        config = build_config(
+            users,
+            selected_nodes,
+            public_cfg,
+            regions,
+            settings,
+            user_order,
+            candidate_nodes=candidate_nodes,
+            clash_api_secret=clash_secret,
+        )
         changed = validate_and_write_config(config, config_path, sing_box_bin)
         sub_path, share_links_path, sub_clash_path, sub_singbox_path = write_subscription_bundle(
             data_dir, public_cfg, regions, settings, include_auto=True

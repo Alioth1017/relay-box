@@ -16,8 +16,15 @@ from typing import Any
 
 from app.acme_manager import AUTO_RENEW_CHECK_INTERVAL_SECONDS, maybe_auto_renew_certificate, parse_cert_info
 from app.admin_auth import ensure_admin_credentials
-from app.builder import print_summary, sync_once, write_secure_file
+from app.builder import (
+    load_or_create_clash_api_secret,
+    print_summary,
+    sync_once,
+    write_secure_file,
+)
+from app.clash_client import get_connections as clash_get_connections
 from app.notifier import dispatch_event_async
+from app.quota_store import TrafficCollector, enforce_subscription_governance
 from app.settings import (
     get_admin_enabled,
     get_admin_host,
@@ -488,6 +495,37 @@ def main() -> int:
             if stop_event.wait(timeout=AUTO_RENEW_CHECK_INTERVAL_SECONDS):
                 return
 
+    collector = TrafficCollector()
+
+    def _telemetry_loop() -> None:
+        if stop_event.wait(timeout=10.0):
+            return
+        while not stop_event.is_set():
+            with state_lock:
+                in_setup = bool(state["setup_mode"])
+            if not in_setup:
+                try:
+                    from app.settings import load_settings
+
+                    s = load_settings(data_dir / "settings.json")
+                    c_port = int(s.get("clash_api_port", 0) or 0)
+                    if c_port > 0:
+                        c_secret = load_or_create_clash_api_secret(data_dir)
+                        snap = clash_get_connections(c_port, c_secret)
+                        collector.record_connections_snapshot(data_dir, snap)
+                except Exception:
+                    pass
+                try:
+                    disabled = enforce_subscription_governance(data_dir, sing_box_bin)
+                    if disabled:
+                        ids = ", ".join(f"{e['id']}({e['reason']})" for e in disabled)
+                        logger.write(f"[supervisor] Auto-paused subscriptions: {ids}; reloading sing-box")
+                        restart_sb_event.set()
+                except Exception as exc:
+                    logger.write(f"[supervisor] Governance check error: {exc}")
+            if stop_event.wait(timeout=60.0):
+                return
+
     if admin_enabled:
         admin_server_proc.start()
     if not state["setup_mode"]:
@@ -499,6 +537,8 @@ def main() -> int:
     sync_thread.start()
     tls_renew_thread = threading.Thread(target=_tls_renew_loop, name="tls-renew-loop", daemon=True)
     tls_renew_thread.start()
+    telemetry_thread = threading.Thread(target=_telemetry_loop, name="telemetry-loop", daemon=True)
+    telemetry_thread.start()
 
     try:
         while not stop_event.is_set():

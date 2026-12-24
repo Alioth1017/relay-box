@@ -2219,5 +2219,326 @@ class TestV06Features(unittest.TestCase):
             self.assertIn("/sub/<redacted>", sent_payloads[0]["body"])
 
 
+class TestV07Features(unittest.TestCase):
+    """Tests for v0.7 multi-candidate selector, clash_api client, and sqlite3 quota governance."""
+
+    def test_top_n_selector_and_clash_api_pass_sing_box_check(self) -> None:
+        from app.builder import (
+            build_config,
+            generate_reality_keypair,
+            load_or_create_clash_api_secret,
+            select_nodes_for_region,
+            validate_and_write_config,
+        )
+        from app.fetcher import SENSITIVE_DATA_FILES
+        from app.settings import get_sing_box_bin, validate_settings_dict
+
+        for fname in ("clash_api.json", "metrics.db", "metrics.db-wal", "metrics.db-shm"):
+            self.assertIn(fname, SENSITIVE_DATA_FILES)
+
+        raw_sub = (
+            "anytls://p1@198.51.100.1:443?sni=a.example.com#US-1\n"
+            "anytls://p2@198.51.100.2:443?sni=b.example.com#US-2\n"
+            "anytls://p3@198.51.100.3:443?sni=c.example.com#US-3\n"
+        )
+        nodes = parse_subscription(raw_sub)
+        settings = validate_settings_dict(
+            {
+                "domain": "relay.example.com",
+                "sni": "www.apple.com",
+                "public_vless_port": 20820,
+                "sub_port": 20880,
+                "lan_auto_port": 20810,
+                "lan_auto_remark": "auto",
+                "clash_api_port": 20891,
+                "regions": [
+                    {
+                        "tag": "us",
+                        "lan_port": 20811,
+                        "remark": "US",
+                        "sub_url": "https://example.com/sub",
+                        "protocols": ["anytls"],
+                        "top_n": 3,
+                    }
+                ],
+            }
+        )
+        cands = select_nodes_for_region(nodes, settings["regions"][0])
+        self.assertEqual(len(cands), 3)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            secret = load_or_create_clash_api_secret(data_dir)
+            self.assertGreaterEqual(len(secret), 32)
+            self.assertEqual(secret, load_or_create_clash_api_secret(data_dir))
+            sb_bin = get_sing_box_bin()
+            priv, pub = (
+                generate_reality_keypair(sb_bin)
+                if sb_bin.exists()
+                else ("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB")
+            )
+            pub_cfg = {
+                "domain": "relay.example.com",
+                "sni": "www.apple.com",
+                "vless_port": 20820,
+                "sub_port": 20880,
+                "sub_token": "tok123456",
+                "private_key": priv,
+                "public_key": pub,
+                "short_id": "abcd1234",
+                "users": {
+                    "auto": "11111111-1111-4111-8111-111111111111",
+                    "us": "22222222-2222-4222-8222-222222222222",
+                },
+                "subscriptions": [],
+            }
+            cfg = build_config(
+                [{"username": "u", "password": "p"}],
+                {"us": cands[0]},
+                pub_cfg,
+                settings["regions"],
+                settings,
+                ["auto", "us"],
+                candidate_nodes={"us": cands},
+                clash_api_secret=secret,
+            )
+            self.assertEqual(cfg["experimental"]["clash_api"]["external_controller"], "127.0.0.1:20891")
+            sel = next(o for o in cfg["outbounds"] if o["tag"] == "us")
+            self.assertEqual(sel["type"], "selector")
+            self.assertEqual(sel["outbounds"], ["us#1", "us#2", "us#3"])
+            if sb_bin.exists():
+                validate_and_write_config(cfg, data_dir / "config.json", sb_bin)
+
+    def test_clash_client_auth_delay_and_select_validation(self) -> None:
+        import http.server
+        import threading
+        from app.clash_client import (
+            extract_region_selectors,
+            get_connections,
+            get_proxies,
+            measure_delay,
+            select_proxy,
+        )
+
+        state_store = {"now": "us#1"}
+
+        class _MockClash(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                return
+
+            def _auth_ok(self) -> bool:
+                return self.headers.get("Authorization") == "Bearer sec123"
+
+            def do_GET(self):
+                if not self._auth_ok():
+                    self.send_response(401)
+                    self.end_headers()
+                    return
+                if self.path == "/proxies":
+                    body = json.dumps(
+                        {
+                            "proxies": {
+                                "us": {"type": "Selector", "now": state_store["now"], "all": ["us#1", "us#2"]},
+                                "us#1": {"type": "AnyTLS", "history": [{"delay": 110}]},
+                                "us#2": {"type": "AnyTLS", "history": [{"delay": 85}]},
+                            }
+                        }
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                elif self.path == "/connections":
+                    body = json.dumps({"uploadTotal": 1000, "downloadTotal": 5000, "connections": []}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                elif self.path.startswith("/proxies/us/delay"):
+                    body = json.dumps({"delay": 92}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def do_PUT(self):
+                if not self._auth_ok():
+                    self.send_response(401)
+                    self.end_headers()
+                    return
+                ln = int(self.headers.get("Content-Length") or "0")
+                data = json.loads(self.rfile.read(ln).decode("utf-8"))
+                state_store["now"] = data["name"]
+                self.send_response(204)
+                self.end_headers()
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _MockClash)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            proxies = get_proxies(port, "sec123")
+            info = extract_region_selectors(proxies, ["us"])
+            self.assertTrue(info["us"]["selectable"])
+            self.assertEqual(info["us"]["delay_ms"], 110)
+            self.assertEqual(get_connections(port, "sec123")["downloadTotal"], 5000)
+            self.assertEqual(measure_delay(port, "sec123", "us"), 92)
+            with self.assertRaises(ValueError):
+                select_proxy(port, "sec123", "us", "invalid-node")
+            select_proxy(port, "sec123", "us", "us#2")
+            self.assertEqual(state_store["now"], "us#2")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_quota_store_wal_userinfo_and_governance_revoke(self) -> None:
+        import http.client
+        import os
+        import stat
+        import threading
+        from datetime import datetime, timezone
+        from unittest import mock
+        import app.sub_server as sub_srv_mod
+        from app.quota_store import (
+            METRICS_DB_FILENAME,
+            TrafficCollector,
+            add_sub_usage_bytes,
+            enforce_subscription_governance,
+            get_recent_samples,
+            get_sub_month_usage,
+        )
+        from app.settings import get_sing_box_bin
+
+        sb_bin = get_sing_box_bin()
+        if not sb_bin.exists():
+            self.skipTest("sing-box binary not found")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            collector = TrafficCollector()
+            collector.record_connections_snapshot(
+                data_dir,
+                {
+                    "uploadTotal": 1000,
+                    "downloadTotal": 2000,
+                    "connections": [
+                        {"id": "c1", "upload": 300, "download": 700, "metadata": {"user": "sub_11112222:us"}},
+                    ],
+                },
+                now_ts=1700000000.0,
+            )
+            snap2 = collector.record_connections_snapshot(
+                data_dir,
+                {
+                    "uploadTotal": 2000,
+                    "downloadTotal": 6000,
+                    "connections": [
+                        {"id": "c1", "upload": 800, "download": 2700, "metadata": {"user": "sub_11112222:us"}},
+                    ],
+                },
+                now_ts=1700000010.0,
+            )
+            self.assertEqual(snap2["up_bps"], 100)
+            self.assertEqual(snap2["down_bps"], 400)
+            self.assertEqual(stat.S_IMODE(os.stat(data_dir / METRICS_DB_FILENAME).st_mode), 0o600)
+            self.assertEqual(len(get_recent_samples(data_dir, limit=10)), 2)
+
+            # Setup settings + 2 custom subscriptions (one expired, one over-quota)
+            sub_file = data_dir / "us.txt"
+            sub_file.write_text("anytls://pw@198.51.100.10:443?sni=a.example.com#US\n", encoding="utf-8")
+            settings = {
+                "domain": "relay.example.com",
+                "sni": "www.apple.com",
+                "public_vless_port": 20820,
+                "sub_port": 20880,
+                "lan_auto_port": 20810,
+                "lan_auto_remark": "auto",
+                "regions": [
+                    {"tag": "us", "lan_port": 20811, "remark": "US", "sub_url": sub_file.as_uri(), "protocols": ["anytls"]},
+                ],
+            }
+            (data_dir / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+            pub_path = data_dir / "public_inbound.json"
+            from app.builder import sync_once
+
+            sync_once(data_dir, sb_bin)
+            pub = json.loads(pub_path.read_text(encoding="utf-8"))
+            pub["subscriptions"] = [
+                {
+                    "id": "sub_aaaabbbb",
+                    "name": "Expired",
+                    "token": "tok_expired_123456",
+                    "enabled": True,
+                    "include_auto": False,
+                    "regions": ["us"],
+                    "users": {"us": "33333333-3333-4333-8333-333333333333"},
+                    "expires_at": "2020-01-01T00:00:00Z",
+                    "traffic_limit_gb": 0,
+                },
+                {
+                    "id": "sub_ccccdddd",
+                    "name": "Quota",
+                    "token": "tok_quota_12345678",
+                    "enabled": True,
+                    "include_auto": False,
+                    "regions": ["us"],
+                    "users": {"us": "44444444-4444-4444-8444-444444444444"},
+                    "expires_at": "",
+                    "traffic_limit_gb": 1.0,
+                },
+            ]
+            pub_path.write_text(json.dumps(pub), encoding="utf-8")
+            sync_once(data_dir, sb_bin)
+
+            # Check Subscription-Userinfo header on active quota subscription
+            add_sub_usage_bytes(data_dir, "sub_ccccdddd", 100, 200)
+            reloader = sub_srv_mod.SubRegistryReloader(pub_path, data_dir, check_interval=0.0)
+            cert_reloader = sub_srv_mod.CertReloader(data_dir / "certs" / "fullchain.pem", data_dir / "certs" / "privkey.pem")
+            srv = sub_srv_mod.ReusableThreadingHTTPServer(
+                ("127.0.0.1", 0),
+                sub_srv_mod.make_handler("", data_dir / "sub.txt", registry_reloader=reloader),
+                cert_reloader,
+            )
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request("GET", "/sub/tok_quota_12345678")
+                resp = conn.getresponse()
+                resp.read()
+                userinfo = resp.getheader("Subscription-Userinfo", "")
+                self.assertEqual(resp.status, 200)
+                self.assertIn("upload=100; download=200; total=1073741824;", userinfo)
+                conn.close()
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+            # Push quota sub over 1 GB and enforce governance
+            add_sub_usage_bytes(data_dir, "sub_ccccdddd", 600 * 1024 * 1024, 600 * 1024 * 1024)
+            with mock.patch("app.notifier.dispatch_event_async") as mock_notify:
+                disabled = enforce_subscription_governance(
+                    data_dir, sb_bin, now=datetime(2026, 12, 24, tzinfo=timezone.utc)
+                )
+            reasons = {e["id"]: e["reason"] for e in disabled}
+            self.assertEqual(reasons, {"sub_aaaabbbb": "expired", "sub_ccccdddd": "quota_exceeded"})
+            self.assertEqual(mock_notify.call_count, 2)
+
+            pub_after = json.loads(pub_path.read_text(encoding="utf-8"))
+            for s in pub_after["subscriptions"]:
+                self.assertFalse(s["enabled"])
+            cfg_after = json.loads((data_dir / "config.json").read_text(encoding="utf-8"))
+            names = {u["name"] for u in next(i for i in cfg_after["inbounds"] if i["tag"] == "in-vless-public")["users"]}
+            self.assertNotIn("sub_aaaabbbb:us", names)
+            self.assertNotIn("sub_ccccdddd:us", names)
+
+
 if __name__ == "__main__":
     unittest.main()

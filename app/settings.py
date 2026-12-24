@@ -239,6 +239,7 @@ def default_settings_template() -> dict[str, Any]:
         "default_sub_url": "",
         "default_exclude_regex": DEFAULT_EXCLUDE_REGEX,
         "sub_rule_template": "minimal",
+        "clash_api_port": 20891,
         "regions": [
             {
                 "tag": "us",
@@ -249,6 +250,7 @@ def default_settings_template() -> dict[str, Any]:
                 "protocols": list(DEFAULT_PROTOCOLS),
                 "node_regex": "",
                 "exclude_regex": DEFAULT_EXCLUDE_REGEX,
+                "top_n": 1,
             }
         ],
     }
@@ -292,6 +294,14 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
     if not isinstance(raw_regions, list) or len(raw_regions) == 0:
         raise ValueError(f"{source_label} must define a non-empty 'regions' list")
 
+    raw_clash_port = raw.get("clash_api_port", 20891)
+    if raw_clash_port is None or raw_clash_port == "":
+        clash_api_port = 20891
+    else:
+        clash_api_port = _parse_int(raw_clash_port, "clash_api_port")
+        if clash_api_port != 0 and not (1 <= clash_api_port <= 65535):
+            raise ValueError(f"clash_api_port must be 0 (disabled) or 1..65535, got {clash_api_port}")
+
     used_tags: set[str] = set()
     used_ports: dict[int, str] = {}
     if get_admin_enabled():
@@ -304,6 +314,12 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         if p in used_ports:
             raise ValueError(f"Port conflict: {name} ({p}) already used by {used_ports[p]}")
         used_ports[p] = name
+    if clash_api_port > 0:
+        if clash_api_port in used_ports:
+            raise ValueError(
+                f"Port conflict: clash_api_port ({clash_api_port}) already used by {used_ports[clash_api_port]}"
+            )
+        used_ports[clash_api_port] = "clash_api_port"
 
     regions: list[dict[str, Any]] = []
     for idx, item in enumerate(raw_regions):
@@ -364,6 +380,11 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         else:
             enabled = True
 
+        raw_top_n = item.get("top_n", 1)
+        top_n = _parse_int(1 if raw_top_n is None or raw_top_n == "" else raw_top_n, f"regions[{idx}]({tag}).top_n")
+        if not (1 <= top_n <= 5):
+            raise ValueError(f"regions[{idx}]({tag}).top_n must be between 1 and 5, got {top_n}")
+
         regions.append(
             {
                 "tag": tag,
@@ -375,6 +396,7 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
                 "protocols": protocols,
                 "node_regex": node_regex,
                 "exclude_regex": exclude_regex,
+                "top_n": top_n,
             }
         )
 
@@ -432,6 +454,7 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         "default_sub_url": default_sub_url,
         "default_exclude_regex": default_exclude_regex,
         "sub_rule_template": raw_tpl,
+        "clash_api_port": clash_api_port,
         "regions": regions,
     }
 

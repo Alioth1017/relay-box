@@ -228,6 +228,39 @@
             </article>
           </div>
 
+          <div class="panel telemetry-panel" id="telemetry-panel">
+            <div class="panel-head">
+              <div class="panel-head-title">
+                <h2 data-i18n="telemetry.title">实时流量与连接</h2>
+                <span class="muted mono" id="telemetry-status-text">--</span>
+              </div>
+              <button type="button" id="btn-refresh-telemetry" class="btn btn-secondary btn-sm" data-i18n="telemetry.refresh">采样刷新</button>
+            </div>
+            <div class="telemetry-grid">
+              <div class="telemetry-stats">
+                <div class="telemetry-stat">
+                  <span class="muted" data-i18n="telemetry.up">上行速率</span>
+                  <strong class="mono" id="telemetry-up">--</strong>
+                </div>
+                <div class="telemetry-stat">
+                  <span class="muted" data-i18n="telemetry.down">下行速率</span>
+                  <strong class="mono" id="telemetry-down">--</strong>
+                </div>
+                <div class="telemetry-stat">
+                  <span class="muted" data-i18n="telemetry.conns">活跃连接</span>
+                  <strong class="mono" id="telemetry-conns">--</strong>
+                </div>
+              </div>
+              <div class="telemetry-chart-wrap">
+                <svg id="telemetry-chart" class="telemetry-chart" viewBox="0 0 360 72" role="img" aria-label="Traffic rate trend">
+                  <line x1="0" y1="68" x2="360" y2="68" class="telemetry-baseline"></line>
+                  <polyline id="telemetry-line-down" class="telemetry-line-down" points=""></polyline>
+                  <polyline id="telemetry-line-up" class="telemetry-line-up" points=""></polyline>
+                </svg>
+              </div>
+            </div>
+          </div>
+
           <div class="panel dashboard-upstreams-panel">
             <div class="panel-head">
               <div class="panel-head-title">
@@ -457,6 +490,11 @@
                     <option value="cn_direct" data-i18n="global.sub_rule_cn_direct">国内直连（CN Direct）</option>
                   </select>
                 </div>
+                <div class="field">
+                  <label for="g-clash-api-port" data-i18n="global.clash_api_port">内部 clash_api 端口（回环）</label>
+                  <input id="g-clash-api-port" type="number" min="0" max="65535" value="20891" class="mono">
+                  <span class="hint" data-i18n="global.clash_api_port_hint">仅监听 127.0.0.1，用于实时流量/延迟与候选节点切换；设为 0 关闭。</span>
+                </div>
                 <div class="field span-2">
                   <label for="g-default-exclude" data-i18n="global.default_exclude">默认排除节点正则</label>
                   <input id="g-default-exclude" type="text" class="mono">
@@ -547,6 +585,7 @@
                   <label class="checkbox-inline"><input id="notify-ev-cert_expiring" type="checkbox"><span data-i18n="notify.ev_cert_expiring">证书到期预警</span></label>
                   <label class="checkbox-inline"><input id="notify-ev-cert_renew_failed" type="checkbox"><span data-i18n="notify.ev_cert_renew_failed">证书自动续期失败</span></label>
                   <label class="checkbox-inline"><input id="notify-ev-admin_lockout" type="checkbox"><span data-i18n="notify.ev_admin_lockout">后台触发防爆破锁定</span></label>
+                  <label class="checkbox-inline"><input id="notify-ev-sub_governance" type="checkbox"><span data-i18n="notify.ev_sub_governance">自定义订阅到期/超额暂停</span></label>
                   <label class="checkbox-inline"><input id="notify-ev-update_available" type="checkbox"><span data-i18n="notify.ev_update_available">检测到新版本</span></label>
                 </div>
               </div>
@@ -890,6 +929,16 @@
       <div class="field">
         <label data-i18n="subs.field_regions">选择包含的上游地区</label>
         <div id="sub-regions-checklist" class="sub-checklist"></div>
+      </div>
+      <div class="form-grid" style="margin-bottom:0.75rem;">
+        <div class="field" style="margin-bottom:0;">
+          <label for="sub-expires-at" data-i18n="subs.field_expires">到期时间（可选）</label>
+          <input id="sub-expires-at" type="datetime-local" class="mono">
+        </div>
+        <div class="field" style="margin-bottom:0;">
+          <label for="sub-traffic-limit" data-i18n="subs.field_traffic_limit">月流量上限 GB（0 不限）</label>
+          <input id="sub-traffic-limit" type="number" min="0" max="100000" step="0.5" value="0" class="mono">
+        </div>
       </div>
       <div class="field">
         <label class="checkbox-inline">

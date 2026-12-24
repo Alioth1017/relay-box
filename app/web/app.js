@@ -31,6 +31,7 @@
     lastStatus: null,
     lastDoctor: null,
     lastTls: null,
+    lastTelemetry: null,
     lastNotifications: null,
     selectedDnsProvider: null,
     versionInfo: null,
@@ -161,6 +162,7 @@
     renderAuthUsers();
     if (state.exportData) renderExport(state.exportData);
     if (state.lastTls) renderTls(state.lastTls);
+    if (state.lastTelemetry) renderTelemetry(state.lastTelemetry);
     if (state.lastNotifications) renderNotifications(state.lastNotifications);
     if (state.versionInfo) renderVersionUi();
     if (state.lastLogsLines.length) {
@@ -363,7 +365,7 @@
     $("#login-view").hidden = true;
     $("#app-shell").hidden = false;
     $("#setup-alert").hidden = !state.setupMode;
-    await Promise.all([loadStatus(), loadSettings(), loadAuthUsers(), loadExport(), loadTls(), loadNotifications()]);
+    await Promise.all([loadStatus(), loadTelemetry(), loadSettings(), loadAuthUsers(), loadExport(), loadTls(), loadNotifications()]);
     loadVersion({ silent: true });
     if (state.setupMode) {
       switchTab("regions");
@@ -387,7 +389,10 @@
     });
     setSidebarOpen(false);
 
-    if (tab === "dashboard") loadStatus();
+    if (tab === "dashboard") {
+      loadStatus();
+      loadTelemetry();
+    }
     if (tab === "export") loadExport();
     if (tab === "tls") {
       loadTls();
@@ -557,6 +562,7 @@
       tbody.innerHTML = upstreams
         .map((u) => {
           const pr = state.probeResults[u.tag];
+          const selInfo = state.lastTelemetry?.regions?.[u.tag];
           let probeHtml = "";
           if (pr) {
             if (pr.ok) {
@@ -565,14 +571,19 @@
             } else {
               probeHtml = `<span class="probe-badge probe-err" title="${escapeHtml(pr.error || "")}">${escapeHtml(t("dashboard.probe_fail"))}</span>`;
             }
+          } else if (selInfo && selInfo.delay_ms !== null && selInfo.delay_ms !== undefined) {
+            probeHtml = `<span class="probe-badge probe-ok">${escapeHtml(selInfo.delay_ms)}ms</span>`;
           }
+          const switchHtml = selInfo && selInfo.selectable
+            ? `<select class="input-sm mono candidate-select" data-select-group="${escapeHtml(u.tag)}" aria-label="${escapeHtml(u.tag)}">${(selInfo.all || []).map((c) => `<option value="${escapeHtml(c)}"${c === selInfo.now ? " selected" : ""}>${escapeHtml(c)}</option>`).join("")}</select>`
+            : "";
           return `
         <tr class="clickable-row" data-goto-regions="1">
           <th class="mono cell-nowrap" data-label="${escapeHtml(t("dashboard.col_tag"))}">${escapeHtml(u.tag)}</th>
           <td data-label="${escapeHtml(t("dashboard.col_remark"))}">${escapeHtml(u.remark)}</td>
           <td class="mono cell-nowrap" data-label="${escapeHtml(t("dashboard.col_lan_port"))}">${u.lan_port ? `:${escapeHtml(u.lan_port)}` : "-"}</td>
           <td class="cell-nowrap" data-label="${escapeHtml(t("dashboard.col_proto"))}"><span class="badge">${escapeHtml(u.protocol)}</span></td>
-          <td class="mono" data-label="${escapeHtml(t("dashboard.col_upstream"))}">${escapeHtml(u.server)}:${escapeHtml(u.server_port)}</td>
+          <td class="mono" data-label="${escapeHtml(t("dashboard.col_upstream"))}">${escapeHtml(u.server)}:${escapeHtml(u.server_port)} ${switchHtml}</td>
           <td class="cell-nowrap" data-label="${escapeHtml(t("dashboard.col_probe"))}">
             <span class="probe-cell">
               ${probeHtml}
@@ -602,6 +613,65 @@
         )
         .join("");
     }
+  }
+
+  function formatBytesHuman(bytes) {
+    const val = Math.max(0, Number(bytes) || 0);
+    if (val >= 1024 ** 3) return `${(val / 1024 ** 3).toFixed(2)} GB`;
+    if (val >= 1024 ** 2) return `${(val / 1024 ** 2).toFixed(1)} MB`;
+    if (val >= 1024) return `${(val / 1024).toFixed(0)} KB`;
+    return `${Math.round(val)} B`;
+  }
+
+  function formatRate(bps) {
+    return `${formatBytesHuman(bps)}/s`;
+  }
+
+  function renderTelemetry(data) {
+    if (!data) return;
+    const statusEl = $("#telemetry-status-text");
+    if (statusEl) {
+      statusEl.textContent = data.available
+        ? `127.0.0.1:${data.clash_api_port}`
+        : t("telemetry.unavailable");
+    }
+    $("#telemetry-up").textContent = data.available ? formatRate(data.up_bps) : "--";
+    $("#telemetry-down").textContent = data.available ? formatRate(data.down_bps) : "--";
+    $("#telemetry-conns").textContent = data.available ? String(data.active_conns || 0) : "--";
+
+    const samples = Array.isArray(data.history) ? data.history : [];
+    const upLine = $("#telemetry-line-up");
+    const downLine = $("#telemetry-line-down");
+    if (upLine && downLine) {
+      if (samples.length < 2) {
+        upLine.setAttribute("points", "");
+        downLine.setAttribute("points", "");
+      } else {
+        const w = 360;
+        const h = 64;
+        const maxVal = Math.max(1024, ...samples.map((s) => Math.max(s.up_bps || 0, s.down_bps || 0)));
+        const stepX = w / Math.max(1, samples.length - 1);
+        const toPts = (key) =>
+          samples
+            .map((s, i) => {
+              const x = (i * stepX).toFixed(1);
+              const y = (h - (Math.max(0, s[key] || 0) / maxVal) * (h - 6) + 2).toFixed(1);
+              return `${x},${y}`;
+            })
+            .join(" ");
+        upLine.setAttribute("points", toPts("up_bps"));
+        downLine.setAttribute("points", toPts("down_bps"));
+      }
+    }
+    if (state.lastStatus) renderStatus(state.lastStatus);
+  }
+
+  async function loadTelemetry() {
+    try {
+      const data = await api("/api/telemetry");
+      state.lastTelemetry = data;
+      renderTelemetry(data);
+    } catch {}
   }
 
   async function loadStatus() {
@@ -780,6 +850,11 @@
                 <label>${escapeHtml(t("regions.field_exclude_regex"))}</label>
                 <input type="text" class="mono" data-field="exclude_regex" data-idx="${idx}" value="${escapeHtml(r.exclude_regex ?? DEFAULT_EXCLUDE_REGEX)}">
               </div>
+              <div class="field">
+                <label>${escapeHtml(t("regions.field_top_n"))}</label>
+                <input type="number" min="1" max="5" class="mono" data-field="top_n" data-idx="${idx}" value="${escapeHtml(r.top_n ?? 1)}">
+                <span class="hint">${escapeHtml(t("regions.field_top_n_hint"))}</span>
+              </div>
             </div>
           </details>
         </article>`;
@@ -812,6 +887,7 @@
     $("#g-fetch-proxy").value = s.fetch_proxy || "";
     $("#g-default-sub-url").value = s.default_sub_url || "";
     $("#g-sub-rule-template").value = s.sub_rule_template === "cn_direct" ? "cn_direct" : "minimal";
+    $("#g-clash-api-port").value = s.clash_api_port ?? 20891;
     $("#g-default-exclude").value = s.default_exclude_regex ?? DEFAULT_EXCLUDE_REGEX;
     $("#global-port-warn").hidden = true;
   }
@@ -841,6 +917,7 @@
     s.fetch_proxy = $("#g-fetch-proxy").value.trim();
     s.default_sub_url = $("#g-default-sub-url").value.trim();
     s.sub_rule_template = $("#g-sub-rule-template").value === "cn_direct" ? "cn_direct" : "minimal";
+    s.clash_api_port = Number($("#g-clash-api-port").value);
     s.default_exclude_regex = $("#g-default-exclude").value;
     return s;
   }
@@ -1052,12 +1129,27 @@
               : `<span class="badge badge-warn mono">${escapeHtml(t("subs.badge_inactive_region", { tag }))}</span>`
           ),
         ].join("");
+        const usage = sub.usage || { total_bytes: 0 };
+        const usedHuman = formatBytesHuman(usage.total_bytes || 0);
+        const limitGb = Number(sub.traffic_limit_gb || 0);
+        const usageHtml = limitGb > 0
+          ? escapeHtml(t("subs.usage_quota", { used: usedHuman, limit: limitGb }))
+          : escapeHtml(t("subs.usage_label", { used: usedHuman }));
+        const expHtml = sub.expires_at
+          ? ` · ${escapeHtml(t("subs.expires_label", { ts: String(sub.expires_at).replace("T", " ").replace("Z", " UTC") }))}`
+          : "";
+        const reasonBadge = sub.disabled_reason === "expired"
+          ? `<span class="badge badge-danger">${escapeHtml(t("subs.reason_expired"))}</span>`
+          : sub.disabled_reason === "quota_exceeded"
+            ? `<span class="badge badge-danger">${escapeHtml(t("subs.reason_quota"))}</span>`
+            : "";
         return `
         <article class="custom-sub-card${sub.enabled ? "" : " is-paused"}" data-sub-id="${escapeHtml(sub.id)}">
           <header class="sub-card-head">
             <div class="sub-card-title-row">
               <strong>${escapeHtml(sub.name)}</strong>
               <span class="badge ${sub.enabled ? "badge-ok" : "badge-warn"}">${escapeHtml(t(sub.enabled ? "subs.badge_active" : "subs.badge_paused"))}</span>
+              ${reasonBadge}
             </div>
             <div class="head-actions">
               <button type="button" class="btn btn-primary btn-sm" data-sub-action="copy" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("export.copy_link"))}</button>
@@ -1066,6 +1158,7 @@
           </header>
           <div class="sub-card-content">
             <div class="custom-sub-tags">${tagsHtml}</div>
+            <div class="muted mono" style="font-size:var(--text-sm);">${usageHtml}${expHtml}</div>
             <div class="code-box mono sub-card-url">${escapeHtml(url)}</div>
           </div>
           <footer class="custom-sub-footer">
@@ -1097,6 +1190,9 @@
     $("#sub-name").value = existingSub ? existingSub.name : "";
     $("#sub-include-auto").checked = existingSub ? Boolean(existingSub.include_auto) : false;
     $("#sub-enabled").checked = existingSub ? Boolean(existingSub.enabled) : true;
+    const rawExp = existingSub && existingSub.expires_at ? String(existingSub.expires_at) : "";
+    $("#sub-expires-at").value = rawExp ? rawExp.slice(0, 16) : "";
+    $("#sub-traffic-limit").value = existingSub ? Number(existingSub.traffic_limit_gb || 0) : 0;
 
     const selected = new Set(existingSub ? existingSub.regions || [] : []);
     const avail = state.exportData?.available_regions || [];
@@ -1465,7 +1561,7 @@
     if (privHint) privHint.hidden = !cfg.allow_private_webhook;
 
     const ev = cfg.events || {};
-    for (const k of ["sync_fallback", "sync_failed", "cert_expiring", "cert_renew_failed", "admin_lockout", "update_available"]) {
+    for (const k of ["sync_fallback", "sync_failed", "cert_expiring", "cert_renew_failed", "admin_lockout", "sub_governance", "update_available"]) {
       const box = $(`#notify-ev-${k}`);
       if (box) box.checked = Boolean(ev[k]);
     }
@@ -1721,6 +1817,10 @@
     };
     $("#btn-probe-all").addEventListener("click", (e) => runProbe([], e.currentTarget));
     $("#upstreams-tbody").addEventListener("click", (e) => {
+      if (e.target.closest("select[data-select-group]")) {
+        e.stopPropagation();
+        return;
+      }
       const probeBtn = e.target.closest("button[data-probe-tag]");
       if (probeBtn) {
         e.stopPropagation();
@@ -1728,6 +1828,22 @@
         return;
       }
       if (e.target.closest("tr[data-goto-regions]")) switchTab("regions");
+    });
+    $("#upstreams-tbody").addEventListener("change", async (e) => {
+      const sel = e.target.closest("select[data-select-group]");
+      if (!sel) return;
+      const group = sel.dataset.selectGroup;
+      const candidate = sel.value;
+      try {
+        await api("/api/proxies/select", {
+          method: "PUT",
+          body: { group, candidate },
+        });
+        showToast(t("telemetry.switch_ok", { group, candidate }), "ok");
+        await loadTelemetry();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
     });
 
     $("#preview-dialog-body").addEventListener("click", (e) => {
@@ -1806,6 +1922,7 @@
     $("#btn-doctor-now").addEventListener("click", runDoctor);
     $("#btn-run-doctor").addEventListener("click", runDoctor);
     $("#btn-refresh-status").addEventListener("click", loadStatus);
+    $("#btn-refresh-telemetry").addEventListener("click", loadTelemetry);
 
     // Interactive topology nodes
     const topoSvg = $(".topology-svg");
@@ -1874,7 +1991,7 @@
       const field = el.dataset.field;
       const idx = Number(el.dataset.idx);
       if (!field || Number.isNaN(idx)) return;
-      state.settings.regions[idx][field] = field === "lan_port" ? Number(el.value) : el.value;
+      state.settings.regions[idx][field] = (field === "lan_port" || field === "top_n") ? Number(el.value) : el.value;
       if (field === "remark" || field === "tag" || field === "lan_port") {
         const card = el.closest(".region-card");
         if (card) {
@@ -2160,6 +2277,9 @@
       const name = $("#sub-name").value.trim();
       const includeAuto = $("#sub-include-auto").checked;
       const enabled = $("#sub-enabled").checked;
+      const rawExp = $("#sub-expires-at").value.trim();
+      const expiresAt = rawExp ? `${rawExp}:00Z` : "";
+      const trafficLimitGb = Number($("#sub-traffic-limit").value) || 0;
       const regions = $$("#sub-regions-checklist input[type='checkbox']:checked").map((el) => el.value);
       if (!name) {
         $("#sub-name").focus();
@@ -2176,13 +2296,13 @@
         if (editId) {
           await api(`/api/subscriptions/${encodeURIComponent(editId)}`, {
             method: "PUT",
-            body: { name, include_auto: includeAuto, enabled, regions },
+            body: { name, include_auto: includeAuto, enabled, regions, expires_at: expiresAt, traffic_limit_gb: trafficLimitGb },
           });
           showToast(t("subs.saved_updated", { name }), "ok");
         } else {
           await api("/api/subscriptions", {
             method: "POST",
-            body: { name, include_auto: includeAuto, enabled, regions },
+            body: { name, include_auto: includeAuto, enabled, regions, expires_at: expiresAt, traffic_limit_gb: trafficLimitGb },
           });
           showToast(t("subs.saved_created", { name }), "ok");
         }
@@ -2509,6 +2629,7 @@
             cert_expiring: $("#notify-ev-cert_expiring").checked,
             cert_renew_failed: $("#notify-ev-cert_renew_failed").checked,
             admin_lockout: $("#notify-ev-admin_lockout").checked,
+            sub_governance: $("#notify-ev-sub_governance").checked,
             update_available: $("#notify-ev-update_available").checked,
           },
           channels: {

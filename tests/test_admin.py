@@ -1837,6 +1837,99 @@ sys.exit(0)
         self.assertTrue(test_n["ok"])
         self.assertTrue(test_n["results"]["webhook"]["ok"])
 
+    def test_v07_telemetry_proxy_switch_and_subscription_governance(self) -> None:
+        if not self.sb_bin.exists():
+            self.skipTest(f"sing-box binary not found at {self.sb_bin}")
+        from unittest import mock
+
+        self._login()
+        us_file = self.data_dir / "us_v07.txt"
+        us_file.write_text(
+            "anytls://p1@192.0.2.61:443?sni=a.example.com#US-1\n"
+            "anytls://p2@192.0.2.62:443?sni=b.example.com#US-2\n",
+            encoding="utf-8",
+        )
+        settings = {
+            "domain": "relay.mydomain.org",
+            "acme_email": "ops@mydomain.org",
+            "sni": "www.apple.com",
+            "public_vless_port": 20820,
+            "sub_port": 20880,
+            "lan_auto_port": 20810,
+            "lan_auto_remark": "relay-auto",
+            "clash_api_port": 20891,
+            "regions": [
+                {
+                    "tag": "us",
+                    "remark": "relay-US",
+                    "lan_port": 20811,
+                    "sub_url": us_file.as_uri(),
+                    "protocols": ["anytls"],
+                    "top_n": 2,
+                }
+            ],
+        }
+        code, _, _ = self.client.request("PUT", "/api/settings", {"settings": settings})
+        self.assertEqual(code, 200)
+
+        # Config preview must redact experimental.clash_api.secret
+        code, prev, _ = self.client.request("GET", "/api/config/preview")
+        self.assertEqual(code, 200)
+        prev_cfg = json.loads(prev["config_json"])
+        self.assertEqual(prev_cfg["experimental"]["clash_api"]["secret"], "<redacted>")
+
+        # Create custom subscription with expiry + traffic limit
+        code, created, _ = self.client.request(
+            "POST",
+            "/api/subscriptions",
+            {
+                "name": "Friend",
+                "include_auto": False,
+                "regions": ["us"],
+                "enabled": True,
+                "expires_at": "2030-01-01",
+                "traffic_limit_gb": 50.5,
+            },
+        )
+        self.assertEqual(code, 201, msg=created)
+        sub = created["subscription"]
+        self.assertEqual(sub["expires_at"], "2030-01-01T23:59:59Z")
+        self.assertEqual(sub["traffic_limit_gb"], 50.5)
+
+        # Mock clash_api calls for /api/telemetry, /api/proxies/delay, /api/proxies/select
+        with (
+            mock.patch(
+                "app.admin_server.clash_get_connections",
+                return_value={"uploadTotal": 1024, "downloadTotal": 4096, "connections": []},
+            ),
+            mock.patch(
+                "app.admin_server.clash_get_proxies",
+                return_value={
+                    "proxies": {
+                        "us": {"type": "Selector", "now": "us#1", "all": ["us#1", "us#2"]},
+                        "us#1": {"type": "AnyTLS", "history": [{"delay": 120}]},
+                        "us#2": {"type": "AnyTLS", "history": [{"delay": 75}]},
+                    }
+                },
+            ),
+        ):
+            code, tel, _ = self.client.request("GET", "/api/telemetry")
+            self.assertEqual(code, 200)
+            self.assertTrue(tel["available"])
+            self.assertTrue(tel["regions"]["us"]["selectable"])
+
+        with mock.patch("app.admin_server.clash_measure_delay", return_value=88):
+            code, del_res, _ = self.client.request("POST", "/api/proxies/delay", {"tag": "us"})
+            self.assertEqual(code, 200)
+            self.assertEqual(del_res["delays"]["us"], 88)
+
+        with mock.patch("app.admin_server.clash_select_proxy") as mock_sel:
+            code, sel_res, _ = self.client.request(
+                "PUT", "/api/proxies/select", {"group": "us", "candidate": "us#2"}
+            )
+            self.assertEqual(code, 200, msg=sel_res)
+            mock_sel.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from app.quota_store import get_sub_month_usage, parse_expires_at
 from app.settings import get_data_dir
 
 SUB_TOKEN_RE = re.compile(r"/sub/[^/\s?#]+")
@@ -267,10 +268,10 @@ class SubRegistryReloader:
         self._lock = threading.Lock()
         self._last_check = 0.0
         self._last_sig: tuple[int, int] | None = None
-        self._routes: list[tuple[str, Path, str, str]] = []
+        self._routes: list[tuple[str, Path, str, str, str, float]] = []
         self.refresh(force=True)
 
-    def refresh(self, *, force: bool = False) -> list[tuple[str, Path, str, str]]:
+    def refresh(self, *, force: bool = False) -> list[tuple[str, Path, str, str, str, float]]:
         now = time.monotonic()
         if not force and (now - self._last_check) < self.check_interval:
             return self._routes
@@ -288,10 +289,10 @@ class SubRegistryReloader:
                 return self._routes
             try:
                 pub = json.loads(self.public_inbound_path.read_text(encoding="utf-8"))
-                routes: list[tuple[str, Path, str, str]] = []
+                routes: list[tuple[str, Path, str, str, str, float]] = []
                 default_tok = str(pub.get("sub_token") or "").strip()
                 if default_tok:
-                    routes.append((f"/sub/{default_tok}", self.data_dir, "default", "relay-box"))
+                    routes.append((f"/sub/{default_tok}", self.data_dir, "default", "relay-box", "", 0.0))
                 subs_root = self.data_dir / "subs"
                 subs_root_resolved = subs_root.resolve()
                 for sub in pub.get("subscriptions") or []:
@@ -300,10 +301,15 @@ class SubRegistryReloader:
                     sub_id = str(sub.get("id") or "").strip()
                     tok = str(sub.get("token") or "").strip()
                     display_name = str(sub.get("name") or sub_id).strip() or sub_id
+                    expires_at = str(sub.get("expires_at") or "").strip()
+                    try:
+                        limit_gb = float(sub.get("traffic_limit_gb") or 0.0)
+                    except (TypeError, ValueError):
+                        limit_gb = 0.0
                     if sub_id and tok and _SUB_ID_RE.match(sub_id):
                         candidate_dir = subs_root / sub_id
                         if candidate_dir.resolve().parent == subs_root_resolved:
-                            routes.append((f"/sub/{tok}", candidate_dir, sub_id, display_name))
+                            routes.append((f"/sub/{tok}", candidate_dir, sub_id, display_name, expires_at, max(0.0, limit_gb)))
                 self._routes = routes
                 self._last_sig = sig
             except Exception as exc:
@@ -314,12 +320,12 @@ class SubRegistryReloader:
                 )
             return self._routes
 
-    def resolve_entry(self, req_path: str) -> tuple[Path, str, str] | None:
+    def resolve_entry(self, req_path: str) -> tuple[Path, str, str, str, float] | None:
         routes = self.refresh(force=False)
-        matched: tuple[Path, str, str] | None = None
-        for expected_path, base_dir, sub_id, display_name in routes:
+        matched: tuple[Path, str, str, str, float] | None = None
+        for expected_path, base_dir, sub_id, display_name, expires_at, limit_gb in routes:
             if hmac.compare_digest(req_path, expected_path):
-                matched = (base_dir, sub_id, display_name)
+                matched = (base_dir, sub_id, display_name, expires_at, limit_gb)
         return matched
 
     def resolve(self, req_path: str) -> Path | None:
@@ -343,14 +349,14 @@ def make_handler(
         def _handle(self, send_body: bool) -> None:
             parsed = urlsplit(self.path)
             req_path = parsed.path
-            entry: tuple[Path, str, str] | None = None
+            entry: tuple[Path, str, str, str, float] | None = None
             if registry_reloader is not None:
                 entry = registry_reloader.resolve_entry(req_path)
             elif hmac.compare_digest(req_path, expected_path):
-                entry = (data_dir, "default", "relay-box")
+                entry = (data_dir, "default", "relay-box", "", 0.0)
 
             if entry is not None:
-                base_dir, sub_id, display_name = entry
+                base_dir, sub_id, display_name, expires_at, limit_gb = entry
                 fmt_values = parse_qs(parsed.query).get("format", [])
                 raw_fmt = (fmt_values[0] if fmt_values else "").strip().lower()
                 if raw_fmt:
@@ -371,6 +377,19 @@ def make_handler(
                     self.end_headers()
                     return
                 safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", sub_id) or "default"
+                up_bytes, down_bytes = 0, 0
+                try:
+                    up_bytes, down_bytes = get_sub_month_usage(data_dir, sub_id)
+                except Exception:
+                    pass
+                total_bytes = int(limit_gb * 1024 * 1024 * 1024) if limit_gb > 0 else 0
+                expire_ts = 0
+                if expires_at:
+                    try:
+                        exp_dt = parse_expires_at(expires_at)
+                        expire_ts = int(exp_dt.timestamp()) if exp_dt is not None else 0
+                    except ValueError:
+                        expire_ts = 0
                 self.send_response(200)
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Content-Type", content_type)
@@ -379,6 +398,10 @@ def make_handler(
                 self.send_header("Vary", "User-Agent")
                 self.send_header("Profile-Update-Interval", "24")
                 self.send_header("Profile-Title", _encode_profile_title(display_name))
+                self.send_header(
+                    "Subscription-Userinfo",
+                    f"upload={up_bytes}; download={down_bytes}; total={total_bytes}; expire={expire_ts}",
+                )
                 self.send_header(
                     "Content-Disposition",
                     f'attachment; filename="relay-box-{safe_id}.{ext}"',
