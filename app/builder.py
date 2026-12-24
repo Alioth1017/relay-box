@@ -29,10 +29,16 @@ from app.parsers.models import ParsedNode
 from app.settings import format_url_host, load_settings
 
 PUBLIC_INBOUND_TAG = "in-vless-public"
+PUBLIC_HY2_INBOUND_TAG = "in-hy2-public"
 SUB_ID_RE = re.compile(r"^sub_[a-f0-9]{8}$")
 _TOKEN_ALPHABET = string.ascii_letters + string.digits
 SYNC_LOCK_FILENAME = ".sync.lock"
 CLASH_API_FILENAME = "clash_api.json"
+
+
+def generate_hy2_password() -> str:
+    """Generate a strong 24-character random password for Hysteria2 authentication."""
+    return "".join(secrets.choice(_TOKEN_ALPHABET) for _ in range(24))
 _CN_DIRECT_SUFFIXES = (
     "cn",
     "qq.com",
@@ -169,10 +175,22 @@ def normalize_public_subscriptions(raw_subs: Any) -> tuple[list[dict[str, Any]],
         else:
             changed = True
 
+        raw_hy2_users = item.get("hy2_users")
+        hy2_users: dict[str, str] = {}
+        if isinstance(raw_hy2_users, dict):
+            for k, v in raw_hy2_users.items():
+                if isinstance(k, str) and isinstance(v, str) and v:
+                    hy2_users[k] = v
+        else:
+            changed = True
+
         targets = (["auto"] if include_auto else []) + regions
         for t in targets:
             if t not in users or not users[t]:
                 users[t] = str(uuid.uuid4())
+                changed = True
+            if t not in hy2_users or not hy2_users[t]:
+                hy2_users[t] = generate_hy2_password()
                 changed = True
 
         normalized.append(
@@ -184,6 +202,7 @@ def normalize_public_subscriptions(raw_subs: Any) -> tuple[list[dict[str, Any]],
                 "include_auto": include_auto,
                 "regions": regions,
                 "users": users,
+                "hy2_users": hy2_users,
                 "expires_at": str(item.get("expires_at") or "").strip(),
                 "traffic_limit_gb": float(item.get("traffic_limit_gb") or 0.0)
                 if isinstance(item.get("traffic_limit_gb"), (int, float))
@@ -310,6 +329,7 @@ def load_or_create_public_inbound(
             "public_key": pub,
             "short_id": secrets.token_hex(4),
             "users": {name: str(uuid.uuid4()) for name in user_order},
+            "hy2_users": {name: generate_hy2_password() for name in user_order},
             "subscriptions": [],
         }
         write_secure_file(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
@@ -334,6 +354,16 @@ def load_or_create_public_inbound(
     for name in user_order:
         if not isinstance(users.get(name), str) or not users[name]:
             users[name] = str(uuid.uuid4())
+            changed = True
+
+    hy2_users = payload.get("hy2_users")
+    if not isinstance(hy2_users, dict):
+        hy2_users = {}
+        payload["hy2_users"] = hy2_users
+        changed = True
+    for name in user_order:
+        if not isinstance(hy2_users.get(name), str) or not hy2_users[name]:
+            hy2_users[name] = generate_hy2_password()
             changed = True
 
     if "subscriptions" not in payload:
@@ -430,11 +460,17 @@ def build_config(
     *,
     candidate_nodes: dict[str, list[ParsedNode]] | None = None,
     clash_api_secret: str = "",
+    cert_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Build a sing-box 1.14 multi-port LAN + single-port VLESS-Reality relay configuration."""
+    """Build a sing-box 1.14 multi-port LAN + VLESS-Reality + optional Hysteria2 relay config."""
     auto_port = int(settings["lan_auto_port"])
     lan_listen = str(settings.get("lan_listen") or "0.0.0.0").strip() or "0.0.0.0"
     auto_inbound_tag = "in-auto"
+    hy2_enabled = bool(settings.get("public_hy2_enabled", False))
+    public_inbounds = [PUBLIC_INBOUND_TAG]
+    if hy2_enabled:
+        public_inbounds.append(PUBLIC_HY2_INBOUND_TAG)
+
     inbounds: list[dict[str, Any]] = [
         {
             "type": "mixed",
@@ -447,19 +483,27 @@ def build_config(
     outbounds: list[dict[str, Any]] = []
     route_rules: list[dict[str, Any]] = [
         {"action": "sniff"},
-        {"inbound": [PUBLIC_INBOUND_TAG], "ip_is_private": True, "action": "reject"},
+        {"inbound": list(public_inbounds), "ip_is_private": True, "action": "reject"},
         {
-            "inbound": [PUBLIC_INBOUND_TAG],
+            "inbound": list(public_inbounds),
             "ip_cidr": ["169.254.0.0/16", "fe80::/10", "100.64.0.0/10"],
             "action": "reject",
         },
         {"ip_is_private": True, "outbound": "direct"},
     ]
 
+    exit_nodes_map = {
+        str(e["id"]): e
+        for e in (settings.get("exit_nodes") or [])
+        if isinstance(e, dict) and e.get("id")
+    }
+
     for region in regions:
         tag = str(region["tag"])
         inbound_tag = str(region["inbound_tag"])
         cands = (candidate_nodes or {}).get(tag) or [selected_nodes[tag]]
+        detour_exit_id = str(region.get("detour_exit") or "").strip().lower()
+        exit_spec = exit_nodes_map.get(detour_exit_id) if detour_exit_id else None
 
         inbounds.append(
             {
@@ -470,10 +514,11 @@ def build_config(
                 "users": users,
             }
         )
+        hop_tag = f"{tag}-hop" if exit_spec is not None else tag
         if len(cands) > 1:
             cand_tags: list[str] = []
             for idx, cand in enumerate(cands, start=1):
-                c_tag = f"{tag}#{idx}"
+                c_tag = f"{hop_tag}#{idx}"
                 outbound = copy.deepcopy(cand.outbound)
                 outbound["tag"] = c_tag
                 outbound.pop("detour", None)
@@ -482,20 +527,38 @@ def build_config(
             outbounds.append(
                 {
                     "type": "selector",
-                    "tag": tag,
+                    "tag": hop_tag,
                     "outbounds": cand_tags,
                     "default": cand_tags[0],
                 }
             )
         else:
             outbound = copy.deepcopy(cands[0].outbound)
-            outbound["tag"] = tag
+            outbound["tag"] = hop_tag
             outbound.pop("detour", None)
             outbounds.append(outbound)
+
+        if exit_spec is not None:
+            exit_ob: dict[str, Any] = {
+                "type": str(exit_spec["type"]),
+                "tag": tag,
+                "server": str(exit_spec["server"]),
+                "server_port": int(exit_spec["server_port"]),
+                "detour": hop_tag,
+            }
+            if exit_spec.get("username"):
+                exit_ob["username"] = str(exit_spec["username"])
+            if exit_spec.get("password"):
+                exit_ob["password"] = str(exit_spec["password"])
+            if exit_spec["type"] == "http" and exit_spec.get("tls"):
+                exit_ob["tls"] = {"enabled": True}
+            outbounds.append(exit_ob)
+
         route_rules.append({"inbound": [inbound_tag], "outbound": tag})
 
     public_users_map = public_cfg["users"]
     assert isinstance(public_users_map, dict)
+    public_hy2_map = public_cfg.get("hy2_users") if isinstance(public_cfg.get("hy2_users"), dict) else {}
     public_sni = str(public_cfg["sni"])
     active_tags = {str(r["tag"]) for r in regions}
 
@@ -507,12 +570,22 @@ def build_config(
         }
         for name in user_order
     ]
+    hy2_users_list: list[dict[str, str]] = [
+        {
+            "name": name,
+            "password": str(public_hy2_map[name]),
+        }
+        for name in user_order
+        if public_hy2_map.get(name)
+    ]
+    auto_auth_users: list[str] = ["auto"]
     custom_route_rules: list[dict[str, Any]] = []
     for sub in public_cfg.get("subscriptions") or []:
         if not isinstance(sub, dict) or not sub.get("enabled", True):
             continue
         sub_id = str(sub.get("id") or "")
         sub_users = sub.get("users") if isinstance(sub.get("users"), dict) else {}
+        sub_hy2 = sub.get("hy2_users") if isinstance(sub.get("hy2_users"), dict) else {}
         if not sub_id:
             continue
         targets: list[str] = []
@@ -523,19 +596,23 @@ def build_config(
             if clean_tag in active_tags and clean_tag not in targets:
                 targets.append(clean_tag)
         for target in targets:
-            uid = str(sub_users.get(target) or "")
-            if not uid:
-                continue
             auth_name = f"{sub_id}:{target}"
-            vless_users.append(
-                {
-                    "name": auth_name,
-                    "uuid": uid,
-                    "flow": "xtls-rprx-vision",
-                }
-            )
+            uid = str(sub_users.get(target) or "")
+            if uid:
+                vless_users.append(
+                    {
+                        "name": auth_name,
+                        "uuid": uid,
+                        "flow": "xtls-rprx-vision",
+                    }
+                )
+            hy2_pw = str(sub_hy2.get(target) or "")
+            if hy2_enabled and hy2_pw:
+                hy2_users_list.append({"name": auth_name, "password": hy2_pw})
+            if target == "auto":
+                auto_auth_users.append(auth_name)
             custom_route_rules.append(
-                {"inbound": [PUBLIC_INBOUND_TAG], "auth_user": [auth_name], "outbound": target}
+                {"inbound": list(public_inbounds), "auth_user": [auth_name], "outbound": target}
             )
 
     inbounds.append(
@@ -558,6 +635,40 @@ def build_config(
         }
     )
 
+    if hy2_enabled:
+        if cert_dir is None:
+            raise ValueError("Cannot enable Hysteria2 public inbound without certificate directory")
+        fullchain_path = cert_dir / "fullchain.pem"
+        privkey_path = cert_dir / "privkey.pem"
+        if (
+            not fullchain_path.is_file()
+            or not privkey_path.is_file()
+            or fullchain_path.stat().st_size == 0
+            or privkey_path.stat().st_size == 0
+        ):
+            raise ValueError(
+                "Cannot enable Hysteria2 public inbound before a valid TLS certificate is installed"
+            )
+        hy2_inbound: dict[str, Any] = {
+            "type": "hysteria2",
+            "tag": PUBLIC_HY2_INBOUND_TAG,
+            "listen": "::",
+            "listen_port": int(settings.get("public_hy2_port", 20821)),
+            "up_mbps": int(settings.get("public_hy2_up_mbps", 100)),
+            "down_mbps": int(settings.get("public_hy2_down_mbps", 100)),
+            "users": hy2_users_list,
+            "tls": {
+                "enabled": True,
+                "alpn": ["h3"],
+                "certificate_path": str(fullchain_path.resolve()),
+                "key_path": str(privkey_path.resolve()),
+            },
+        }
+        masquerade = str(settings.get("public_hy2_masquerade") or "").strip()
+        if masquerade:
+            hy2_inbound["masquerade"] = masquerade
+        inbounds.append(hy2_inbound)
+
     outbounds.extend(
         [
             {
@@ -572,11 +683,29 @@ def build_config(
         ]
     )
 
+    # Smart domain routing rules apply ONLY to auto traffic (in-auto + public auto users).
+    for rule in settings.get("route_rules") or []:
+        if not isinstance(rule, dict) or not rule.get("enabled", True):
+            continue
+        r_out = str(rule.get("outbound") or "").strip().lower()
+        r_domains = [str(d).strip().lower() for d in (rule.get("domains") or []) if str(d).strip()]
+        if not r_domains or (r_out not in {"direct", "auto"} and r_out not in active_tags):
+            continue
+        route_rules.append({"inbound": [auto_inbound_tag], "domain_suffix": r_domains, "outbound": r_out})
+        route_rules.append(
+            {
+                "inbound": list(public_inbounds),
+                "auth_user": list(auto_auth_users),
+                "domain_suffix": r_domains,
+                "outbound": r_out,
+            }
+        )
+
     route_rules.append({"inbound": [auto_inbound_tag], "outbound": "auto"})
     for region in regions:
         tag = str(region["tag"])
-        route_rules.append({"inbound": [PUBLIC_INBOUND_TAG], "auth_user": [tag], "outbound": tag})
-    route_rules.append({"inbound": [PUBLIC_INBOUND_TAG], "auth_user": ["auto"], "outbound": "auto"})
+        route_rules.append({"inbound": list(public_inbounds), "auth_user": [tag], "outbound": tag})
+    route_rules.append({"inbound": list(public_inbounds), "auth_user": ["auto"], "outbound": "auto"})
     route_rules.extend(custom_route_rules)
 
     cfg_doc: dict[str, Any] = {
@@ -674,9 +803,10 @@ def build_clash_yaml_subscription(
     *,
     include_auto: bool = True,
     users_override: dict[str, str] | None = None,
+    hy2_users_override: dict[str, str] | None = None,
     rule_template: str | None = None,
 ) -> str:
-    """Build a Clash / Mihomo YAML subscription profile for VLESS-Reality relay nodes."""
+    """Build a Clash / Mihomo YAML subscription profile for relay nodes."""
     import yaml
 
     domain = str(public_cfg["domain"])
@@ -685,6 +815,9 @@ def build_clash_yaml_subscription(
     pbk = str(public_cfg["public_key"])
     sid = str(public_cfg["short_id"])
     users_map = users_override if users_override is not None else public_cfg["users"]
+    hy2_enabled = bool(settings.get("public_hy2_enabled", False))
+    hy2_map = hy2_users_override if hy2_users_override is not None else (public_cfg.get("hy2_users") or {})
+    hy2_port = int(settings.get("public_hy2_port", 20821))
     assert isinstance(users_map, dict)
 
     user_order, remark_map = _node_order_and_remarks(regions, settings, include_auto=include_auto)
@@ -714,6 +847,21 @@ def build_clash_yaml_subscription(
                 },
             }
         )
+        if hy2_enabled and isinstance(hy2_map, dict) and hy2_map.get(name):
+            hy2_name = f"{display_name} [Hy2]"
+            proxy_names.append(hy2_name)
+            proxies.append(
+                {
+                    "name": hy2_name,
+                    "type": "hysteria2",
+                    "server": domain,
+                    "port": hy2_port,
+                    "password": str(hy2_map[name]),
+                    "sni": domain,
+                    "alpn": ["h3"],
+                    "udp": True,
+                }
+            )
 
     tpl = (rule_template or str(settings.get("sub_rule_template") or "minimal")).strip().lower()
     clash_rules = ["GEOIP,PRIVATE,DIRECT,no-resolve"]
@@ -746,15 +894,19 @@ def build_singbox_json_subscription(
     *,
     include_auto: bool = True,
     users_override: dict[str, str] | None = None,
+    hy2_users_override: dict[str, str] | None = None,
     rule_template: str | None = None,
 ) -> str:
-    """Build a sing-box 1.14 client JSON subscription profile for VLESS-Reality relay nodes."""
+    """Build a sing-box 1.14 client JSON subscription profile for relay nodes."""
     domain = str(public_cfg["domain"])
     port = int(public_cfg["vless_port"])
     sni = str(public_cfg["sni"])
     pbk = str(public_cfg["public_key"])
     sid = str(public_cfg["short_id"])
     users_map = users_override if users_override is not None else public_cfg["users"]
+    hy2_enabled = bool(settings.get("public_hy2_enabled", False))
+    hy2_map = hy2_users_override if hy2_users_override is not None else (public_cfg.get("hy2_users") or {})
+    hy2_port = int(settings.get("public_hy2_port", 20821))
     assert isinstance(users_map, dict)
 
     user_order, remark_map = _node_order_and_remarks(regions, settings, include_auto=include_auto)
@@ -788,6 +940,23 @@ def build_singbox_json_subscription(
                 },
             }
         )
+        if hy2_enabled and isinstance(hy2_map, dict) and hy2_map.get(name):
+            hy2_tag = f"{tag} [Hy2]"
+            node_tags.append(hy2_tag)
+            node_outbounds.append(
+                {
+                    "type": "hysteria2",
+                    "tag": hy2_tag,
+                    "server": domain,
+                    "server_port": hy2_port,
+                    "password": str(hy2_map[name]),
+                    "tls": {
+                        "enabled": True,
+                        "server_name": domain,
+                        "alpn": ["h3"],
+                    },
+                }
+            )
 
     tpl = (rule_template or str(settings.get("sub_rule_template") or "minimal")).strip().lower()
     sb_rules: list[dict[str, Any]] = [
@@ -843,10 +1012,14 @@ def write_subscription_bundle(
     *,
     include_auto: bool = True,
     users_override: dict[str, str] | None = None,
+    hy2_users_override: dict[str, str] | None = None,
 ) -> tuple[Path, Path, Path, Path]:
     """Write v2rayN, share_links, Clash YAML, and sing-box JSON subscription files into target_dir."""
     target_dir.mkdir(parents=True, exist_ok=True)
     users_map = users_override if users_override is not None else public_cfg["users"]
+    hy2_enabled = bool(settings.get("public_hy2_enabled", False))
+    hy2_map = hy2_users_override if hy2_users_override is not None else (public_cfg.get("hy2_users") or {})
+    hy2_port = int(settings.get("public_hy2_port", 20821))
     assert isinstance(users_map, dict)
     user_order, remark_map = _node_order_and_remarks(regions, settings, include_auto=include_auto)
     filtered_order = [name for name in user_order if users_map.get(name)]
@@ -869,10 +1042,14 @@ def write_subscription_bundle(
         }
     )
     url_host = format_url_host(domain)
-    links = [
-        f"vless://{users_map[name]}@{url_host}:{port}?{query}#{quote(remark_map[name])}"
-        for name in filtered_order
-    ]
+    links: list[str] = []
+    for name in filtered_order:
+        links.append(f"vless://{users_map[name]}@{url_host}:{port}?{query}#{quote(remark_map[name])}")
+        if hy2_enabled and isinstance(hy2_map, dict) and hy2_map.get(name):
+            hy2_q = urlencode({"sni": domain, "alpn": "h3"})
+            links.append(
+                f"hysteria2://{quote(str(hy2_map[name]), safe='')}@{url_host}:{hy2_port}?{hy2_q}#{quote(remark_map[name] + ' [Hy2]')}"
+            )
     plain_text = ("\n".join(links) + "\n") if links else ""
     b64_text = (base64.b64encode(plain_text.encode("utf-8")).decode("ascii") + "\n") if plain_text else ""
 
@@ -885,13 +1062,23 @@ def write_subscription_bundle(
     write_secure_file(
         sub_clash_path,
         build_clash_yaml_subscription(
-            public_cfg, settings, regions, include_auto=include_auto, users_override=users_override
+            public_cfg,
+            settings,
+            regions,
+            include_auto=include_auto,
+            users_override=users_override,
+            hy2_users_override=hy2_users_override,
         ),
     )
     write_secure_file(
         sub_singbox_path,
         build_singbox_json_subscription(
-            public_cfg, settings, regions, include_auto=include_auto, users_override=users_override
+            public_cfg,
+            settings,
+            regions,
+            include_auto=include_auto,
+            users_override=users_override,
+            hy2_users_override=hy2_users_override,
         ),
     )
     return sub_path, share_links_path, sub_clash_path, sub_singbox_path
@@ -1044,6 +1231,7 @@ def sync_once(
             user_order,
             candidate_nodes=candidate_nodes,
             clash_api_secret=clash_secret,
+            cert_dir=data_dir / "certs",
         )
         changed = validate_and_write_config(config, config_path, sing_box_bin)
         sub_path, share_links_path, sub_clash_path, sub_singbox_path = write_subscription_bundle(
@@ -1081,6 +1269,7 @@ def sync_once(
                 settings,
                 include_auto=include_auto,
                 users_override=sub.get("users") if isinstance(sub.get("users"), dict) else {},
+                hy2_users_override=sub.get("hy2_users") if isinstance(sub.get("hy2_users"), dict) else {},
             )
             active_sub_ids.add(sub_id)
         if subs_root.is_dir():

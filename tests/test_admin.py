@@ -1930,6 +1930,118 @@ sys.exit(0)
             self.assertEqual(code, 200, msg=sel_res)
             mock_sel.assert_called_once()
 
+    def test_v08_detour_hy2_and_domain_rules_apis(self) -> None:
+        if not self.sb_bin.exists():
+            self.skipTest(f"sing-box binary not found at {self.sb_bin}")
+        from unittest import mock
+        self._login()
+
+        # Generate and upload valid cert so public_hy2_enabled can turn on
+        cert_file = self.data_dir / "hy2_full.pem"
+        key_file = self.data_dir / "hy2_key.pem"
+        subprocess.run(
+            [
+                "openssl",
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-keyout",
+                str(key_file),
+                "-out",
+                str(cert_file),
+                "-days",
+                "1",
+                "-subj",
+                "/CN=relay.mydomain.org",
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        code, _, _ = self.client.request(
+            "PUT",
+            "/api/tls/upload",
+            {
+                "fullchain_pem": cert_file.read_text(encoding="utf-8"),
+                "privkey_pem": key_file.read_text(encoding="utf-8"),
+            },
+        )
+        self.assertEqual(code, 200)
+
+        us_file = self.data_dir / "us_v08.txt"
+        us_file.write_text("anytls://p1@192.0.2.71:443?sni=a.example.com#US-1\n", encoding="utf-8")
+        settings = {
+            "domain": "relay.mydomain.org",
+            "acme_email": "ops@mydomain.org",
+            "sni": "www.apple.com",
+            "public_vless_port": 20820,
+            "sub_port": 20880,
+            "lan_auto_port": 20810,
+            "lan_auto_remark": "relay-auto",
+            "public_hy2_enabled": True,
+            "public_hy2_port": 20821,
+            "public_hy2_up_mbps": 100,
+            "public_hy2_down_mbps": 100,
+            "exit_nodes": [
+                {
+                    "id": "res-us",
+                    "remark": "US Exit",
+                    "type": "socks",
+                    "server": "203.0.113.88",
+                    "server_port": 1080,
+                    "username": "eu",
+                    "password": "exit_secret_password",
+                }
+            ],
+            "route_rules": [
+                {
+                    "id": "ai",
+                    "name": "AI",
+                    "enabled": True,
+                    "domains": ["openai.com"],
+                    "outbound": "us",
+                }
+            ],
+            "regions": [
+                {
+                    "tag": "us",
+                    "remark": "relay-US",
+                    "lan_port": 20811,
+                    "sub_url": us_file.as_uri(),
+                    "protocols": ["anytls"],
+                    "detour_exit": "res-us",
+                }
+            ],
+        }
+        code, res, _ = self.client.request("PUT", "/api/settings", {"settings": settings})
+        self.assertEqual(code, 200, msg=res)
+
+        # /api/config/preview redacts exit node & Hy2 passwords
+        code, prev, _ = self.client.request("GET", "/api/config/preview")
+        self.assertEqual(code, 200)
+        self.assertNotIn("exit_secret_password", prev["config_json"])
+
+        # /api/export reports hy2_enabled without leaking raw hy2 passwords
+        code, exp, _ = self.client.request("GET", "/api/export")
+        self.assertEqual(code, 200)
+        self.assertTrue(exp["public_info"]["hy2_enabled"])
+        self.assertEqual(exp["public_info"]["hy2_port"], 20821)
+        self.assertNotIn("hy2_users", json.dumps(exp["public_info"]))
+
+        # /api/proxies/select allows us-hop group (rejects arbitrary group)
+        with mock.patch("app.admin_server.clash_select_proxy") as mock_sel:
+            code, _, _ = self.client.request(
+                "PUT", "/api/proxies/select", {"group": "us-hop", "candidate": "us-hop#1"}
+            )
+            self.assertEqual(code, 200)
+            mock_sel.assert_called_once()
+        code, _, _ = self.client.request(
+            "PUT", "/api/proxies/select", {"group": "bad-group", "candidate": "x"}
+        )
+        self.assertEqual(code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

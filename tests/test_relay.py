@@ -2540,5 +2540,230 @@ class TestV07Features(unittest.TestCase):
             self.assertNotIn("sub_ccccdddd:us", names)
 
 
+class TestV08Features(unittest.TestCase):
+    """Tests for v0.8 detour chaining, optional Hysteria2 inbound, and smart domain routing."""
+
+    def test_v08_settings_validation_rejects_loopback_and_bad_refs(self) -> None:
+        from app.settings import validate_settings_dict
+
+        base = {
+            "domain": "relay.example.com",
+            "sni": "www.apple.com",
+            "public_vless_port": 20820,
+            "sub_port": 20880,
+            "lan_auto_port": 20810,
+            "lan_auto_remark": "auto",
+            "regions": [
+                {"tag": "us", "lan_port": 20811, "remark": "US", "sub_url": "https://example.com/sub"},
+            ],
+        }
+        # Reject loopback/metadata exit nodes
+        for bad_server in ("127.0.0.1", "::1", "localhost", "169.254.169.254", "metadata.google.internal"):
+            with self.assertRaises(ValueError, msg=f"Should reject {bad_server}"):
+                validate_settings_dict(
+                    {
+                        **base,
+                        "exit_nodes": [
+                            {"id": "res-us", "type": "socks", "server": bad_server, "server_port": 1080}
+                        ],
+                    }
+                )
+
+        # Reject unknown detour_exit reference
+        with self.assertRaises(ValueError):
+            validate_settings_dict(
+                {
+                    **base,
+                    "regions": [
+                        {
+                            "tag": "us",
+                            "lan_port": 20811,
+                            "remark": "US",
+                            "sub_url": "https://example.com/sub",
+                            "detour_exit": "missing-exit",
+                        }
+                    ],
+                }
+            )
+
+        # Reject invalid masquerade URL (must be https://)
+        with self.assertRaises(ValueError):
+            validate_settings_dict({**base, "public_hy2_masquerade": "http://example.com"})
+
+        # Reject invalid route_rules outbound / domain
+        with self.assertRaises(ValueError):
+            validate_settings_dict(
+                {
+                    **base,
+                    "route_rules": [
+                        {"id": "ai", "name": "AI", "domains": ["openai.com"], "outbound": "jp"}
+                    ],
+                }
+            )
+
+    def test_v08_detour_hy2_and_domain_rules_pass_sing_box_check(self) -> None:
+        import subprocess
+        from app.builder import (
+            PUBLIC_HY2_INBOUND_TAG,
+            build_config,
+            generate_reality_keypair,
+            select_nodes_for_region,
+            validate_and_write_config,
+            write_subscription_bundle,
+        )
+        from app.settings import get_sing_box_bin, validate_settings_dict
+
+        sb_bin = get_sing_box_bin()
+        if not sb_bin.exists():
+            self.skipTest("sing-box binary not found")
+
+        nodes = parse_subscription(
+            "anytls://p1@198.51.100.1:443?sni=a.example.com#US-1\n"
+            "anytls://p2@198.51.100.2:443?sni=b.example.com#US-2\n"
+        )
+        settings = validate_settings_dict(
+            {
+                "domain": "relay.example.com",
+                "sni": "www.apple.com",
+                "public_vless_port": 20820,
+                "sub_port": 20880,
+                "lan_auto_port": 20810,
+                "lan_auto_remark": "auto",
+                "public_hy2_enabled": True,
+                "public_hy2_port": 20821,
+                "public_hy2_up_mbps": 120,
+                "public_hy2_down_mbps": 200,
+                "public_hy2_masquerade": "https://www.apple.com",
+                "exit_nodes": [
+                    {
+                        "id": "res-us",
+                        "remark": "US Residential",
+                        "type": "socks",
+                        "server": "203.0.113.50",
+                        "server_port": 1080,
+                        "username": "u1",
+                        "password": "p1",
+                    }
+                ],
+                "route_rules": [
+                    {
+                        "id": "ai",
+                        "name": "AI Services",
+                        "enabled": True,
+                        "domains": ["openai.com", "anthropic.com"],
+                        "outbound": "us",
+                    }
+                ],
+                "regions": [
+                    {
+                        "tag": "us",
+                        "lan_port": 20811,
+                        "remark": "US",
+                        "sub_url": "https://example.com/sub",
+                        "protocols": ["anytls"],
+                        "top_n": 2,
+                        "detour_exit": "res-us",
+                    }
+                ],
+            }
+        )
+        cands = select_nodes_for_region(nodes, settings["regions"][0])
+        priv, pub = generate_reality_keypair(sb_bin)
+        pub_cfg = {
+            "domain": "relay.example.com",
+            "sni": "www.apple.com",
+            "vless_port": 20820,
+            "sub_port": 20880,
+            "sub_token": "tok1234567890",
+            "private_key": priv,
+            "public_key": pub,
+            "short_id": "abcd1234",
+            "users": {
+                "auto": "11111111-1111-4111-8111-111111111111",
+                "us": "22222222-2222-4222-8222-222222222222",
+            },
+            "hy2_users": {
+                "auto": "hy2_auto_pw_12345678",
+                "us": "hy2_us_pw_1234567890",
+            },
+            "subscriptions": [],
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            # Without certs -> must refuse enabling Hy2
+            with self.assertRaises(ValueError):
+                build_config(
+                    [{"username": "u", "password": "p"}],
+                    {"us": cands[0]},
+                    pub_cfg,
+                    settings["regions"],
+                    settings,
+                    ["auto", "us"],
+                    candidate_nodes={"us": cands},
+                    cert_dir=data_dir / "certs",
+                )
+
+            cert_dir = data_dir / "certs"
+            cert_dir.mkdir(parents=True)
+            subprocess.run(
+                [
+                    "openssl",
+                    "req",
+                    "-x509",
+                    "-newkey",
+                    "rsa:2048",
+                    "-nodes",
+                    "-keyout",
+                    str(cert_dir / "privkey.pem"),
+                    "-out",
+                    str(cert_dir / "fullchain.pem"),
+                    "-days",
+                    "1",
+                    "-subj",
+                    "/CN=relay.example.com",
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+            cfg = build_config(
+                [{"username": "u", "password": "p"}],
+                {"us": cands[0]},
+                pub_cfg,
+                settings["regions"],
+                settings,
+                ["auto", "us"],
+                candidate_nodes={"us": cands},
+                cert_dir=cert_dir,
+            )
+            # Check detour chain + hop selector
+            us_exit = next(o for o in cfg["outbounds"] if o["tag"] == "us")
+            self.assertEqual(us_exit["type"], "socks")
+            self.assertEqual(us_exit["detour"], "us-hop")
+            us_hop_sel = next(o for o in cfg["outbounds"] if o["tag"] == "us-hop")
+            self.assertEqual(us_hop_sel["type"], "selector")
+            self.assertEqual(us_hop_sel["outbounds"], ["us-hop#1", "us-hop#2"])
+
+            # Check anti-pivoting reject covers Hy2 inbound
+            self.assertIn(PUBLIC_HY2_INBOUND_TAG, cfg["route"]["rules"][1]["inbound"])
+            # Check scoped domain rule
+            self.assertTrue(
+                any(r.get("domain_suffix") == ["openai.com", "anthropic.com"] and r.get("outbound") == "us" for r in cfg["route"]["rules"])
+            )
+            validate_and_write_config(cfg, data_dir / "config.json", sb_bin)
+
+            # Check downstream subscription bundle includes Hy2 and sing-box client config passes check
+            _, share_path, clash_path, sb_sub_path = write_subscription_bundle(
+                data_dir, pub_cfg, settings["regions"], settings, include_auto=True
+            )
+            self.assertIn("hysteria2://hy2_us_pw_1234567890@", share_path.read_text(encoding="utf-8"))
+            self.assertIn("type: hysteria2", clash_path.read_text(encoding="utf-8"))
+            sb_sub_obj = json.loads(sb_sub_path.read_text(encoding="utf-8"))
+            self.assertTrue(any(o.get("type") == "hysteria2" for o in sb_sub_obj["outbounds"]))
+            validate_and_write_config(sb_sub_obj, data_dir / "client_check.json", sb_bin)
+
+
 if __name__ == "__main__":
     unittest.main()

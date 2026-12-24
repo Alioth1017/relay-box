@@ -240,6 +240,13 @@ def default_settings_template() -> dict[str, Any]:
         "default_exclude_regex": DEFAULT_EXCLUDE_REGEX,
         "sub_rule_template": "minimal",
         "clash_api_port": 20891,
+        "public_hy2_enabled": False,
+        "public_hy2_port": 20821,
+        "public_hy2_up_mbps": 100,
+        "public_hy2_down_mbps": 100,
+        "public_hy2_masquerade": "",
+        "exit_nodes": [],
+        "route_rules": [],
         "regions": [
             {
                 "tag": "us",
@@ -251,6 +258,7 @@ def default_settings_template() -> dict[str, Any]:
                 "node_regex": "",
                 "exclude_regex": DEFAULT_EXCLUDE_REGEX,
                 "top_n": 1,
+                "detour_exit": "",
             }
         ],
     }
@@ -302,6 +310,27 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         if clash_api_port != 0 and not (1 <= clash_api_port <= 65535):
             raise ValueError(f"clash_api_port must be 0 (disabled) or 1..65535, got {clash_api_port}")
 
+    public_hy2_enabled = raw.get("public_hy2_enabled", False)
+    if not isinstance(public_hy2_enabled, bool):
+        raise ValueError("public_hy2_enabled must be a boolean")
+    raw_hy2_port = raw.get("public_hy2_port", 20821)
+    public_hy2_port = _parse_port(20821 if raw_hy2_port is None or raw_hy2_port == "" else raw_hy2_port, "public_hy2_port")
+    raw_hy2_up = raw.get("public_hy2_up_mbps", 100)
+    public_hy2_up_mbps = _parse_int(100 if raw_hy2_up is None or raw_hy2_up == "" else raw_hy2_up, "public_hy2_up_mbps")
+    if not (1 <= public_hy2_up_mbps <= 10000):
+        raise ValueError("public_hy2_up_mbps must be between 1 and 10000")
+    raw_hy2_down = raw.get("public_hy2_down_mbps", 100)
+    public_hy2_down_mbps = _parse_int(100 if raw_hy2_down is None or raw_hy2_down == "" else raw_hy2_down, "public_hy2_down_mbps")
+    if not (1 <= public_hy2_down_mbps <= 10000):
+        raise ValueError("public_hy2_down_mbps must be between 1 and 10000")
+    public_hy2_masquerade = str(raw.get("public_hy2_masquerade") or "").strip()
+    if public_hy2_masquerade:
+        if any(ch.isspace() for ch in public_hy2_masquerade) or "\x00" in public_hy2_masquerade:
+            raise ValueError("public_hy2_masquerade must not contain whitespace or control characters")
+        m_parsed = urlsplit(public_hy2_masquerade)
+        if m_parsed.scheme.lower() != "https" or not m_parsed.hostname:
+            raise ValueError("public_hy2_masquerade must be a valid https:// URL")
+
     used_tags: set[str] = set()
     used_ports: dict[int, str] = {}
     if get_admin_enabled():
@@ -314,6 +343,12 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         if p in used_ports:
             raise ValueError(f"Port conflict: {name} ({p}) already used by {used_ports[p]}")
         used_ports[p] = name
+    if public_hy2_enabled:
+        if public_hy2_port in used_ports:
+            raise ValueError(
+                f"Port conflict: public_hy2_port ({public_hy2_port}) already used by {used_ports[public_hy2_port]}"
+            )
+        used_ports[public_hy2_port] = "public_hy2_port"
     if clash_api_port > 0:
         if clash_api_port in used_ports:
             raise ValueError(
@@ -384,6 +419,7 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         top_n = _parse_int(1 if raw_top_n is None or raw_top_n == "" else raw_top_n, f"regions[{idx}]({tag}).top_n")
         if not (1 <= top_n <= 5):
             raise ValueError(f"regions[{idx}]({tag}).top_n must be between 1 and 5, got {top_n}")
+        detour_exit = str(item.get("detour_exit") or "").strip().lower()
 
         regions.append(
             {
@@ -397,6 +433,7 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
                 "node_regex": node_regex,
                 "exclude_regex": exclude_regex,
                 "top_n": top_n,
+                "detour_exit": detour_exit,
             }
         )
 
@@ -437,6 +474,125 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
             f"sub_rule_template must be one of {list(SUB_RULE_TEMPLATES)}, got {raw.get('sub_rule_template')!r}"
         )
 
+    # Validate optional static exit nodes (for detour chaining)
+    raw_exits = raw.get("exit_nodes")
+    exit_nodes: list[dict[str, Any]] = []
+    exit_ids: set[str] = set()
+    if raw_exits is not None:
+        if not isinstance(raw_exits, list):
+            raise ValueError("exit_nodes must be a list")
+        if len(raw_exits) > 20:
+            raise ValueError("exit_nodes cannot exceed 20 entries")
+        for idx, item in enumerate(raw_exits):
+            if not isinstance(item, dict):
+                raise ValueError(f"exit_nodes[{idx}] must be an object")
+            eid = str(item.get("id") or "").strip().lower()
+            if not eid or len(eid) > 32 or not TAG_RE.match(eid):
+                raise ValueError(f"exit_nodes[{idx}].id must match {TAG_RE.pattern!r} (max 32 chars)")
+            if eid in RESERVED_TAGS or eid in exit_ids or eid in used_tags:
+                raise ValueError(f"exit_nodes[{idx}].id {eid!r} conflicts with reserved/existing tag")
+            exit_ids.add(eid)
+            etype = str(item.get("type") or "socks").strip().lower()
+            if etype not in {"socks", "http"}:
+                raise ValueError(f"exit_nodes[{idx}]({eid}).type must be 'socks' or 'http'")
+            server = _validate_hostname(str(item.get("server") or ""), f"exit_nodes[{idx}]({eid}).server")
+            srv_lower = server.lower().rstrip(".")
+            if srv_lower in {"localhost", "metadata.google.internal", "metadata.goog"}:
+                raise ValueError(f"exit_nodes[{idx}]({eid}).server must not target loopback/metadata hosts")
+            try:
+                srv_ip = ipaddress.ip_address(srv_lower)
+                norm_ip = getattr(srv_ip, "ipv4_mapped", None) or srv_ip
+                if norm_ip.is_loopback or norm_ip.is_unspecified or norm_ip.is_link_local:
+                    raise ValueError(
+                        f"exit_nodes[{idx}]({eid}).server must not target loopback/unspecified/link-local IP"
+                    )
+            except ValueError as exc:
+                if "must not target" in str(exc):
+                    raise
+            server_port = _parse_port(item.get("server_port"), f"exit_nodes[{idx}]({eid}).server_port")
+            username = str(item.get("username") or "")
+            password = str(item.get("password") or "")
+            if len(username) > 256 or any(c in username for c in ("\r", "\n", "\x00")):
+                raise ValueError(f"exit_nodes[{idx}]({eid}).username contains invalid characters")
+            if len(password) > 256 or any(c in password for c in ("\r", "\n", "\x00")):
+                raise ValueError(f"exit_nodes[{idx}]({eid}).password contains invalid characters")
+            tls_enabled = item.get("tls", False)
+            if not isinstance(tls_enabled, bool):
+                raise ValueError(f"exit_nodes[{idx}]({eid}).tls must be a boolean")
+            exit_nodes.append(
+                {
+                    "id": eid,
+                    "remark": str(item.get("remark") or eid).strip()[:60],
+                    "type": etype,
+                    "server": server,
+                    "server_port": server_port,
+                    "username": username,
+                    "password": password,
+                    "tls": tls_enabled if etype == "http" else False,
+                }
+            )
+
+    for r in regions:
+        if r["detour_exit"] and r["detour_exit"] not in exit_ids:
+            raise ValueError(
+                f"Region {r['tag']!r} references unknown detour_exit {r['detour_exit']!r}"
+            )
+
+    # Validate optional smart domain routing rules (for auto traffic)
+    raw_rules = raw.get("route_rules")
+    route_rules: list[dict[str, Any]] = []
+    if raw_rules is not None:
+        if not isinstance(raw_rules, list):
+            raise ValueError("route_rules must be a list")
+        if len(raw_rules) > 50:
+            raise ValueError("route_rules cannot exceed 50 entries")
+        allowed_outbounds = {"direct", "auto", *used_tags}
+        seen_rule_ids: set[str] = set()
+        for idx, item in enumerate(raw_rules):
+            if not isinstance(item, dict):
+                raise ValueError(f"route_rules[{idx}] must be an object")
+            rid = str(item.get("id") or f"rule-{idx + 1}").strip().lower()
+            if not rid or len(rid) > 32 or not TAG_RE.match(rid):
+                raise ValueError(f"route_rules[{idx}].id must match {TAG_RE.pattern!r} (max 32 chars)")
+            if rid in seen_rule_ids:
+                raise ValueError(f"Duplicate route_rules id: {rid!r}")
+            seen_rule_ids.add(rid)
+            rname = str(item.get("name") or rid).strip()[:60]
+            renabled = item.get("enabled", True)
+            if not isinstance(renabled, bool):
+                raise ValueError(f"route_rules[{idx}]({rid}).enabled must be a boolean")
+            raw_domains = item.get("domains")
+            if not isinstance(raw_domains, list) or not raw_domains:
+                raise ValueError(f"route_rules[{idx}]({rid}).domains must be a non-empty list")
+            if len(raw_domains) > 100:
+                raise ValueError(f"route_rules[{idx}]({rid}).domains cannot exceed 100 entries")
+            domains: list[str] = []
+            seen_d: set[str] = set()
+            for d_raw in raw_domains:
+                d = str(d_raw or "").strip().lower().lstrip(".").rstrip(".")
+                if not d or len(d) > 253 or any(ch.isspace() for ch in d):
+                    raise ValueError(f"Invalid domain suffix {d_raw!r} in route_rules[{idx}]({rid})")
+                parts = d.split(".")
+                if not all(HOSTNAME_LABEL_RE.match(p) for p in parts):
+                    raise ValueError(f"Invalid domain suffix {d_raw!r} in route_rules[{idx}]({rid})")
+                if d not in seen_d:
+                    seen_d.add(d)
+                    domains.append(d)
+            outbound = str(item.get("outbound") or "").strip().lower()
+            if outbound not in allowed_outbounds:
+                raise ValueError(
+                    f"route_rules[{idx}]({rid}).outbound {outbound!r} must be one of {sorted(allowed_outbounds)}"
+                )
+            route_rules.append(
+                {
+                    "id": rid,
+                    "name": rname,
+                    "enabled": renabled,
+                    "domains": domains,
+                    "outbound": outbound,
+                }
+            )
+
     return {
         "domain": domain,
         "sni": sni,
@@ -455,6 +611,13 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         "default_exclude_regex": default_exclude_regex,
         "sub_rule_template": raw_tpl,
         "clash_api_port": clash_api_port,
+        "public_hy2_enabled": public_hy2_enabled,
+        "public_hy2_port": public_hy2_port,
+        "public_hy2_up_mbps": public_hy2_up_mbps,
+        "public_hy2_down_mbps": public_hy2_down_mbps,
+        "public_hy2_masquerade": public_hy2_masquerade,
+        "exit_nodes": exit_nodes,
+        "route_rules": route_rules,
         "regions": regions,
     }
 

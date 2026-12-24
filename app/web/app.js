@@ -164,6 +164,10 @@
     if (state.lastTls) renderTls(state.lastTls);
     if (state.lastTelemetry) renderTelemetry(state.lastTelemetry);
     if (state.lastNotifications) renderNotifications(state.lastNotifications);
+    if (state.settings) {
+      renderExitNodes();
+      renderRouteRules();
+    }
     if (state.versionInfo) renderVersionUi();
     if (state.lastLogsLines.length) {
       renderLogLines($("#log-output"), state.lastLogsLines);
@@ -575,7 +579,7 @@
             probeHtml = `<span class="probe-badge probe-ok">${escapeHtml(selInfo.delay_ms)}ms</span>`;
           }
           const switchHtml = selInfo && selInfo.selectable
-            ? `<select class="input-sm mono candidate-select" data-select-group="${escapeHtml(u.tag)}" aria-label="${escapeHtml(u.tag)}">${(selInfo.all || []).map((c) => `<option value="${escapeHtml(c)}"${c === selInfo.now ? " selected" : ""}>${escapeHtml(c)}</option>`).join("")}</select>`
+            ? `<select class="input-sm mono candidate-select" data-select-group="${escapeHtml(selInfo.selector_group || u.tag)}" aria-label="${escapeHtml(u.tag)}">${(selInfo.all || []).map((c) => `<option value="${escapeHtml(c)}"${c === selInfo.now ? " selected" : ""}>${escapeHtml(c)}</option>`).join("")}</select>`
             : "";
           return `
         <tr class="clickable-row" data-goto-regions="1">
@@ -855,6 +859,13 @@
                 <input type="number" min="1" max="5" class="mono" data-field="top_n" data-idx="${idx}" value="${escapeHtml(r.top_n ?? 1)}">
                 <span class="hint">${escapeHtml(t("regions.field_top_n_hint"))}</span>
               </div>
+              <div class="field">
+                <label>${escapeHtml(t("regions.field_detour_exit"))}</label>
+                <select data-field="detour_exit" data-idx="${idx}">
+                  <option value="">${escapeHtml(t("regions.detour_none"))}</option>
+                  ${(state.settings?.exit_nodes || []).map((ex) => `<option value="${escapeHtml(ex.id)}"${r.detour_exit === ex.id ? " selected" : ""}>${escapeHtml(ex.remark || ex.id)} (${escapeHtml(ex.id)})</option>`).join("")}
+                </select>
+              </div>
             </div>
           </details>
         </article>`;
@@ -888,7 +899,14 @@
     $("#g-default-sub-url").value = s.default_sub_url || "";
     $("#g-sub-rule-template").value = s.sub_rule_template === "cn_direct" ? "cn_direct" : "minimal";
     $("#g-clash-api-port").value = s.clash_api_port ?? 20891;
+    $("#g-hy2-enabled").checked = Boolean(s.public_hy2_enabled);
+    $("#g-hy2-port").value = s.public_hy2_port ?? 20821;
+    $("#g-hy2-up").value = s.public_hy2_up_mbps ?? 100;
+    $("#g-hy2-down").value = s.public_hy2_down_mbps ?? 100;
+    $("#g-hy2-masquerade").value = s.public_hy2_masquerade || "";
     $("#g-default-exclude").value = s.default_exclude_regex ?? DEFAULT_EXCLUDE_REGEX;
+    renderExitNodes();
+    renderRouteRules();
     $("#global-port-warn").hidden = true;
   }
 
@@ -918,7 +936,14 @@
     s.default_sub_url = $("#g-default-sub-url").value.trim();
     s.sub_rule_template = $("#g-sub-rule-template").value === "cn_direct" ? "cn_direct" : "minimal";
     s.clash_api_port = Number($("#g-clash-api-port").value);
+    s.public_hy2_enabled = $("#g-hy2-enabled").checked;
+    s.public_hy2_port = Number($("#g-hy2-port").value) || 20821;
+    s.public_hy2_up_mbps = Number($("#g-hy2-up").value) || 100;
+    s.public_hy2_down_mbps = Number($("#g-hy2-down").value) || 100;
+    s.public_hy2_masquerade = $("#g-hy2-masquerade").value.trim();
     s.default_exclude_regex = $("#g-default-exclude").value;
+    s.exit_nodes = Array.isArray(state.settings?.exit_nodes) ? state.settings.exit_nodes : [];
+    s.route_rules = Array.isArray(state.settings?.route_rules) ? state.settings.route_rules : [];
     return s;
   }
 
@@ -1547,6 +1572,68 @@
       .join("");
   }
 
+  function renderExitNodes() {
+    const listEl = $("#exit-nodes-list");
+    const countEl = $("#exit-nodes-count");
+    if (!listEl) return;
+    const exits = Array.isArray(state.settings?.exit_nodes) ? state.settings.exit_nodes : [];
+    if (countEl) countEl.textContent = String(exits.length);
+    if (!exits.length) {
+      listEl.innerHTML = `<p class="muted" style="margin:0.5rem 0 0;">${escapeHtml(t("exit.empty"))}</p>`;
+      return;
+    }
+    listEl.innerHTML = exits
+      .map(
+        (ex, idx) => `
+      <div class="adv-item-row" data-exit-idx="${idx}">
+        <div class="adv-item-grid">
+          <input type="text" class="input-sm mono" data-exit-field="id" data-idx="${idx}" value="${escapeHtml(ex.id || "")}" placeholder="res-us">
+          <input type="text" class="input-sm" data-exit-field="remark" data-idx="${idx}" value="${escapeHtml(ex.remark || "")}" placeholder="US Residential">
+          <select class="input-sm mono" data-exit-field="type" data-idx="${idx}">
+            <option value="socks"${ex.type === "socks" ? " selected" : ""}>socks</option>
+            <option value="http"${ex.type === "http" ? " selected" : ""}>http</option>
+          </select>
+          <input type="text" class="input-sm mono" data-exit-field="server" data-idx="${idx}" value="${escapeHtml(ex.server || "")}" placeholder="203.0.113.10">
+          <input type="number" class="input-sm mono" min="1" max="65535" data-exit-field="server_port" data-idx="${idx}" value="${escapeHtml(ex.server_port || 1080)}">
+          <input type="text" class="input-sm mono" data-exit-field="username" data-idx="${idx}" value="${escapeHtml(ex.username || "")}" placeholder="user">
+          <input type="password" class="input-sm mono" data-exit-field="password" data-idx="${idx}" value="${escapeHtml(ex.password || "")}" placeholder="pass">
+          <button type="button" class="btn btn-danger-outline btn-sm" data-remove-exit="${idx}">${escapeHtml(t("exit.remove"))}</button>
+        </div>
+      </div>`
+      )
+      .join("");
+  }
+
+  function renderRouteRules() {
+    const listEl = $("#route-rules-list");
+    const countEl = $("#route-rules-count");
+    if (!listEl) return;
+    const rules = Array.isArray(state.settings?.route_rules) ? state.settings.route_rules : [];
+    const regionTags = (state.settings?.regions || []).map((r) => r.tag).filter(Boolean);
+    const outbounds = ["auto", "direct", ...regionTags];
+    if (countEl) countEl.textContent = String(rules.length);
+    if (!rules.length) {
+      listEl.innerHTML = `<p class="muted" style="margin:0.5rem 0 0;">${escapeHtml(t("rules.empty"))}</p>`;
+      return;
+    }
+    listEl.innerHTML = rules
+      .map(
+        (rule, idx) => `
+      <div class="adv-item-row" data-rule-idx="${idx}">
+        <div class="adv-rule-grid">
+          <label class="checkbox-inline"><input type="checkbox" data-rule-field="enabled" data-idx="${idx}" ${rule.enabled !== false ? "checked" : ""}><span>${escapeHtml(t("rules.enable"))}</span></label>
+          <input type="text" class="input-sm" data-rule-field="name" data-idx="${idx}" value="${escapeHtml(rule.name || "")}" placeholder="AI Services">
+          <select class="input-sm mono" data-rule-field="outbound" data-idx="${idx}">
+            ${outbounds.map((ob) => `<option value="${escapeHtml(ob)}"${rule.outbound === ob ? " selected" : ""}>${escapeHtml(ob)}</option>`).join("")}
+          </select>
+          <input type="text" class="input-sm mono" data-rule-field="domains" data-idx="${idx}" value="${escapeHtml((rule.domains || []).join(", "))}" placeholder="${escapeHtml(t("rules.domains_placeholder"))}">
+          <button type="button" class="btn btn-danger-outline btn-sm" data-remove-rule="${idx}">${escapeHtml(t("rules.remove"))}</button>
+        </div>
+      </div>`
+      )
+      .join("");
+  }
+
   function renderNotifications(cfg) {
     if (!cfg) return;
     const badge = $("#notify-summary-badge");
@@ -1923,6 +2010,104 @@
     $("#btn-run-doctor").addEventListener("click", runDoctor);
     $("#btn-refresh-status").addEventListener("click", loadStatus);
     $("#btn-refresh-telemetry").addEventListener("click", loadTelemetry);
+
+    // Exit nodes & smart domain routing rules
+    $("#btn-add-exit-node").addEventListener("click", () => {
+      if (!state.settings) return;
+      if (!Array.isArray(state.settings.exit_nodes)) state.settings.exit_nodes = [];
+      const n = state.settings.exit_nodes.length + 1;
+      state.settings.exit_nodes.push({
+        id: `exit-${n}`,
+        remark: `Exit ${n}`,
+        type: "socks",
+        server: "",
+        server_port: 1080,
+        username: "",
+        password: "",
+        tls: false,
+      });
+      setGlobalDirty(true);
+      renderExitNodes();
+      renderRegions();
+    });
+    $("#exit-nodes-list").addEventListener("input", (e) => {
+      const el = e.target;
+      const field = el.dataset?.exitField;
+      if (!field || !state.settings?.exit_nodes) return;
+      const idx = Number(el.dataset.idx);
+      const ex = state.settings.exit_nodes[idx];
+      if (!ex) return;
+      ex[field] = field === "server_port" ? Number(el.value) : el.value;
+      setGlobalDirty(true);
+    });
+    $("#exit-nodes-list").addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-remove-exit]");
+      if (!btn || !state.settings?.exit_nodes) return;
+      const idx = Number(btn.dataset.removeExit);
+      const removed = state.settings.exit_nodes[idx];
+      state.settings.exit_nodes.splice(idx, 1);
+      if (removed?.id && Array.isArray(state.settings.regions)) {
+        state.settings.regions.forEach((r) => {
+          if (r.detour_exit === removed.id) r.detour_exit = "";
+        });
+      }
+      setGlobalDirty(true);
+      renderExitNodes();
+      renderRegions();
+    });
+
+    const addRule = (id, name, domains, outbound) => {
+      if (!state.settings) return;
+      if (!Array.isArray(state.settings.route_rules)) state.settings.route_rules = [];
+      let rid = id;
+      const used = new Set(state.settings.route_rules.map((r) => r.id));
+      let n = 1;
+      while (used.has(rid)) rid = `${id}-${++n}`;
+      state.settings.route_rules.push({ id: rid, name, enabled: true, domains, outbound });
+      setGlobalDirty(true);
+      renderRouteRules();
+    };
+    $("#btn-add-route-rule").addEventListener("click", () => {
+      const firstTag = state.settings?.regions?.[0]?.tag || "auto";
+      addRule("rule", "Custom Rule", [], firstTag);
+    });
+    $("#btn-preset-ai").addEventListener("click", () => {
+      const firstTag = state.settings?.regions?.find((r) => r.tag === "us")?.tag || state.settings?.regions?.[0]?.tag || "auto";
+      addRule("ai-services", "AI Services", ["openai.com", "chatgpt.com", "anthropic.com", "claude.ai", "gemini.google.com"], firstTag);
+    });
+    $("#btn-preset-cn").addEventListener("click", () => {
+      addRule("cn-direct", "CN Direct", ["cn", "qq.com", "baidu.com", "bilibili.com", "aliyun.com", "taobao.com", "jd.com"], "direct");
+    });
+    $("#route-rules-list").addEventListener("input", (e) => {
+      const el = e.target;
+      const field = el.dataset?.ruleField;
+      if (!field || !state.settings?.route_rules) return;
+      const idx = Number(el.dataset.idx);
+      const rule = state.settings.route_rules[idx];
+      if (!rule) return;
+      if (field === "enabled") rule.enabled = el.checked;
+      else if (field === "domains") rule.domains = el.value.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+      else rule[field] = el.value;
+      setGlobalDirty(true);
+    });
+    $("#route-rules-list").addEventListener("change", (e) => {
+      const el = e.target;
+      const field = el.dataset?.ruleField;
+      if (!field || !state.settings?.route_rules) return;
+      const idx = Number(el.dataset.idx);
+      const rule = state.settings.route_rules[idx];
+      if (!rule) return;
+      if (field === "enabled") rule.enabled = el.checked;
+      else if (field === "outbound") rule.outbound = el.value;
+      setGlobalDirty(true);
+    });
+    $("#route-rules-list").addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-remove-rule]");
+      if (!btn || !state.settings?.route_rules) return;
+      state.settings.route_rules.splice(Number(btn.dataset.removeRule), 1);
+      setGlobalDirty(true);
+      renderRouteRules();
+    });
 
     // Interactive topology nodes
     const topoSvg = $(".topology-svg");

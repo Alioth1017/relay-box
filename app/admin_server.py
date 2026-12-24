@@ -57,6 +57,7 @@ from app.admin_auth import (
 )
 from app.builder import (
     SUB_ID_RE,
+    generate_hy2_password,
     generate_reality_keypair,
     generate_sub_token,
     load_or_create_clash_api_secret,
@@ -941,6 +942,15 @@ def make_admin_handler(state: AdminState):
                                 "open": _tcp_open("127.0.0.1", port),
                             }
                         )
+                    if settings.get("public_hy2_enabled"):
+                        ports.append(
+                            {
+                                "label": "in-hy2-public (UDP)",
+                                "port": int(settings["public_hy2_port"]),
+                                "kind": "public",
+                                "open": bool(runtime.get("sing_box_pid")),
+                            }
+                        )
                 except Exception:
                     pass
 
@@ -958,6 +968,8 @@ def make_admin_handler(state: AdminState):
                         if ob.get("type") in {"urltest", "direct", "block"}:
                             continue
                         tag = str(ob.get("tag") or "")
+                        if tag not in remark_map:
+                            continue
                         upstreams.append(
                             {
                                 "tag": tag,
@@ -1582,6 +1594,8 @@ def make_admin_handler(state: AdminState):
                         "sni": pub["sni"],
                         "short_id": pub["short_id"],
                         "public_key": pub["public_key"],
+                        "hy2_enabled": bool(settings.get("public_hy2_enabled", False)),
+                        "hy2_port": int(settings.get("public_hy2_port", 20821)),
                         "users": [u for u in user_order if u in users_map],
                     },
                 },
@@ -1628,6 +1642,7 @@ def make_admin_handler(state: AdminState):
                     "include_auto": include_auto,
                     "regions": regions,
                     "users": {t: str(uuid.uuid4()) for t in targets},
+                    "hy2_users": {t: generate_hy2_password() for t in targets},
                     "expires_at": expires_at,
                     "traffic_limit_gb": traffic_limit_gb,
                     "disabled_reason": "",
@@ -1703,9 +1718,14 @@ def make_admin_handler(state: AdminState):
                 }
                 name, enabled, include_auto, regions, expires_at, traffic_limit_gb = self._validate_custom_sub_payload(merged, all_region_tags)
                 old_users = target_sub.get("users") if isinstance(target_sub.get("users"), dict) else {}
+                old_hy2 = target_sub.get("hy2_users") if isinstance(target_sub.get("hy2_users"), dict) else {}
                 new_targets = (["auto"] if include_auto else []) + regions
                 new_users = {
                     t: (str(old_users[t]) if old_users.get(t) else str(uuid.uuid4()))
+                    for t in new_targets
+                }
+                new_hy2 = {
+                    t: (str(old_hy2[t]) if old_hy2.get(t) else generate_hy2_password())
                     for t in new_targets
                 }
                 disabled_reason = "" if enabled else str(target_sub.get("disabled_reason") or "")
@@ -1714,6 +1734,7 @@ def make_admin_handler(state: AdminState):
                 target_sub["include_auto"] = include_auto
                 target_sub["regions"] = regions
                 target_sub["users"] = new_users
+                target_sub["hy2_users"] = new_hy2
                 target_sub["expires_at"] = expires_at
                 target_sub["traffic_limit_gb"] = traffic_limit_gb
                 target_sub["disabled_reason"] = disabled_reason
@@ -1825,6 +1846,10 @@ def make_admin_handler(state: AdminState):
                         if isinstance(users_map, dict):
                             for k in list(users_map.keys()):
                                 users_map[k] = str(uuid.uuid4())
+                        hy2_map = pub.get("hy2_users")
+                        if isinstance(hy2_map, dict):
+                            for k in list(hy2_map.keys()):
+                                hy2_map[k] = generate_hy2_password()
                         need_sb_reload = True
                 else:
                     target_sub = next((s for s in subs if isinstance(s, dict) and s.get("id") == sub_id), None)
@@ -1839,6 +1864,10 @@ def make_admin_handler(state: AdminState):
                         for k in list(sub_users.keys()):
                             sub_users[k] = str(uuid.uuid4())
                         target_sub["users"] = sub_users
+                        sub_hy2 = target_sub.get("hy2_users") if isinstance(target_sub.get("hy2_users"), dict) else {}
+                        for k in list(sub_hy2.keys()):
+                            sub_hy2[k] = generate_hy2_password()
+                        target_sub["hy2_users"] = sub_hy2
                         need_sb_reload = bool(target_sub.get("enabled", True))
 
                 write_secure_file(pub_path, json.dumps(pub, indent=2, ensure_ascii=False) + "\n")
@@ -1896,6 +1925,9 @@ def make_admin_handler(state: AdminState):
                             )
                         )
                     users_map[user] = str(uuid.uuid4())
+                    hy2_map = pub.get("hy2_users")
+                    if isinstance(hy2_map, dict) and user in hy2_map:
+                        hy2_map[user] = generate_hy2_password()
                 else:
                     raise ValueError(
                         self._msg(
@@ -2224,7 +2256,8 @@ def make_admin_handler(state: AdminState):
                         "Internal clash_api is disabled (clash_api_port=0)",
                     )
                 )
-            if group not in tags:
+            allowed_groups = set(tags) | {f"{t}-hop" for t in tags}
+            if group not in allowed_groups:
                 raise ValueError(
                     self._msg(f"未知或未启用的地区组: {group}", f"Unknown or disabled region group: {group}")
                 )

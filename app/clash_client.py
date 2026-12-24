@@ -152,9 +152,21 @@ def extract_region_selectors(
         if not isinstance(obj, dict):
             continue
         p_type = str(obj.get("type") or "")
-        all_items = [str(x) for x in (obj.get("all") or [])] if isinstance(obj.get("all"), list) else []
-        now = str(obj.get("now") or "") if obj.get("now") else ""
+        sel_tag = tag
+        sel_obj = obj
+        # When a region uses detour_exit + top_n > 1, the Selector sits on f"{tag}-hop".
+        if p_type.lower() != "selector":
+            hop_tag = f"{tag}-hop"
+            hop_obj = proxies_map.get(hop_tag)
+            if isinstance(hop_obj, dict) and str(hop_obj.get("type") or "").lower() == "selector":
+                sel_tag = hop_tag
+                sel_obj = hop_obj
+                p_type = str(hop_obj.get("type") or "")
+        all_items = [str(x) for x in (sel_obj.get("all") or [])] if isinstance(sel_obj.get("all"), list) else []
+        now = str(sel_obj.get("now") or "") if sel_obj.get("now") else ""
         delay_ms = _latest_delay_ms(obj)
+        if delay_ms is None and sel_obj is not obj:
+            delay_ms = _latest_delay_ms(sel_obj)
         if delay_ms is None and now and now in proxies_map and isinstance(proxies_map[now], dict):
             delay_ms = _latest_delay_ms(proxies_map[now])
         candidate_delays: dict[str, int | None] = {}
@@ -163,8 +175,9 @@ def extract_region_selectors(
                 candidate_delays[item] = _latest_delay_ms(proxies_map[item])
         out[tag] = {
             "type": p_type,
+            "selector_group": sel_tag,
             "selectable": p_type.lower() == "selector" and len(all_items) > 1,
-            "now": now or tag,
+            "now": now or sel_tag,
             "all": all_items,
             "delay_ms": delay_ms,
             "candidate_delays": candidate_delays,

@@ -2660,3 +2660,45 @@ details.custom-sub-rotate summary {
     grid-template-columns: 1fr;
   }
 }
+
+.adv-sub-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.adv-item-list {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.adv-item-row {
+  padding: 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--surface-2) 45%, var(--surface));
+}
+
+.adv-item-grid {
+  display: grid;
+  grid-template-columns: 5.5rem 7.5rem 5rem minmax(7rem, 1fr) 4.75rem 5.5rem 5.5rem auto;
+  gap: 0.45rem;
+  align-items: center;
+}
+
+.adv-rule-grid {
+  display: grid;
+  grid-template-columns: auto 8.5rem 6rem minmax(10rem, 1fr) auto;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+@media (max-width: 960px) {
+  .adv-item-grid,
+  .adv-rule-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

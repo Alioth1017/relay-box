@@ -496,6 +496,28 @@
                   <span class="hint" data-i18n="global.clash_api_port_hint">仅监听 127.0.0.1，用于实时流量/延迟与候选节点切换；设为 0 关闭。</span>
                 </div>
                 <div class="field span-2">
+                  <label class="checkbox-inline">
+                    <input id="g-hy2-enabled" type="checkbox">
+                    <span data-i18n="global.hy2_enabled">启用可选 Hysteria2 公网入站（UDP，需先安装有效 TLS 证书）</span>
+                  </label>
+                </div>
+                <div class="field">
+                  <label for="g-hy2-port" data-i18n="global.hy2_port">Hysteria2 UDP 端口</label>
+                  <input id="g-hy2-port" type="number" min="1" max="65535" value="20821" class="mono">
+                </div>
+                <div class="field">
+                  <label for="g-hy2-up" data-i18n="global.hy2_up">上行带宽（Mbps）</label>
+                  <input id="g-hy2-up" type="number" min="1" max="10000" value="100" class="mono">
+                </div>
+                <div class="field">
+                  <label for="g-hy2-down" data-i18n="global.hy2_down">下行带宽（Mbps）</label>
+                  <input id="g-hy2-down" type="number" min="1" max="10000" value="100" class="mono">
+                </div>
+                <div class="field">
+                  <label for="g-hy2-masquerade" data-i18n="global.hy2_masquerade">伪装目标 URL（可选 HTTPS）</label>
+                  <input id="g-hy2-masquerade" type="text" class="mono" placeholder="https://www.apple.com">
+                </div>
+                <div class="field span-2">
                   <label for="g-default-exclude" data-i18n="global.default_exclude">默认排除节点正则</label>
                   <input id="g-default-exclude" type="text" class="mono">
                 </div>
@@ -557,6 +579,38 @@
               </div>
             </div>
           </div>
+
+          <details id="exit-nodes-disclosure" class="panel panel-disclosure">
+            <summary class="panel-disclosure-summary">
+              <span class="panel-disclosure-title" data-i18n="exit.title">链式静态落地节点（Detour Exit）</span>
+              <span id="exit-nodes-count" class="badge mono">0</span>
+            </summary>
+            <div class="panel-disclosure-body">
+              <div class="adv-sub-head">
+                <p class="muted" style="margin:0;" data-i18n="exit.subtitle">配置静态住宅 SOCKS5 / HTTP 落地节点后，可在「地区与订阅」中为任意地区绑定第二跳 detour；禁止指向回环/元数据地址。</p>
+                <button type="button" id="btn-add-exit-node" class="btn btn-secondary btn-sm" data-i18n="exit.add_btn">+ 新增落地节点</button>
+              </div>
+              <div id="exit-nodes-list" class="adv-item-list"></div>
+            </div>
+          </details>
+
+          <details id="route-rules-disclosure" class="panel panel-disclosure">
+            <summary class="panel-disclosure-summary">
+              <span class="panel-disclosure-title" data-i18n="rules.title">智能域名定向分流（auto 流量）</span>
+              <span id="route-rules-count" class="badge mono">0</span>
+            </summary>
+            <div class="panel-disclosure-body">
+              <div class="adv-sub-head">
+                <p class="muted" style="margin:0;" data-i18n="rules.subtitle">仅作用于 in-auto 与公网 auto 测速入口；显式指定地区端口或地区 UUID 的流量不受影响。</p>
+                <div class="head-actions">
+                  <button type="button" id="btn-preset-ai" class="btn btn-ghost btn-sm" data-i18n="rules.preset_ai">+ AI 服务预设</button>
+                  <button type="button" id="btn-preset-cn" class="btn btn-ghost btn-sm" data-i18n="rules.preset_cn">+ 国内直连预设</button>
+                  <button type="button" id="btn-add-route-rule" class="btn btn-secondary btn-sm" data-i18n="rules.add_btn">+ 新增规则</button>
+                </div>
+              </div>
+              <div id="route-rules-list" class="adv-item-list"></div>
+            </div>
+          </details>
 
           <details id="notifications-disclosure" class="panel panel-disclosure">
             <summary class="panel-disclosure-summary">
