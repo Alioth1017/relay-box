@@ -7,15 +7,11 @@ import argparse
 import gzip
 import http.client
 import json
-import os
-import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 import uuid
-from pathlib import Path
 
 ADMIN_PASSWORD = "SmokeTestPass123!"
 
@@ -73,11 +69,9 @@ def run_smoke(image: str) -> None:
     while sub_port == admin_port:
         sub_port = _pick_free_port()
     container_name = f"rb-smoke-{uuid.uuid4().hex[:8]}"
-    tmp_dir = Path(tempfile.mkdtemp(prefix="rb-smoke-data-"))
-    os.chmod(tmp_dir, 0o700)
 
     try:
-        # 1. Start hardened isolated container in Setup Mode
+        # 1. Start hardened isolated container in Setup Mode (container-owned tmpfs avoids host UID mismatch under --cap-drop=ALL)
         subprocess.run(
             [
                 "docker",
@@ -94,8 +88,8 @@ def run_smoke(image: str) -> None:
                 "UPDATE_CHECK_ENABLED=false",
                 "-e",
                 "ADMIN_HOST=0.0.0.0",
-                "-v",
-                f"{tmp_dir}:/data",
+                "--tmpfs",
+                "/data:rw,mode=0700",
                 "-p",
                 f"127.0.0.1:{admin_port}:20890",
                 "-p",
@@ -145,10 +139,15 @@ def run_smoke(image: str) -> None:
         auth_hdr = {"Cookie": cookie, "X-CSRF-Token": csrf, "Content-Type": "application/json"}
 
         # 5. Exit Setup Mode via PUT /api/settings (2 regions, metrics + portal + failover enabled)
-        (tmp_dir / "up.txt").write_text(
+        upstream_content = (
             "anytls://p1@192.0.2.10:443?sni=a.example.com#US-1\n"
-            "anytls://p2@192.0.2.20:443?sni=b.example.com#JP-1\n",
-            encoding="utf-8",
+            "anytls://p2@192.0.2.20:443?sni=b.example.com#JP-1\n"
+        )
+        subprocess.run(
+            ["docker", "exec", "-i", container_name, "sh", "-c", "cat > /data/up.txt"],
+            input=upstream_content,
+            text=True,
+            check=True,
         )
         settings = {
             "domain": "127.0.0.1",
@@ -259,7 +258,6 @@ def run_smoke(image: str) -> None:
         print("[smoke] HTTP/1.1 keep-alive logout regression OK")
     finally:
         subprocess.run(["docker", "rm", "-f", container_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def main() -> int:

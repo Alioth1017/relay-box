@@ -80,8 +80,11 @@ if ! docker compose version >/dev/null 2>&1; then
   exit 1
 fi
 
-mkdir -p "${INSTALL_DIR}/data"
-chmod 700 "${INSTALL_DIR}/data"
+mkdir -p "${INSTALL_DIR}"
+if [ "$(id -u)" -eq 0 ]; then
+  mkdir -p "${INSTALL_DIR}/data"
+  chmod 700 "${INSTALL_DIR}/data"
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
