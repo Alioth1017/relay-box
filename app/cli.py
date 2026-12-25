@@ -745,6 +745,18 @@ def cmd_unlock_admin(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_reset_2fa(args: argparse.Namespace) -> int:
+    from app.totp import reset_totp
+
+    data_dir = get_data_dir(args.data_dir)
+    removed = reset_totp(data_dir)
+    if removed:
+        print(f"Disabled and cleared TOTP 2FA state in {data_dir}")
+    else:
+        print(f"No active TOTP 2FA state file in {data_dir}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="relay-cli", description="Manage the relay-box container.")
     parser.add_argument("--data-dir", type=Path, default=None, help="Override runtime data directory")
@@ -766,6 +778,9 @@ def main() -> int:
 
     p_unlock = sub.add_parser("unlock-admin", help="Clear persisted Web Admin login lockout state")
     p_unlock.set_defaults(func=cmd_unlock_admin)
+
+    p_reset2fa = sub.add_parser("reset-2fa", help="Emergency disable/reset Web Admin TOTP 2FA")
+    p_reset2fa.set_defaults(func=cmd_reset_2fa)
 
     args = parser.parse_args()
     return int(args.func(args))

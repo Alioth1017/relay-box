@@ -69,6 +69,11 @@
           <div id="login-password-error" class="error-msg" data-i18n="login.password_error">请输入管理密码。</div>
         </div>
 
+        <div id="login-totp-field" class="field" hidden>
+          <label for="login-totp" data-i18n="login.totp_label">两步验证码 / 恢复码</label>
+          <input type="text" id="login-totp" class="mono" autocomplete="one-time-code" placeholder="123456 / ABCD-1234">
+        </div>
+
         <div id="login-api-error" class="callout callout-danger" role="alert" hidden></div>
 
         <button type="submit" id="login-submit" class="btn btn-primary btn-block" data-i18n="login.submit">登录控制台</button>
@@ -277,6 +282,47 @@
               <ul id="failover-events-list" class="failover-events-list"></ul>
             </div>
           </div>
+
+          <div class="panel" id="daily-usage-panel">
+            <div class="panel-head">
+              <h2 data-i18n="daily.title">每日流量趋势</h2>
+              <div class="head-actions">
+                <select id="daily-days" class="input-sm mono" aria-label="Days">
+                  <option value="7" data-i18n="daily.days_7">近 7 天</option>
+                  <option value="30" selected data-i18n="daily.days_30">近 30 天</option>
+                </select>
+                <button type="button" id="btn-refresh-daily" class="btn btn-secondary btn-sm" data-i18n="telemetry.refresh">采样刷新</button>
+              </div>
+            </div>
+            <div id="daily-chart-wrap" class="daily-chart-wrap"></div>
+          </div>
+
+          <details id="connections-disclosure" class="panel panel-disclosure">
+            <summary class="panel-disclosure-summary">
+              <span class="panel-disclosure-title" data-i18n="conns.title">活跃连接审计</span>
+              <span id="conns-count-badge" class="badge mono">0</span>
+            </summary>
+            <div class="panel-disclosure-body">
+              <div class="adv-sub-head">
+                <input id="conns-search" type="search" class="input-sm mono" style="max-width:260px;" data-i18n-placeholder="conns.search_placeholder" placeholder="搜索域名 / 订阅 ID">
+                <button type="button" id="btn-refresh-conns" class="btn btn-secondary btn-sm" data-i18n="telemetry.refresh">采样刷新</button>
+              </div>
+              <div id="conns-list" class="table-wrapper"></div>
+            </div>
+          </details>
+
+          <details id="audit-disclosure" class="panel panel-disclosure">
+            <summary class="panel-disclosure-summary">
+              <span class="panel-disclosure-title" data-i18n="audit.title">操作审计日志</span>
+            </summary>
+            <div class="panel-disclosure-body">
+              <div class="adv-sub-head">
+                <p class="muted" style="margin:0;" data-i18n="audit.subtitle">记录登录、密码/2FA 变更、配置保存与故障转移等关键事件（保留最近 500 条）。</p>
+                <button type="button" id="btn-refresh-audit" class="btn btn-secondary btn-sm" data-i18n="telemetry.refresh">采样刷新</button>
+              </div>
+              <div id="audit-list" class="audit-list"></div>
+            </div>
+          </details>
 
           <div class="panel dashboard-upstreams-panel">
             <div class="panel-head">
@@ -588,6 +634,18 @@
                   <input id="g-failover-timeout" type="number" min="500" max="15000" value="5000" class="mono">
                 </div>
                 <div class="field span-2">
+                  <label class="checkbox-inline">
+                    <input id="g-metrics-enabled" type="checkbox">
+                    <span data-i18n="global.metrics_enabled">启用 Prometheus /metrics 导出（Bearer Token 鉴权）</span>
+                  </label>
+                </div>
+                <div class="field span-2">
+                  <label class="checkbox-inline">
+                    <input id="g-portal-enabled" type="checkbox">
+                    <span data-i18n="global.portal_enabled">启用只读访客订阅状态页（/portal/&lt;token&gt;）</span>
+                  </label>
+                </div>
+                <div class="field span-2">
                   <label for="g-default-exclude" data-i18n="global.default_exclude">默认排除节点正则</label>
                   <input id="g-default-exclude" type="text" class="mono">
                 </div>
@@ -649,6 +707,111 @@
               </div>
             </div>
           </div>
+
+          <div class="global-ops-grid">
+            <div class="panel" id="totp-panel">
+              <div class="panel-head">
+                <div>
+                  <h2 data-i18n="totp.title">两步验证（TOTP 2FA）</h2>
+                  <p class="muted" id="totp-status-text" data-i18n="totp.disabled">未启用两步验证。</p>
+                </div>
+                <span id="totp-badge" class="badge badge-warn" data-i18n="totp.badge_off">未启用</span>
+              </div>
+              <div class="backup-actions">
+                <button type="button" id="btn-totp-setup" class="btn btn-primary btn-sm" data-i18n="totp.setup_btn">配置 2FA</button>
+                <button type="button" id="btn-totp-disable" class="btn btn-danger-outline btn-sm" hidden data-i18n="totp.disable_btn">关闭 2FA</button>
+              </div>
+              <div id="totp-setup-area" hidden style="margin-top:0.75rem;">
+                <div class="totp-qr-row">
+                  <img id="totp-qr-img" alt="TOTP QR" width="140" height="140" class="totp-qr-img">
+                  <div class="totp-setup-meta">
+                    <span class="muted" data-i18n="totp.secret_label">手动密钥</span>
+                    <code id="totp-secret-code" class="mono"></code>
+                    <div class="input-with-action" style="margin-top:0.45rem;">
+                      <input id="totp-verify-code" type="text" class="input-sm mono" placeholder="123456">
+                      <button type="button" id="btn-totp-enable" class="btn btn-primary btn-sm" data-i18n="totp.enable_btn">验证并启用</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div id="totp-recovery-box" class="callout callout-info" hidden style="margin-top:0.75rem;">
+                <strong data-i18n="totp.recovery_title">请妥善保存一次性恢复码（仅显示一次）：</strong>
+                <pre id="totp-recovery-codes" class="mono" style="margin:0.4rem 0 0;white-space:pre-wrap;"></pre>
+              </div>
+            </div>
+
+            <div class="panel" id="metrics-panel">
+              <div class="panel-head">
+                <div>
+                  <h2 data-i18n="metrics.title">Prometheus 监控令牌</h2>
+                  <p class="muted" data-i18n="metrics.subtitle">启用后使用 Authorization: Bearer &lt;token&gt; 抓取 /metrics。</p>
+                </div>
+                <button type="button" id="btn-metrics-rotate" class="btn btn-secondary btn-sm" data-i18n="metrics.rotate">轮换令牌</button>
+              </div>
+              <div class="input-with-action">
+                <input id="metrics-token-input" type="password" readonly class="input-sm mono">
+                <button type="button" id="btn-metrics-copy" class="btn btn-secondary btn-sm" data-i18n="export.copy_link">复制</button>
+              </div>
+            </div>
+          </div>
+
+          <details id="backup-sync-disclosure" class="panel panel-disclosure">
+            <summary class="panel-disclosure-summary">
+              <span class="panel-disclosure-title" data-i18n="bsync.title">定时加密异地备份</span>
+              <span id="bsync-badge" class="badge badge-warn" data-i18n="notify.badge_off">未启用</span>
+            </summary>
+            <form id="bsync-form" class="panel-disclosure-body" novalidate>
+              <div class="form-grid">
+                <div class="field">
+                  <label class="checkbox-inline"><input id="bsync-enabled" type="checkbox"><span data-i18n="bsync.enabled">启用定时加密备份</span></label>
+                </div>
+                <div class="field">
+                  <label for="bsync-interval" data-i18n="bsync.interval">周期（小时）</label>
+                  <input id="bsync-interval" type="number" min="1" max="720" value="24" class="mono">
+                </div>
+                <div class="field">
+                  <label for="bsync-target" data-i18n="bsync.target">存储目标</label>
+                  <select id="bsync-target">
+                    <option value="webdav">WebDAV</option>
+                    <option value="s3">S3 Compatible</option>
+                    <option value="telegram">Telegram</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="bsync-passphrase" data-i18n="bsync.passphrase">加密口令（≥8 位）</label>
+                  <input id="bsync-passphrase" type="password" autocomplete="new-password" data-i18n-placeholder="tls.keep_existing" placeholder="留空则保持原有值">
+                </div>
+                <div class="field span-2" id="bsync-fields-webdav">
+                  <div class="adv-extra-grid">
+                    <input id="bsync-wd-url" type="text" class="input-sm mono" placeholder="https://dav.example.com/relay-box">
+                    <input id="bsync-wd-user" type="text" class="input-sm mono" placeholder="username">
+                    <input id="bsync-wd-pass" type="password" class="input-sm mono" placeholder="password">
+                  </div>
+                </div>
+                <div class="field span-2" id="bsync-fields-s3" hidden>
+                  <div class="adv-extra-grid">
+                    <input id="bsync-s3-ep" type="text" class="input-sm mono" placeholder="https://s3.amazonaws.com">
+                    <input id="bsync-s3-region" type="text" class="input-sm mono" placeholder="us-east-1">
+                    <input id="bsync-s3-bucket" type="text" class="input-sm mono" placeholder="my-bucket">
+                    <input id="bsync-s3-prefix" type="text" class="input-sm mono" placeholder="relay-box/">
+                    <input id="bsync-s3-ak" type="password" class="input-sm mono" placeholder="access_key">
+                    <input id="bsync-s3-sk" type="password" class="input-sm mono" placeholder="secret_key">
+                  </div>
+                </div>
+                <div class="field span-2" id="bsync-fields-telegram" hidden>
+                  <div class="adv-extra-grid">
+                    <input id="bsync-tg-token" type="password" class="input-sm mono" placeholder="bot_token">
+                    <input id="bsync-tg-chat" type="text" class="input-sm mono" placeholder="chat_id">
+                  </div>
+                </div>
+              </div>
+              <div class="backup-actions" style="margin-top:0.65rem;">
+                <button type="submit" class="btn btn-primary btn-sm" data-i18n="bsync.save">保存备份配置</button>
+                <button type="button" id="btn-bsync-now" class="btn btn-secondary btn-sm" data-i18n="bsync.push_now">立即加密备份</button>
+                <span id="bsync-status-text" class="muted mono" style="font-size:0.8rem;"></span>
+              </div>
+            </form>
+          </details>
 
           <details id="exit-nodes-disclosure" class="panel panel-disclosure">
             <summary class="panel-disclosure-summary">
@@ -716,6 +879,7 @@
                   <label class="checkbox-inline"><input id="notify-ev-admin_lockout" type="checkbox"><span data-i18n="notify.ev_admin_lockout">后台触发防爆破锁定</span></label>
                   <label class="checkbox-inline"><input id="notify-ev-sub_governance" type="checkbox"><span data-i18n="notify.ev_sub_governance">自定义订阅到期/超额暂停</span></label>
                   <label class="checkbox-inline"><input id="notify-ev-node_failover" type="checkbox"><span data-i18n="notify.ev_node_failover">节点自动故障转移</span></label>
+                  <label class="checkbox-inline"><input id="notify-ev-backup_failed" type="checkbox"><span data-i18n="notify.ev_backup_failed">定时加密备份失败</span></label>
                   <label class="checkbox-inline"><input id="notify-ev-update_available" type="checkbox"><span data-i18n="notify.ev_update_available">检测到新版本</span></label>
                 </div>
               </div>
@@ -1023,6 +1187,11 @@
                 <label class="checkbox-inline">
                   <input id="log-auto" type="checkbox">
                   <span data-i18n="tls.logs_auto">自动刷新</span>
+                </label>
+                <label class="checkbox-inline">
+                  <input id="log-sse" type="checkbox">
+                  <span data-i18n="tls.logs_sse">实时流 (SSE)</span>
+                </label>
                 </label>
                 <button type="button" id="btn-copy-logs" class="btn btn-ghost btn-sm" data-i18n="tls.logs_copy">复制日志</button>
                 <button type="button" id="btn-refresh-logs" class="btn btn-secondary btn-sm" data-i18n="tls.logs_refresh">刷新</button>

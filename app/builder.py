@@ -342,6 +342,7 @@ def load_or_create_public_inbound(
     vless_port = int(settings["public_vless_port"])
     sub_port = int(settings["sub_port"])
     sni = str(settings["sni"])
+    portal_enabled = bool(settings.get("portal_enabled", False))
 
     if not path.exists():
         priv, pub = generate_reality_keypair(sing_box_bin)
@@ -349,6 +350,7 @@ def load_or_create_public_inbound(
             "domain": domain,
             "vless_port": vless_port,
             "sub_port": sub_port,
+            "portal_enabled": portal_enabled,
             "sub_token": generate_sub_token(),
             "sni": sni,
             "private_key": priv,
@@ -372,7 +374,13 @@ def load_or_create_public_inbound(
         raise ValueError(f"{path} 'users' must be an object")
 
     changed = False
-    for key, val in (("domain", domain), ("vless_port", vless_port), ("sub_port", sub_port), ("sni", sni)):
+    for key, val in (
+        ("domain", domain),
+        ("vless_port", vless_port),
+        ("sub_port", sub_port),
+        ("sni", sni),
+        ("portal_enabled", portal_enabled),
+    ):
         if payload.get(key) != val:
             payload[key] = val
             changed = True

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Daily Traffic Trends & Active Connection Audit**: Added `sub_daily_usage` (90-day retention) in `metrics.db`, `GET /api/telemetry/daily`, `GET /api/connections`, and `DELETE /api/connections/<id>` with search and one-click disconnect in the Web Admin console.
+- **Prometheus `/metrics` Endpoint (`app/prometheus_metrics.py`)**: Opt-in, Bearer-token-authenticated Prometheus 0.0.4 exporter covering uptime, active connections, rates, failover health, subscription quota usage, and TLS cert expiry (`GET /api/metrics/config`, `POST /api/metrics/rotate`).
+- **Guest Subscription Portal (`app/portal.py`)**: Opt-in, zero-JS read-only `/portal/<token>` status page on `sub_server` with strict CSP, non-executable SVG QR, usage bar, expiry date, and client feed URLs.
+- **TOTP 2FA & Audit Log (`app/totp.py`, `app/audit_log.py`)**: Pure-stdlib RFC 6238 two-factor authentication with replay protection, 8 PBKDF2-hashed recovery codes, two-step login flow, `relay-cli reset-2fa` emergency recovery, and a redacted 500-event SQLite audit log (`GET /api/audit`).
+- **Scheduled Encrypted Off-site Backup (`app/backup_sync.py`)**: Authenticated Encrypt-then-MAC (`AES-256-CBC` + `HMAC-SHA256`) backup push to **WebDAV**, **S3-compatible** (pure-stdlib SigV4), or **Telegram** with SSRF guards and `backup_failed` alerts.
+- **Live SSE Log Streaming**: Added bounded (max 4 concurrent streams) `GET /api/logs/stream` Server-Sent Events endpoint with automatic fallback to polling.
+
 ## [v0.9.0] - 2026-12-25
 
 ### Added

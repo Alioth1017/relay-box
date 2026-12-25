@@ -305,6 +305,8 @@ def default_settings_template() -> dict[str, Any]:
         "failover_interval_seconds": 60,
         "failover_threshold": 3,
         "failover_timeout_ms": 5000,
+        "metrics_enabled": False,
+        "portal_enabled": False,
         "exit_nodes": [],
         "rule_sets": [],
         "route_rules": [],
@@ -419,6 +421,13 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
     failover_timeout_ms = _parse_int(5000 if raw_fo_to is None or raw_fo_to == "" else raw_fo_to, "failover_timeout_ms")
     if not (500 <= failover_timeout_ms <= 15000):
         raise ValueError("failover_timeout_ms must be between 500 and 15000")
+
+    metrics_enabled = raw.get("metrics_enabled", False)
+    if not isinstance(metrics_enabled, bool):
+        raise ValueError("metrics_enabled must be a boolean")
+    portal_enabled = raw.get("portal_enabled", False)
+    if not isinstance(portal_enabled, bool):
+        raise ValueError("portal_enabled must be a boolean")
     public_hy2_masquerade = str(raw.get("public_hy2_masquerade") or "").strip()
     if public_hy2_masquerade:
         if any(ch.isspace() for ch in public_hy2_masquerade) or "\x00" in public_hy2_masquerade:
@@ -970,6 +979,8 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         "failover_interval_seconds": failover_interval_seconds,
         "failover_threshold": failover_threshold,
         "failover_timeout_ms": failover_timeout_ms,
+        "metrics_enabled": metrics_enabled,
+        "portal_enabled": portal_enabled,
         "exit_nodes": exit_nodes,
         "rule_sets": rule_sets,
         "route_rules": route_rules,

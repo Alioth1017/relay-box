@@ -172,6 +172,14 @@ class HealthGuard:
                         )
                         if log_fn is not None:
                             log_fn(msg)
+                        from app.audit_log import record_audit_event
+
+                        record_audit_event(
+                            data_dir,
+                            "node_failover",
+                            "system",
+                            f"{group_name}: {current} -> {best_cand} ({best_delay}ms)",
+                        )
                         dispatch_event_async(
                             data_dir,
                             "node_failover",

@@ -637,6 +637,43 @@ def main() -> int:
             if stop_event.wait(timeout=sleep_sec):
                 return
 
+    def _backup_sync_loop() -> None:
+        if stop_event.wait(timeout=90.0):
+            return
+        while not stop_event.is_set():
+            with state_lock:
+                in_setup = bool(state["setup_mode"])
+            if not in_setup:
+                try:
+                    from app.acme_manager import load_tls_state
+                    from app.backup_sync import maybe_run_scheduled_backup
+
+                    def _build_snapshot() -> dict[str, Any]:
+                        snap: dict[str, Any] = {"version": 1, "exported_at": _iso_now()}
+                        for k, fn in (
+                            ("settings", "settings.json"),
+                            ("auth", "auth.json"),
+                            ("public_inbound", "public_inbound.json"),
+                        ):
+                            p = data_dir / fn
+                            if p.is_file():
+                                snap[k] = json.loads(p.read_text(encoding="utf-8"))
+                        snap["tls_state"] = load_tls_state(data_dir)
+                        return snap
+
+                    res = maybe_run_scheduled_backup(data_dir, _build_snapshot, log_fn=logger.write)
+                    if res.get("action") == "failed":
+                        dispatch_event_async(
+                            data_dir,
+                            "backup_failed",
+                            "Scheduled encrypted backup failed",
+                            str(res.get("error") or "unknown error"),
+                        )
+                except Exception as exc:
+                    logger.write(f"[backup_sync] Loop error: {exc}")
+            if stop_event.wait(timeout=1800.0):
+                return
+
     if admin_enabled:
         admin_server_proc.start()
     if not state["setup_mode"]:
@@ -652,6 +689,8 @@ def main() -> int:
     telemetry_thread.start()
     failover_thread = threading.Thread(target=_failover_loop, name="failover-loop", daemon=True)
     failover_thread.start()
+    backup_sync_thread = threading.Thread(target=_backup_sync_loop, name="backup-sync-loop", daemon=True)
+    backup_sync_thread.start()
 
     try:
         while not stop_event.is_set():

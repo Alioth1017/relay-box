@@ -1032,10 +1032,15 @@
     $("#g-failover-interval").value = s.failover_interval_seconds ?? 60;
     $("#g-failover-threshold").value = s.failover_threshold ?? 3;
     $("#g-failover-timeout").value = s.failover_timeout_ms ?? 5000;
+    $("#g-metrics-enabled").checked = Boolean(s.metrics_enabled);
+    $("#g-portal-enabled").checked = Boolean(s.portal_enabled);
     $("#g-default-exclude").value = s.default_exclude_regex ?? DEFAULT_EXCLUDE_REGEX;
     renderExitNodes();
     renderRouteRules();
     renderRuleSets();
+    loadTotpStatus();
+    loadMetricsConfig();
+    loadBackupSyncConfig();
     $("#global-port-warn").hidden = true;
   }
 
@@ -1080,6 +1085,8 @@
     s.failover_interval_seconds = Number($("#g-failover-interval").value) || 60;
     s.failover_threshold = Number($("#g-failover-threshold").value) || 3;
     s.failover_timeout_ms = Number($("#g-failover-timeout").value) || 5000;
+    s.metrics_enabled = $("#g-metrics-enabled").checked;
+    s.portal_enabled = $("#g-portal-enabled").checked;
     s.default_exclude_regex = $("#g-default-exclude").value;
     s.exit_nodes = Array.isArray(state.settings?.exit_nodes) ? state.settings.exit_nodes : [];
     s.rule_sets = Array.isArray(state.settings?.rule_sets) ? state.settings.rule_sets : [];
@@ -1324,6 +1331,7 @@
             </div>
             <div class="head-actions">
               <button type="button" class="btn btn-primary btn-sm" data-sub-action="copy" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("export.copy_link"))}</button>
+              ${sub.portal_url ? `<button type="button" class="btn btn-ghost btn-sm" data-sub-action="copy-portal" data-portal-url="${escapeHtml(sub.portal_url)}">${escapeHtml(t("subs.portal_copy"))}</button>` : ""}
               <button type="button" class="btn btn-secondary btn-sm" data-sub-action="qr" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("export.qr"))}</button>
             </div>
           </header>
@@ -1889,7 +1897,7 @@
     if (privHint) privHint.hidden = !cfg.allow_private_webhook;
 
     const ev = cfg.events || {};
-    for (const k of ["sync_fallback", "sync_failed", "cert_expiring", "cert_renew_failed", "admin_lockout", "sub_governance", "node_failover", "update_available"]) {
+    for (const k of ["sync_fallback", "sync_failed", "cert_expiring", "cert_renew_failed", "admin_lockout", "sub_governance", "node_failover", "backup_failed", "update_available"]) {
       const box = $(`#notify-ev-${k}`);
       if (box) box.checked = Boolean(ev[k]);
     }
@@ -2006,6 +2014,181 @@
       clearInterval(state.logTimer);
       state.logTimer = null;
     }
+  }
+
+  function stopLogSse() {
+    if (state.logSse) {
+      state.logSse.close();
+      state.logSse = null;
+    }
+  }
+
+  function startLogSse() {
+    stopLogSse();
+    if (typeof EventSource === "undefined") {
+      startLogPolling();
+      return;
+    }
+    const es = new EventSource("/api/logs/stream");
+    state.logSse = es;
+    es.onmessage = (ev) => {
+      try {
+        const obj = JSON.parse(ev.data || "{}");
+        if (!obj.line) return;
+        const clean = String(obj.line).replace(ANSI_RE, "");
+        const filter = ($("#log-filter")?.value || "").trim().toLowerCase();
+        if (filter && !clean.toLowerCase().includes(filter)) return;
+        const lines = Array.isArray(state.lastLogsLines) ? state.lastLogsLines : [];
+        lines.push(clean);
+        const cap = Math.max(50, Number($("#log-tail")?.value || 200));
+        while (lines.length > cap) lines.shift();
+        state.lastLogsLines = lines;
+        state.lastLogsText = lines.join("\n");
+        const el = $("#log-output");
+        if (el) {
+          const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+          renderLogLines(el, lines);
+          if (nearBottom) el.scrollTop = el.scrollHeight;
+        }
+      } catch {}
+    };
+    es.onerror = () => {
+      stopLogSse();
+      if ($("#log-auto")?.checked) startLogPolling();
+    };
+  }
+
+  async function loadDailyUsage() {
+    const wrap = $("#daily-chart-wrap");
+    if (!wrap) return;
+    const days = Number($("#daily-days")?.value || 30);
+    try {
+      const data = await api(`/api/telemetry/daily?days=${days}`);
+      const series = Array.isArray(data.series) ? data.series : [];
+      if (!series.length) {
+        wrap.innerHTML = `<p class="muted" style="margin:0;">${escapeHtml(t("daily.empty"))}</p>`;
+        return;
+      }
+      const maxVal = Math.max(1, ...series.map((d) => (d.upload_bytes || 0) + (d.download_bytes || 0)));
+      wrap.innerHTML = `<div class="daily-bars">${series
+        .map((d) => {
+          const total = (d.upload_bytes || 0) + (d.download_bytes || 0);
+          const hPct = Math.max(3, Math.round((total / maxVal) * 100));
+          return `<div class="daily-bar-col" title="${escapeHtml(`${d.day}: ${formatBytesHuman(total)}`)}"><div class="daily-bar" style="height:${hPct}%"></div></div>`;
+        })
+        .join("")}</div>`;
+    } catch {}
+  }
+
+  async function loadActiveConnections() {
+    const listEl = $("#conns-list");
+    const badge = $("#conns-count-badge");
+    if (!listEl) return;
+    const q = encodeURIComponent(($("#conns-search")?.value || "").trim());
+    try {
+      const data = await api(`/api/connections?q=${q}`);
+      const rows = Array.isArray(data.connections) ? data.connections : [];
+      if (badge) badge.textContent = String(rows.length);
+      if (!data.available || !rows.length) {
+        listEl.innerHTML = `<p class="muted" style="margin:0.4rem 0 0;">${escapeHtml(t("conns.empty"))}</p>`;
+        return;
+      }
+      listEl.innerHTML = `<table class="data-table"><thead><tr><th>Sub</th><th>Host</th><th>Proto</th><th>Traffic</th><th></th></tr></thead><tbody>${rows
+        .slice(0, 50)
+        .map(
+          (r) =>
+            `<tr><td class="mono">${escapeHtml(r.sub_id)}</td><td class="mono">${escapeHtml(`${r.host}:${r.port}`)}</td><td class="mono">${escapeHtml(r.network)}</td><td class="mono">${escapeHtml(formatBytesHuman((r.upload || 0) + (r.download || 0)))}</td><td><button type="button" class="btn btn-danger-outline btn-sm" data-close-conn="${escapeHtml(r.id)}">${escapeHtml(t("conns.close"))}</button></td></tr>`
+        )
+        .join("")}</tbody></table>`;
+    } catch {}
+  }
+
+  async function loadAuditLog() {
+    const listEl = $("#audit-list");
+    if (!listEl) return;
+    try {
+      const data = await api("/api/audit?limit=100");
+      const events = Array.isArray(data.events) ? data.events : [];
+      if (!events.length) {
+        listEl.innerHTML = `<p class="muted" style="margin:0;">${escapeHtml(t("audit.empty"))}</p>`;
+        return;
+      }
+      listEl.innerHTML = events
+        .map(
+          (ev) =>
+            `<div class="audit-row"><span class="muted mono">${escapeHtml(ev.ts)}</span><strong class="mono">${escapeHtml(ev.action)}</strong><span class="mono">${escapeHtml(ev.actor)}</span><span>${escapeHtml(ev.detail || "")}</span></div>`
+        )
+        .join("");
+    } catch {}
+  }
+
+  async function loadTotpStatus() {
+    const badge = $("#totp-badge");
+    const statusText = $("#totp-status-text");
+    const setupBtn = $("#btn-totp-setup");
+    const disableBtn = $("#btn-totp-disable");
+    if (!badge || !statusText) return;
+    try {
+      const st = await api("/api/2fa/status");
+      badge.classList.remove("badge-ok", "badge-warn");
+      if (st.enabled) {
+        badge.classList.add("badge-ok");
+        badge.textContent = t("totp.badge_on");
+        statusText.textContent = t("totp.enabled", { count: st.recovery_codes_remaining || 0 });
+        if (setupBtn) setupBtn.hidden = true;
+        if (disableBtn) disableBtn.hidden = false;
+      } else {
+        badge.classList.add("badge-warn");
+        badge.textContent = t("totp.badge_off");
+        statusText.textContent = t("totp.disabled");
+        if (setupBtn) setupBtn.hidden = false;
+        if (disableBtn) disableBtn.hidden = true;
+      }
+    } catch {}
+  }
+
+  async function loadMetricsConfig() {
+    const input = $("#metrics-token-input");
+    if (!input) return;
+    try {
+      const data = await api("/api/metrics/config");
+      input.value = data.token || "";
+    } catch {}
+  }
+
+  function updateBsyncTargetFields(target) {
+    const tVal = target || $("#bsync-target")?.value || "webdav";
+    if ($("#bsync-fields-webdav")) $("#bsync-fields-webdav").hidden = tVal !== "webdav";
+    if ($("#bsync-fields-s3")) $("#bsync-fields-s3").hidden = tVal !== "s3";
+    if ($("#bsync-fields-telegram")) $("#bsync-fields-telegram").hidden = tVal !== "telegram";
+  }
+
+  async function loadBackupSyncConfig() {
+    const badge = $("#bsync-badge");
+    if (!badge) return;
+    try {
+      const cfg = await api("/api/backup/sync");
+      badge.classList.remove("badge-ok", "badge-warn");
+      badge.classList.add(cfg.enabled ? "badge-ok" : "badge-warn");
+      badge.textContent = cfg.enabled ? t("notify.badge_on") : t("notify.badge_off");
+      $("#bsync-enabled").checked = Boolean(cfg.enabled);
+      $("#bsync-interval").value = Number(cfg.interval_hours || 24);
+      $("#bsync-target").value = cfg.target || "webdav";
+      updateBsyncTargetFields(cfg.target || "webdav");
+      $("#bsync-wd-url").value = cfg.webdav?.url || "";
+      $("#bsync-wd-user").value = cfg.webdav?.username || "";
+      $("#bsync-s3-ep").value = cfg.s3?.endpoint || "";
+      $("#bsync-s3-region").value = cfg.s3?.region || "us-east-1";
+      $("#bsync-s3-bucket").value = cfg.s3?.bucket || "";
+      $("#bsync-s3-prefix").value = cfg.s3?.prefix || "relay-box/";
+      $("#bsync-tg-chat").value = cfg.telegram?.chat_id || "";
+      const stEl = $("#bsync-status-text");
+      if (stEl) {
+        stEl.textContent = cfg.last_backup_at
+          ? `${cfg.last_backup_at} (${cfg.last_backup_ok ? "OK" : cfg.last_backup_error || "ERR"})`
+          : "";
+      }
+    } catch {}
   }
 
   /* ================= Event Binding ================= */
@@ -2216,13 +2399,25 @@
       $("#login-api-error").hidden = true;
       $("#login-submit").disabled = true;
       try {
+        const payload = { password: pwInput.value };
+        const totpInput = $("#login-totp");
+        if (totpInput && !$("#login-totp-field").hidden && totpInput.value.trim()) {
+          payload.totp_code = totpInput.value.trim();
+        }
         const res = await api("/api/login", {
           method: "POST",
-          body: { password: pwInput.value },
+          body: payload,
         });
+        if (res.totp_required) {
+          $("#login-totp-field").hidden = false;
+          if (totpInput) totpInput.focus();
+          return;
+        }
         state.csrfToken = res.csrf_token;
         state.setupMode = !!res.setup_mode;
         pwInput.value = "";
+        if (totpInput) totpInput.value = "";
+        $("#login-totp-field").hidden = true;
         stopLoginLockCountdown();
         await showApp();
       } catch (err) {
@@ -3225,6 +3420,7 @@
             admin_lockout: $("#notify-ev-admin_lockout").checked,
             sub_governance: $("#notify-ev-sub_governance").checked,
             node_failover: $("#notify-ev-node_failover").checked,
+            backup_failed: $("#notify-ev-backup_failed").checked,
             update_available: $("#notify-ev-update_available").checked,
           },
           channels: {
@@ -3316,6 +3512,135 @@
       if (state.lastLogsText) copyText(state.lastLogsText, t("copy.logs"));
     });
     $("#btn-refresh-logs").addEventListener("click", () => loadLogs({ scrollToBottom: true }));
+    $("#btn-refresh-daily")?.addEventListener("click", loadDailyUsage);
+    $("#daily-days")?.addEventListener("change", loadDailyUsage);
+    $("#btn-refresh-conns")?.addEventListener("click", loadActiveConnections);
+    $("#conns-search")?.addEventListener("input", loadActiveConnections);
+    $("#connections-disclosure")?.addEventListener("toggle", (e) => {
+      if (e.target.open) loadActiveConnections();
+    });
+    $("#conns-list")?.addEventListener("click", async (e) => {
+      const btn = e.target.closest("button[data-close-conn]");
+      if (!btn) return;
+      try {
+        await api(`/api/connections/${encodeURIComponent(btn.dataset.closeConn)}`, { method: "DELETE" });
+        await loadActiveConnections();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+    $("#btn-refresh-audit")?.addEventListener("click", loadAuditLog);
+    $("#audit-disclosure")?.addEventListener("toggle", (e) => {
+      if (e.target.open) loadAuditLog();
+    });
+    $("#btn-metrics-copy")?.addEventListener("click", () => {
+      const val = $("#metrics-token-input")?.value || "";
+      if (val) copyText(val, "Token");
+    });
+    $("#btn-metrics-rotate")?.addEventListener("click", async () => {
+      try {
+        const res = await api("/api/metrics/rotate", { method: "POST", body: {} });
+        if ($("#metrics-token-input")) $("#metrics-token-input").value = res.token || "";
+        showToast("OK", "ok");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+    $("#btn-totp-setup")?.addEventListener("click", async () => {
+      try {
+        const res = await api("/api/2fa/setup", { method: "POST", body: {} });
+        $("#totp-secret-code").textContent = res.secret || "";
+        if (res.qr_svg) {
+          $("#totp-qr-img").src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(res.qr_svg);
+        }
+        $("#totp-setup-area").hidden = false;
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+    $("#btn-totp-enable")?.addEventListener("click", async () => {
+      try {
+        const code = $("#totp-verify-code").value.trim();
+        const res = await api("/api/2fa/enable", { method: "POST", body: { code } });
+        $("#totp-setup-area").hidden = true;
+        $("#totp-verify-code").value = "";
+        $("#totp-recovery-codes").textContent = (res.recovery_codes || []).join("\n");
+        $("#totp-recovery-box").hidden = false;
+        await loadTotpStatus();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+    $("#btn-totp-disable")?.addEventListener("click", async () => {
+      const pw = window.prompt(t("global.pw_current") || "Current password:");
+      if (!pw) return;
+      try {
+        await api("/api/2fa/disable", { method: "POST", body: { password: pw } });
+        $("#totp-recovery-box").hidden = true;
+        await loadTotpStatus();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+    $("#bsync-target")?.addEventListener("change", (e) => updateBsyncTargetFields(e.target.value));
+    $("#bsync-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        await api("/api/backup/sync", {
+          method: "PUT",
+          body: {
+            enabled: $("#bsync-enabled").checked,
+            interval_hours: Number($("#bsync-interval").value || 24),
+            target: $("#bsync-target").value,
+            passphrase: $("#bsync-passphrase").value,
+            webdav: {
+              url: $("#bsync-wd-url").value.trim(),
+              username: $("#bsync-wd-user").value.trim(),
+              password: $("#bsync-wd-pass").value,
+            },
+            s3: {
+              endpoint: $("#bsync-s3-ep").value.trim(),
+              region: $("#bsync-s3-region").value.trim(),
+              bucket: $("#bsync-s3-bucket").value.trim(),
+              prefix: $("#bsync-s3-prefix").value.trim(),
+              access_key: $("#bsync-s3-ak").value.trim(),
+              secret_key: $("#bsync-s3-sk").value.trim(),
+            },
+            telegram: {
+              bot_token: $("#bsync-tg-token").value.trim(),
+              chat_id: $("#bsync-tg-chat").value.trim(),
+            },
+          },
+        });
+        $("#bsync-passphrase").value = "";
+        await loadBackupSyncConfig();
+        showToast("OK", "ok");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+    $("#btn-bsync-now")?.addEventListener("click", async () => {
+      try {
+        await api("/api/backup/sync/now", { method: "POST", body: {} });
+        await loadBackupSyncConfig();
+        showToast("OK", "ok");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+    $("#log-sse")?.addEventListener("change", (e) => {
+      if (e.target.checked) {
+        stopLogPolling();
+        startLogSse();
+      } else {
+        stopLogSse();
+        if ($("#log-auto")?.checked) startLogPolling();
+      }
+    });
+    document.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-sub-action='copy-portal']");
+      if (btn && btn.dataset.portalUrl) copyText(btn.dataset.portalUrl, "Portal URL");
+    });
     $("#log-tail").addEventListener("change", () => loadLogs({ scrollToBottom: true }));
     let logFilterTimer = null;
     $("#log-filter").addEventListener("input", () => {

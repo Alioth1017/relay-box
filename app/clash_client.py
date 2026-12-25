@@ -179,6 +179,65 @@ def get_connections(port: int, secret: str, *, timeout: float = REQUEST_TIMEOUT_
     return _request_json(port, secret, "GET", "/connections", timeout=timeout)
 
 
+def close_connection(port: int, secret: str, conn_id: str, *, timeout: float = REQUEST_TIMEOUT_SECONDS) -> None:
+    """Close an active connection by ID via clash_api DELETE /connections/{id}."""
+    cid = str(conn_id or "").strip()
+    if not cid or len(cid) > 128 or any(ch.isspace() or ch in {"/", "\\"} or ord(ch) < 32 or ord(ch) == 127 for ch in cid):
+        raise ValueError("Invalid connection id")
+    _request_json(port, secret, "DELETE", f"/connections/{quote(cid, safe='')}", timeout=timeout)
+
+
+def summarize_connections(conn_payload: dict[str, Any], *, limit: int = 100) -> list[dict[str, Any]]:
+    """Extract normalized active connection rows sorted by total transferred bytes descending."""
+    import re as _re
+
+    sub_re = _re.compile(r"^(sub_[a-f0-9]{8}):")
+    raw_conns = conn_payload.get("connections")
+    if not isinstance(raw_conns, list):
+        return []
+    rows: list[dict[str, Any]] = []
+    for item in raw_conns:
+        if not isinstance(item, dict):
+            continue
+        cid = str(item.get("id") or "").strip()
+        if not cid:
+            continue
+        meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+        sub_id = "default"
+        for cand in (
+            str(meta.get("user") or ""),
+            str(item.get("rulePayload") or ""),
+            str(meta.get("inboundUser") or ""),
+        ):
+            m = sub_re.match(cand.strip())
+            if m:
+                sub_id = m.group(1)
+                break
+        host = str(meta.get("host") or meta.get("destinationIP") or "").strip()
+        port_raw = meta.get("destinationPort")
+        try:
+            dest_port = int(port_raw) if port_raw is not None and str(port_raw).isdigit() else 0
+        except (TypeError, ValueError):
+            dest_port = 0
+        chains = item.get("chains") if isinstance(item.get("chains"), list) else []
+        rows.append(
+            {
+                "id": cid,
+                "sub_id": sub_id,
+                "host": host,
+                "port": dest_port,
+                "network": str(meta.get("network") or "").lower(),
+                "rule": str(item.get("rule") or ""),
+                "chains": [str(c) for c in chains[:5]],
+                "upload": max(0, int(item.get("upload") or 0)),
+                "download": max(0, int(item.get("download") or 0)),
+                "start": str(item.get("start") or ""),
+            }
+        )
+    rows.sort(key=lambda r: r["upload"] + r["download"], reverse=True)
+    return rows[: max(1, min(500, int(limit)))]
+
+
 def measure_delay(
     port: int,
     secret: str,

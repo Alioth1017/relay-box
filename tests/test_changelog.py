@@ -149,15 +149,20 @@ class TestChangelogAndRelease(unittest.TestCase):
 
             cl = root / "CHANGELOG.md"
             original_cl = cl.read_text(encoding="utf-8")
+            import re as _re
+            cur_ver_m = _re.search(r'__version__\s*=\s*"([^"]+)"', (root / "app" / "__init__.py").read_text(encoding="utf-8"))
+            assert cur_ver_m is not None
+            cur_ver = cur_ver_m.group(1)
+            cur_tag = f"v{cur_ver}"
             # Normalize [Unreleased] to empty first so the test works both between and during releases
-            v081_idx = original_cl.index("## [v0.8.1]")
+            cur_idx = original_cl.index(f"## [{cur_tag}]")
             unrel_idx = original_cl.index("## [Unreleased]")
-            empty_cl = original_cl[:unrel_idx] + "## [Unreleased]\n\n" + original_cl[v081_idx:]
+            empty_cl = original_cl[:unrel_idx] + "## [Unreleased]\n\n" + original_cl[cur_idx:]
             cl.write_text(empty_cl, encoding="utf-8")
 
             # Empty [Unreleased] rejected unless --allow-empty
             with self.assertRaises(ValueError):
-                rel.bump_release("0.8.2", repo_root=root, dry_run=True)
+                rel.bump_release("99.0.0", repo_root=root, dry_run=True)
 
             seeded_cl = empty_cl.replace(
                 "## [Unreleased]\n\n",
@@ -167,21 +172,20 @@ class TestChangelogAndRelease(unittest.TestCase):
             cl.write_text(seeded_cl, encoding="utf-8")
 
             # Dry run leaves files untouched
-            dry_res = rel.bump_release("0.8.2", repo_root=root, release_date="2026-12-26", dry_run=True)
+            dry_res = rel.bump_release("99.0.0", repo_root=root, release_date="2026-12-26", dry_run=True)
             self.assertTrue(dry_res["dry_run"])
             self.assertEqual(cl.read_text(encoding="utf-8"), seeded_cl)
-            self.assertIn('__version__ = "0.8.1"', (root / "app" / "__init__.py").read_text(encoding="utf-8"))
+            self.assertIn(f'__version__ = "{cur_ver}"', (root / "app" / "__init__.py").read_text(encoding="utf-8"))
             self.assertIn("Automated changelog verification.", dry_res["release_notes"])
 
             # Actual bump updates all 6 files and passes validate_repo_versions
-            res = rel.bump_release("0.8.2", repo_root=root, release_date="2026-12-26", dry_run=False)
-            self.assertEqual(res["tag"], "v0.8.2")
+            res = rel.bump_release("99.0.0", repo_root=root, release_date="2026-12-26", dry_run=False)
+            self.assertEqual(res["tag"], "v99.0.0")
             self.assertEqual(ec.validate_repo_versions(root), [])
             updated_cl = cl.read_text(encoding="utf-8")
-            self.assertIn("## [v0.8.2] - 2026-12-26", updated_cl)
-            self.assertIn("[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v0.8.2...HEAD", updated_cl)
-            self.assertIn("[v0.8.2]: https://github.com/Alioth1017/relay-box/compare/v0.8.1...v0.8.2", updated_cl)
-            self.assertIn("[v0.8.1]: https://github.com/Alioth1017/relay-box/compare/v0.8.0...v0.8.1", updated_cl)
+            self.assertIn("## [v99.0.0] - 2026-12-26", updated_cl)
+            self.assertIn("[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v99.0.0...HEAD", updated_cl)
+            self.assertIn(f"[v99.0.0]: https://github.com/Alioth1017/relay-box/compare/{cur_tag}...v99.0.0", updated_cl)
 
 
 if __name__ == "__main__":

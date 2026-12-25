@@ -149,6 +149,20 @@ def _ensure_db_initialized(db_path: Path) -> sqlite3.Connection | None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_sub_usage_month ON sub_usage (month_key)"
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sub_daily_usage (
+                sub_id TEXT NOT NULL,
+                day_key TEXT NOT NULL,
+                upload_bytes INTEGER NOT NULL DEFAULT 0,
+                download_bytes INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (sub_id, day_key)
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_sub_daily_day ON sub_daily_usage (day_key)"
+        )
         _chmod_db_sidecars(db_path)
         new_key = _db_key(db_path)
         if new_key is not None:
@@ -215,6 +229,8 @@ def _prune_old_rows(conn: sqlite3.Connection, now_ts: int, now_dt: datetime) -> 
         cutoff_month += 12
     cutoff_key = f"{cutoff_year:04d}-{cutoff_month:02d}"
     conn.execute("DELETE FROM sub_usage WHERE month_key < ?", (cutoff_key,))
+    cutoff_day_dt = datetime.fromtimestamp(now_ts - 90 * 86400, tz=timezone.utc)
+    conn.execute("DELETE FROM sub_daily_usage WHERE day_key < ?", (cutoff_day_dt.strftime("%Y-%m-%d"),))
 
 
 class TrafficCollector:
@@ -340,6 +356,7 @@ class TrafficCollector:
                     """,
                     (ts_int, up_bps, down_bps, active_conns, total_up, total_down),
                 )
+                day_key = now_dt.strftime("%Y-%m-%d")
                 for sub_id, (du, dd) in sub_deltas.items():
                     conn.execute(
                         """
@@ -351,6 +368,16 @@ class TrafficCollector:
                             updated_at = excluded.updated_at
                         """,
                         (sub_id, month, du, dd, updated_at),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO sub_daily_usage (sub_id, day_key, upload_bytes, download_bytes)
+                        VALUES (?, ?, ?, ?)
+                        ON CONFLICT(sub_id, day_key) DO UPDATE SET
+                            upload_bytes = upload_bytes + excluded.upload_bytes,
+                            download_bytes = download_bytes + excluded.download_bytes
+                        """,
+                        (sub_id, day_key, du, dd),
                     )
                 if should_prune:
                     _prune_old_rows(conn, ts_int, now_dt)
@@ -412,6 +439,52 @@ def get_recent_samples(data_dir: Path, limit: int = 30) -> list[dict[str, Any]]:
             _SAMPLES_CACHE.clear()
         _SAMPLES_CACHE[cache_key] = result
     return [dict(r) for r in result]
+
+
+def get_sub_daily_usage(
+    data_dir: Path,
+    sub_id: str | None = None,
+    days: int = 30,
+) -> list[dict[str, Any]]:
+    """Return chronological daily upload/download totals for the past `days` UTC days."""
+    conn = _connect_read_db(data_dir)
+    if conn is None:
+        return []
+    span = max(1, min(90, int(days)))
+    cutoff_dt = datetime.fromtimestamp(time.time() - (span - 1) * 86400, tz=timezone.utc)
+    cutoff_day = cutoff_dt.strftime("%Y-%m-%d")
+    try:
+        if sub_id and sub_id.strip():
+            rows = conn.execute(
+                """
+                SELECT day_key, upload_bytes, download_bytes
+                FROM sub_daily_usage
+                WHERE sub_id = ? AND day_key >= ?
+                ORDER BY day_key ASC
+                """,
+                (sub_id.strip(), cutoff_day),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT day_key, SUM(upload_bytes), SUM(download_bytes)
+                FROM sub_daily_usage
+                WHERE day_key >= ?
+                GROUP BY day_key
+                ORDER BY day_key ASC
+                """,
+                (cutoff_day,),
+            ).fetchall()
+    finally:
+        conn.close()
+    return [
+        {
+            "day": str(r[0]),
+            "upload_bytes": int(r[1] or 0),
+            "download_bytes": int(r[2] or 0),
+        }
+        for r in rows
+    ]
 
 
 def get_sub_month_usage(

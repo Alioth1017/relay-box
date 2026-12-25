@@ -26,7 +26,7 @@ from app.http_utils import (
 )
 from app.quota_store import METRICS_DB_FILENAME, current_month_key, get_all_sub_usage, parse_expires_at
 
-SUB_TOKEN_RE = re.compile(r"/sub/[^/\s?#]+")
+SUB_TOKEN_RE = re.compile(r"/(?:sub|portal)/[^/\s?#]+")
 _SUB_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _SAFE_FILENAME_RE = re.compile(r"[^a-zA-Z0-9_-]")
 MAX_CONCURRENT_REQUESTS = 64
@@ -358,6 +358,8 @@ class SubRegistryReloader:
         self._last_check = 0.0
         self._last_sig: tuple[int, int, int] | None = None
         self._routes: list[tuple[str, Path, str, str, str, int, int, str]] = []
+        self._portal_enabled: bool = False
+        self._portal_routes: list[tuple[str, dict[str, object]]] = []
         self.refresh(force=True)
 
     def refresh(self, *, force: bool = False) -> list[tuple[str, Path, str, str, str, int, int, str]]:
@@ -379,31 +381,62 @@ class SubRegistryReloader:
             try:
                 pub = json.loads(self.public_inbound_path.read_text(encoding="utf-8"))
                 routes: list[tuple[str, Path, str, str, str, int, int, str]] = []
+                portal_routes: list[tuple[str, dict[str, object]]] = []
+                portal_enabled = bool(pub.get("portal_enabled", False))
                 default_tok = str(pub.get("sub_token") or "").strip()
                 if default_tok:
                     safe_id, p_title, total_b, exp_ts = _precompute_route_meta("default", "relay-box", "", 0.0)
                     routes.append((f"/sub/{default_tok}", self.data_dir, "default", safe_id, p_title, total_b, exp_ts, "relay-box"))
+                    portal_routes.append((
+                        f"/portal/{default_tok}",
+                        {
+                            "sub_id": "default",
+                            "token": default_tok,
+                            "name": "relay-box",
+                            "enabled": True,
+                            "disabled_reason": "",
+                            "expires_at": "",
+                            "limit_bytes": 0,
+                        },
+                    ))
                 subs_root = self.data_dir / "subs"
                 subs_root_resolved = subs_root.resolve()
                 for sub in pub.get("subscriptions") or []:
-                    if not isinstance(sub, dict) or not sub.get("enabled", True):
+                    if not isinstance(sub, dict):
                         continue
                     sub_id = str(sub.get("id") or "").strip()
                     tok = str(sub.get("token") or "").strip()
                     display_name = str(sub.get("name") or sub_id).strip() or sub_id
                     expires_at = str(sub.get("expires_at") or "").strip()
+                    enabled = bool(sub.get("enabled", True))
+                    disabled_reason = str(sub.get("disabled_reason") or "").strip()
                     try:
                         limit_gb = max(0.0, float(sub.get("traffic_limit_gb") or 0.0))
                     except (TypeError, ValueError):
                         limit_gb = 0.0
                     if sub_id and tok and _SUB_ID_RE.match(sub_id):
-                        candidate_dir = subs_root / sub_id
-                        if candidate_dir.resolve().parent == subs_root_resolved:
-                            safe_id, p_title, total_b, exp_ts = _precompute_route_meta(
-                                sub_id, display_name, expires_at, limit_gb
-                            )
-                            routes.append((f"/sub/{tok}", candidate_dir, sub_id, safe_id, p_title, total_b, exp_ts, display_name))
+                        portal_routes.append((
+                            f"/portal/{tok}",
+                            {
+                                "sub_id": sub_id,
+                                "token": tok,
+                                "name": display_name,
+                                "enabled": enabled,
+                                "disabled_reason": disabled_reason,
+                                "expires_at": expires_at,
+                                "limit_bytes": int(limit_gb * 1024 * 1024 * 1024) if limit_gb > 0 else 0,
+                            },
+                        ))
+                        if enabled:
+                            candidate_dir = subs_root / sub_id
+                            if candidate_dir.resolve().parent == subs_root_resolved:
+                                safe_id, p_title, total_b, exp_ts = _precompute_route_meta(
+                                    sub_id, display_name, expires_at, limit_gb
+                                )
+                                routes.append((f"/sub/{tok}", candidate_dir, sub_id, safe_id, p_title, total_b, exp_ts, display_name))
                 self._routes = routes
+                self._portal_enabled = portal_enabled
+                self._portal_routes = portal_routes
                 self._last_sig = sig
             except Exception as exc:
                 print(
@@ -424,6 +457,16 @@ class SubRegistryReloader:
     def resolve(self, req_path: str) -> Path | None:
         entry = self.resolve_entry(req_path)
         return entry[0] if entry is not None else None
+
+    def resolve_portal(self, req_path: str) -> dict[str, object] | None:
+        self.refresh(force=False)
+        if not self._portal_enabled:
+            return None
+        matched: dict[str, object] | None = None
+        for expected_path, meta in self._portal_routes:
+            if hmac.compare_digest(req_path, expected_path):
+                matched = meta
+        return matched
 
 
 def make_handler(
@@ -486,6 +529,59 @@ def make_handler(
                 return
             parsed = urlsplit(self.path)
             req_path = parsed.path
+            if registry_reloader is not None and req_path.startswith("/portal/"):
+                portal_meta = registry_reloader.resolve_portal(req_path)
+                if portal_meta is None:
+                    self.send_response(404)
+                    self._security_headers()
+                    self.send_header("Content-Length", "0")
+                    if self.close_connection:
+                        self.send_header("Connection", "close")
+                    self.end_headers()
+                    return
+                from app.portal import render_portal_html
+
+                q_lang = ""
+                if parsed.query:
+                    vals = parse_qs(parsed.query).get("lang", [])
+                    q_lang = (vals[0] if vals else "").strip().lower()
+                if not q_lang:
+                    q_lang = str(self.headers.get("Accept-Language") or "en").split(",", 1)[0]
+                up_b, down_b = usage_cache.get(str(portal_meta["sub_id"]))
+                scheme = "https" if isinstance(self.connection, ssl.SSLSocket) else "http"
+                host_hdr = str(self.headers.get("Host") or "127.0.0.1").strip()
+                base_sub_url = f"{scheme}://{host_hdr}/sub/{portal_meta['token']}"
+                html_bytes = render_portal_html(
+                    name=str(portal_meta["name"]),
+                    enabled=bool(portal_meta["enabled"]),
+                    disabled_reason=str(portal_meta["disabled_reason"]),
+                    upload_bytes=up_b,
+                    download_bytes=down_b,
+                    limit_bytes=int(portal_meta["limit_bytes"]),
+                    expires_at=str(portal_meta["expires_at"]),
+                    base_sub_url=base_sub_url,
+                    lang=q_lang,
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header(
+                    "Content-Security-Policy",
+                    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; frame-ancestors 'none'",
+                )
+                if isinstance(self.connection, ssl.SSLSocket):
+                    self.send_header("Strict-Transport-Security", "max-age=31536000")
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(html_bytes)))
+                if self.close_connection:
+                    self.send_header("Connection", "close")
+                self.end_headers()
+                if send_body:
+                    self.wfile.write(html_bytes)
+                return
+
             entry: tuple[Path, str, str, str, int, int, str] | None = None
             if registry_reloader is not None:
                 entry = registry_reloader.resolve_entry(req_path)
@@ -580,7 +676,12 @@ def make_handler(
             addr = self.address_string()
             if raw_path:
                 req_path = urlsplit(raw_path).path
-                safe_path = "/sub/<redacted>" if req_path.startswith("/sub/") else req_path
+                if req_path.startswith("/sub/"):
+                    safe_path = "/sub/<redacted>"
+                elif req_path.startswith("/portal/"):
+                    safe_path = "/portal/<redacted>"
+                else:
+                    safe_path = req_path
                 cmd = getattr(self, "command", "-")
                 status = args[1] if len(args) > 1 else "-"
                 sys.stdout.write(f"[sub_server] {addr} {cmd} {safe_path} -> {status}\n")

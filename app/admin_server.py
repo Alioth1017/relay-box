@@ -72,6 +72,12 @@ from app.admin_auth import (
     verify_password,
     verify_session,
 )
+from app.audit_log import list_audit_events, record_audit_event
+from app.backup_sync import (
+    get_backup_sync_public_config,
+    push_encrypted_backup,
+    save_backup_sync_config,
+)
 from app.builder import (
     SUB_ID_RE,
     generate_hy2_password,
@@ -84,11 +90,13 @@ from app.builder import (
     write_secure_file,
 )
 from app.clash_client import (
+    close_connection as clash_close_connection,
     extract_region_selectors,
     get_connections as clash_get_connections,
     get_proxies as clash_get_proxies,
     measure_delay as clash_measure_delay,
     select_proxy as clash_select_proxy,
+    summarize_connections as clash_summarize_connections,
 )
 from app.cli import run_doctor_checks
 from app.dns_providers import get_dns_status_payload, save_dns_credentials
@@ -102,6 +110,12 @@ from app.notifier import (
 )
 from app.http_utils import PooledHTTPServer, set_tcp_nodelay
 from app.parsers import parse_subscription
+from app.prometheus_metrics import (
+    load_or_create_metrics_token,
+    render_prometheus_metrics,
+    rotate_metrics_token,
+    verify_metrics_token,
+)
 from app.rulesets import BUILTIN_RULE_SETS
 from app.quota_store import (
     METRICS_DB_FILENAME,
@@ -109,8 +123,16 @@ from app.quota_store import (
     current_month_key,
     get_all_sub_usage,
     get_recent_samples,
+    get_sub_daily_usage,
     normalize_expires_at,
     normalize_traffic_limit_gb,
+)
+from app.totp import (
+    disable_totp,
+    enable_totp,
+    get_totp_status,
+    start_totp_setup,
+    verify_totp_or_recovery,
 )
 from app.settings import (
     DEFAULT_EXCLUDE_REGEX,
@@ -144,6 +166,7 @@ _SUB_TOKEN_VALUE_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
 _SHORT_ID_RE = re.compile(r"^[0-9a-fA-F]{1,16}$")
 _SUB_ITEM_PATH_RE = re.compile(r"^/api/subscriptions/([A-Za-z0-9_-]+)$")
 _SUB_ROTATE_PATH_RE = re.compile(r"^/api/subscriptions/([A-Za-z0-9_-]+)/rotate$")
+_CONN_ITEM_PATH_RE = re.compile(r"^/api/connections/([^/]+)$")
 _STATIC_CACHE = StaticAssetCache(WEB_DIR)
 _ALLOWED_DISABLED_REASONS = frozenset({"", "expired", "quota_exceeded"})
 
@@ -240,6 +263,7 @@ class AdminState:
         self.session_secret = str(creds["session_secret"])
         self.rate_limiter = LoginRateLimiter(state_path=data_dir / ADMIN_LOCKOUT_FILE)
         self.mutation_lock = threading.Lock()
+        self.sse_sem = threading.BoundedSemaphore(4)
         self.collector = TrafficCollector()
         self.health_guard = HealthGuard()
         self.cache_lock = threading.Lock()
@@ -558,6 +582,9 @@ def make_admin_handler(state: AdminState):
                 return
             parsed = urlsplit(self.path)
             path = parsed.path
+            if path == "/metrics":
+                self._handle_prometheus_metrics()
+                return
             if not path.startswith("/api/"):
                 self._serve_static(path)
                 return
@@ -615,8 +642,22 @@ def make_admin_handler(state: AdminState):
                     self._handle_get_notifications()
                 elif path == "/api/telemetry":
                     self._handle_get_telemetry()
+                elif path == "/api/telemetry/daily":
+                    self._handle_get_telemetry_daily(parse_qs(parsed.query))
+                elif path == "/api/connections":
+                    self._handle_get_connections(parse_qs(parsed.query))
+                elif path == "/api/audit":
+                    self._handle_get_audit(parse_qs(parsed.query))
+                elif path == "/api/metrics/config":
+                    self._handle_get_metrics_config()
+                elif path == "/api/2fa/status":
+                    self._send_json(200, get_totp_status(state.data_dir))
+                elif path == "/api/backup/sync":
+                    self._send_json(200, get_backup_sync_public_config(state.data_dir))
                 elif path == "/api/logs":
                     self._handle_get_logs(parse_qs(parsed.query))
+                elif path == "/api/logs/stream":
+                    self._handle_logs_stream()
                 elif path == "/api/version":
                     self._handle_get_version(parse_qs(parsed.query))
                 elif path == "/api/config/preview":
@@ -678,6 +719,16 @@ def make_admin_handler(state: AdminState):
                     self._handle_reload()
                 elif path == "/api/backup/restore":
                     self._handle_backup_restore()
+                elif path == "/api/backup/sync/now":
+                    self._handle_backup_sync_now()
+                elif path == "/api/metrics/rotate":
+                    self._handle_rotate_metrics_token()
+                elif path == "/api/2fa/setup":
+                    self._handle_2fa_setup()
+                elif path == "/api/2fa/enable":
+                    self._handle_2fa_enable()
+                elif path == "/api/2fa/disable":
+                    self._handle_2fa_disable()
                 elif path == "/api/subscriptions":
                     self._handle_create_subscription()
                 elif (m := _SUB_ROTATE_PATH_RE.match(path)) is not None:
@@ -722,6 +773,8 @@ def make_admin_handler(state: AdminState):
                     self._handle_put_notifications()
                 elif path == "/api/proxies/select":
                     self._handle_proxies_select()
+                elif path == "/api/backup/sync":
+                    self._handle_put_backup_sync()
                 elif (m := _SUB_ITEM_PATH_RE.match(path)) is not None:
                     self._handle_update_subscription(m.group(1))
                 else:
@@ -746,6 +799,8 @@ def make_admin_handler(state: AdminState):
             try:
                 if (m := _SUB_ITEM_PATH_RE.match(path)) is not None:
                     self._handle_delete_subscription(m.group(1))
+                elif (mc := _CONN_ITEM_PATH_RE.match(path)) is not None:
+                    self._handle_close_connection(unquote(mc.group(1)))
                 else:
                     self._send_json(404, {"error": f"Unknown API endpoint: {path}"})
             except FileNotFoundError as exc:
@@ -811,6 +866,17 @@ def make_admin_handler(state: AdminState):
                     self._send_rate_limited(retry_after, scope)
                     return
                 ok = verify_password(state.data_dir, password, _acquire_slot=False)
+                totp_status = get_totp_status(state.data_dir)
+                totp_code_in = str(body.get("totp_code") or "").strip()
+                if ok and totp_status["enabled"]:
+                    if not totp_code_in:
+                        self._send_json(
+                            200,
+                            {"authenticated": False, "totp_required": True},
+                            compress=False,
+                        )
+                        return
+                    ok = verify_totp_or_recovery(state.data_dir, totp_code_in)
                 if ok:
                     state.rate_limiter.record_success(client_ip)
                 else:
@@ -867,6 +933,7 @@ def make_admin_handler(state: AdminState):
                     )
                 return
             cookie_val, csrf_token = issue_session(state.session_secret, SESSION_TTL_SECONDS)
+            record_audit_event(state.data_dir, "login", client_ip, "Web Admin sign-in")
             cookie_header = (
                 f"{SESSION_COOKIE_NAME}={cookie_val}; HttpOnly; SameSite=Strict; "
                 f"Path=/; Max-Age={SESSION_TTL_SECONDS}"
@@ -900,6 +967,7 @@ def make_admin_handler(state: AdminState):
                     )
                     return
                 state.revoke_session_token(cookie_val)
+                record_audit_event(state.data_dir, "logout", self.client_address[0], "Web Admin sign-out")
             try:
                 self._read_json_body()
             except Exception:
@@ -1482,6 +1550,11 @@ def make_admin_handler(state: AdminState):
             usage: dict[str, int] | None = None,
         ) -> dict[str, Any]:
             base_url = f"{scheme}://{format_url_host(pub['domain'])}:{pub['sub_port']}/sub/{token}"
+            portal_url = (
+                f"{scheme}://{format_url_host(pub['domain'])}:{pub['sub_port']}/portal/{token}"
+                if bool(pub.get("portal_enabled", False))
+                else ""
+            )
             urls = {
                 "v2rayn": base_url,
                 "clash": f"{base_url}?format=clash",
@@ -1503,6 +1576,7 @@ def make_admin_handler(state: AdminState):
                 "traffic_limit_gb": traffic_limit_gb,
                 "disabled_reason": disabled_reason,
                 "usage": usage or {"upload_bytes": 0, "download_bytes": 0, "total_bytes": 0},
+                "portal_url": portal_url,
                 "urls": urls,
                 "qr_svgs": qr_svgs,
             }
@@ -2705,6 +2779,7 @@ def make_admin_handler(state: AdminState):
                 return
             state.session_secret = new_secret
             cookie_val, csrf_token = issue_session(state.session_secret, SESSION_TTL_SECONDS)
+            record_audit_event(state.data_dir, "login", client_ip, "Web Admin sign-in")
             cookie_header = (
                 f"{SESSION_COOKIE_NAME}={cookie_val}; HttpOnly; SameSite=Strict; "
                 f"Path=/; Max-Age={SESSION_TTL_SECONDS}"
@@ -2795,12 +2870,12 @@ def make_admin_handler(state: AdminState):
             signaled = _signal_supervisor(signum)
             self._send_json(200, {"ok": True, "full": full, "signaled": signaled})
 
-        def _handle_backup(self) -> None:
+        def _build_backup_snapshot(self) -> dict[str, Any]:
             settings_path = state.data_dir / "settings.json"
             auth_path = state.data_dir / "auth.json"
             pub_path = state.data_dir / "public_inbound.json"
             tls_st = load_tls_state(state.data_dir)
-            payload: dict[str, Any] = {
+            return {
                 "schema_version": 1,
                 "exported_at": datetime.now(timezone.utc)
                 .isoformat(timespec="seconds")
@@ -2831,6 +2906,9 @@ def make_admin_handler(state: AdminState):
                     "acme_email": str(tls_st.get("acme_email") or ""),
                 },
             }
+
+        def _handle_backup(self) -> None:
+            payload = self._build_backup_snapshot()
             self._send_json(
                 200,
                 payload,
@@ -2839,6 +2917,220 @@ def make_admin_handler(state: AdminState):
                 ],
                 compress=False,
             )
+
+        def _handle_get_telemetry_daily(self, qs: dict[str, list[str]]) -> None:
+            sub_id = str((qs.get("sub_id") or [""])[0]).strip()
+            try:
+                days = int((qs.get("days") or ["30"])[0])
+            except ValueError:
+                days = 30
+            days = max(1, min(90, days))
+            series = get_sub_daily_usage(state.data_dir, sub_id=sub_id or None, days=days)
+            self._send_json(200, {"sub_id": sub_id, "days": days, "series": series})
+
+        def _handle_get_connections(self, qs: dict[str, list[str]]) -> None:
+            query = str((qs.get("q") or [""])[0]).strip().lower()
+            sub_filter = str((qs.get("sub_id") or [""])[0]).strip()
+            try:
+                c_port, c_secret, _ = self._get_clash_api_conn()
+            except Exception:
+                c_port, c_secret = (0, "")
+            if c_port <= 0 or state.is_setup_mode():
+                self._send_json(200, {"available": False, "connections": []})
+                return
+            try:
+                raw_conns = clash_get_connections(c_port, c_secret)
+                rows = clash_summarize_connections(raw_conns, limit=200)
+                if sub_filter:
+                    rows = [r for r in rows if r["sub_id"] == sub_filter]
+                if query:
+                    rows = [
+                        r
+                        for r in rows
+                        if query in r["host"].lower()
+                        or query in r["sub_id"].lower()
+                        or query in " ".join(r["chains"]).lower()
+                    ]
+                self._send_json(200, {"available": True, "connections": rows})
+            except Exception:
+                self._send_json(200, {"available": False, "connections": []})
+
+        def _handle_close_connection(self, conn_id: str) -> None:
+            c_port, c_secret, _ = self._get_clash_api_conn()
+            if c_port <= 0:
+                raise ValueError(
+                    self._msg(
+                        "内部 clash_api 已禁用（clash_api_port=0）",
+                        "Internal clash_api is disabled (clash_api_port=0)",
+                    )
+                )
+            clash_close_connection(c_port, c_secret, conn_id)
+            record_audit_event(state.data_dir, "connection_close", self.client_address[0], f"closed {conn_id}")
+            self._send_json(200, {"ok": True, "id": conn_id})
+
+        def _handle_get_audit(self, qs: dict[str, list[str]]) -> None:
+            action = str((qs.get("action") or [""])[0]).strip()
+            try:
+                limit = int((qs.get("limit") or ["100"])[0])
+            except ValueError:
+                limit = 100
+            self._send_json(200, {"events": list_audit_events(state.data_dir, action=action, limit=limit)})
+
+        def _is_metrics_enabled(self) -> bool:
+            sp = state.data_dir / "settings.json"
+            if not sp.is_file():
+                return False
+            try:
+                return bool(load_settings(sp).get("metrics_enabled", False))
+            except Exception:
+                return False
+
+        def _handle_prometheus_metrics(self) -> None:
+            if not self._is_metrics_enabled():
+                self._send_json(404, {"error": "Metrics endpoint disabled"}, compress=False)
+                return
+            auth_hdr = self.headers.get("Authorization", "")
+            if not verify_metrics_token(state.data_dir, auth_hdr):
+                self._send_json(
+                    401,
+                    {"error": "Unauthorized"},
+                    extra_headers=[("WWW-Authenticate", "Bearer")],
+                    compress=False,
+                )
+                return
+            clash_state = None
+            try:
+                c_port, c_secret, _ = self._get_clash_api_conn()
+                if c_port > 0:
+                    snap = clash_get_connections(c_port, c_secret)
+                    clash_state = state.collector.compute_live_rates(snap)
+            except Exception:
+                pass
+            text = render_prometheus_metrics(state.data_dir, clash_state=clash_state).encode("utf-8")
+            self.send_response(200)
+            self._security_headers()
+            self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(text)))
+            if self.close_connection:
+                self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(text)
+
+        def _handle_get_metrics_config(self) -> None:
+            self._send_json(
+                200,
+                {
+                    "enabled": self._is_metrics_enabled(),
+                    "token": load_or_create_metrics_token(state.data_dir),
+                },
+                compress=False,
+            )
+
+        def _handle_rotate_metrics_token(self) -> None:
+            self._drain_optional_body()
+            tok = rotate_metrics_token(state.data_dir)
+            record_audit_event(state.data_dir, "metrics_token_rotate", self.client_address[0], "Rotated /metrics bearer token")
+            self._send_json(200, {"ok": True, "token": tok}, compress=False)
+
+        def _drain_optional_body(self) -> None:
+            try:
+                self._read_json_body()
+            except Exception:
+                pass
+
+        def _handle_2fa_setup(self) -> None:
+            self._drain_optional_body()
+            setup = start_totp_setup(state.data_dir)
+            qr_svg = _make_qr_svg(setup["otpauth_uri"])
+            self._send_json(200, {**setup, "qr_svg": qr_svg}, compress=False)
+
+        def _handle_2fa_enable(self) -> None:
+            body = self._read_json_body()
+            code = str(body.get("code") or "").strip()
+            recovery_codes = enable_totp(state.data_dir, code)
+            record_audit_event(state.data_dir, "2fa_enable", self.client_address[0], "Enabled TOTP 2FA")
+            self._send_json(200, {"ok": True, "recovery_codes": recovery_codes}, compress=False)
+
+        def _handle_2fa_disable(self) -> None:
+            body = self._read_json_body()
+            cur_pw = str(body.get("password") or "")
+            if not verify_password(state.data_dir, cur_pw):
+                raise PermissionError(self._msg("当前密码错误", "Current password is incorrect"))
+            disable_totp(state.data_dir)
+            record_audit_event(state.data_dir, "2fa_disable", self.client_address[0], "Disabled TOTP 2FA")
+            self._send_json(200, {"ok": True})
+
+        def _handle_put_backup_sync(self) -> None:
+            body = self._read_json_body()
+            saved = save_backup_sync_config(state.data_dir, body)
+            record_audit_event(
+                state.data_dir,
+                "backup_sync_update",
+                self.client_address[0],
+                f"target={saved['target']} enabled={saved['enabled']}",
+            )
+            self._send_json(200, saved)
+
+        def _handle_backup_sync_now(self) -> None:
+            self._drain_optional_body()
+            res = push_encrypted_backup(state.data_dir, self._build_backup_snapshot())
+            record_audit_event(
+                state.data_dir,
+                "backup_sync_push",
+                self.client_address[0],
+                f"target={res['target']} bytes={res['bytes']}",
+            )
+            self._send_json(200, res)
+
+        def _handle_logs_stream(self) -> None:
+            if not state.sse_sem.acquire(blocking=False):
+                self._send_json(
+                    429,
+                    {"error": self._msg("实时日志连接数已达上限", "Too many active log streams")},
+                    compress=False,
+                )
+                return
+            self.close_connection = True
+            try:
+                self.send_response(200)
+                self._security_headers()
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache, no-store")
+                self.send_header("Connection", "close")
+                self.send_header("X-Accel-Buffering", "no")
+                self.end_headers()
+                log_file = get_log_file()
+                offset = 0
+                if log_file.is_file():
+                    offset = log_file.stat().st_size
+                deadline = time.monotonic() + 300.0
+                last_ping = time.monotonic()
+                while time.monotonic() < deadline:
+                    sent = False
+                    if log_file.is_file():
+                        size = log_file.stat().st_size
+                        if size < offset:
+                            offset = 0
+                        if size > offset:
+                            with open(log_file, "rb") as fh:
+                                fh.seek(offset, os.SEEK_SET)
+                                chunk = fh.read(min(65536, size - offset))
+                                offset += len(chunk)
+                            for line in chunk.decode("utf-8", errors="replace").splitlines():
+                                payload = json.dumps({"line": _redact(line)}, ensure_ascii=False)
+                                self.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
+                                sent = True
+                            self.wfile.flush()
+                    if not sent and (time.monotonic() - last_ping) >= 15.0:
+                        self.wfile.write(b": keepalive\n\n")
+                        self.wfile.flush()
+                        last_ping = time.monotonic()
+                    time.sleep(0.5)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, OSError):
+                pass
+            finally:
+                state.sse_sem.release()
 
         def _handle_backup_restore(self) -> None:
             body = self._read_json_body()
