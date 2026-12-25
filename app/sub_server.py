@@ -621,7 +621,7 @@ def make_handler(
                     f"upload={up_bytes}; download={down_bytes}; total={total_bytes}; expire={expire_ts}"
                 )
                 use_gzip = gz_payload is not None and accepts_gzip(self.headers.get("Accept-Encoding"))
-                etag_raw = f"{payload_digest}|{userinfo_val}|{display_name}".encode("utf-8")
+                etag_raw = f"{payload_digest}|{userinfo_val}|{display_name}".encode()
                 etag_base = hashlib.sha256(etag_raw).hexdigest()[:16]
                 etag = f'"{etag_base}-gz"' if use_gzip else f'"{etag_base}"'
                 if etag_matches(self.headers.get("If-None-Match"), etag):

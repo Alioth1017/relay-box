@@ -133,7 +133,7 @@ def validate_custom_ruleset_url(url: str, label: str = "rule_sets.url") -> str:
         raise ValueError(f"{label} must include a valid hostname")
 
     path_lower = parsed.path.lower()
-    if not (path_lower.endswith(".srs") or path_lower.endswith(".json")):
+    if not path_lower.endswith((".srs", ".json")):
         raise ValueError(f"{label} path must end with .srs or .json")
 
     host_lower = parsed.hostname.lower().rstrip(".")

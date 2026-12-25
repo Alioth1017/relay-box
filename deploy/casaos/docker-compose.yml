@@ -1,0 +1,47 @@
+name: relay-box
+services:
+  relay-box:
+    image: ghcr.io/alioth1017/relay-box:latest
+    container_name: relay-box
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - RELAY_DATA_DIR=/data
+      - SING_BOX_BIN=/usr/local/bin/sing-box
+      - UPDATE_CHECK_ENABLED=true
+      - ADMIN_ENABLED=true
+      - ADMIN_PORT=20890
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+    volumes:
+      - /DATA/AppData/relay-box/data:/data
+    ports:
+      - target: 20820
+        published: "20820"
+        protocol: tcp
+      - target: 20880
+        published: "20880"
+        protocol: tcp
+      - target: 20890
+        published: "20890"
+        host_ip: 127.0.0.1
+        protocol: tcp
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: relay-box
+  description:
+    en_us: Self-hosted multi-region sing-box relay & subscription hub with Web Admin UI, DNS-01 HTTPS, auto-failover, and quotas.
+  tagline:
+    en_us: Multi-region sing-box relay & subscription hub
+  developer: Alioth1017
+  author: Alioth1017
+  icon: https://raw.githubusercontent.com/Alioth1017/relay-box/main/assets/icon.svg
+  category: Network
+  port_map: "20890"
+  title:
+    en_us: relay-box

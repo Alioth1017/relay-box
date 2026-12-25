@@ -1490,7 +1490,7 @@ def sync_once(
                         allowed_file_root=data_dir,
                     )
                     nodes = parse_subscription(raw_text, source_url=url)
-                    return (url, nodes if nodes else None)
+                    return (url, nodes or None)
                 except Exception:
                     return (url, None)
 

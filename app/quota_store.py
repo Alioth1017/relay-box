@@ -8,7 +8,7 @@ import re
 import sqlite3
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -42,12 +42,12 @@ def _stat_sig(path: Path) -> tuple[int, int, int] | None:
 
 
 def current_month_key(now: datetime | None = None) -> str:
-    dt = now or datetime.now(timezone.utc)
+    dt = now or datetime.now(UTC)
     return dt.strftime("%Y-%m")
 
 
 def _iso_utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def parse_expires_at(value: Any) -> datetime | None:
@@ -64,8 +64,8 @@ def parse_expires_at(value: Any) -> datetime | None:
     except ValueError as exc:
         raise ValueError(f"Invalid expires_at timestamp: {value!r}") from exc
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 def normalize_expires_at(value: Any) -> str:
@@ -229,7 +229,7 @@ def _prune_old_rows(conn: sqlite3.Connection, now_ts: int, now_dt: datetime) -> 
         cutoff_month += 12
     cutoff_key = f"{cutoff_year:04d}-{cutoff_month:02d}"
     conn.execute("DELETE FROM sub_usage WHERE month_key < ?", (cutoff_key,))
-    cutoff_day_dt = datetime.fromtimestamp(now_ts - 90 * 86400, tz=timezone.utc)
+    cutoff_day_dt = datetime.fromtimestamp(now_ts - 90 * 86400, tz=UTC)
     conn.execute("DELETE FROM sub_daily_usage WHERE day_key < ?", (cutoff_day_dt.strftime("%Y-%m-%d"),))
 
 
@@ -264,8 +264,8 @@ class TrafficCollector:
                 dt = max(1.0, ts_float - self._last_sample_ts)
                 d_up = total_up - self._last_total_up if total_up >= self._last_total_up else total_up
                 d_down = total_down - self._last_total_down if total_down >= self._last_total_down else total_down
-                up_bps = max(0, int(round(d_up / dt)))
-                down_bps = max(0, int(round(d_down / dt)))
+                up_bps = max(0, round(d_up / dt))
+                down_bps = max(0, round(d_down / dt))
             self._last_sample_ts = ts_float
             self._last_total_up = total_up
             self._last_total_down = total_down
@@ -287,7 +287,7 @@ class TrafficCollector:
     ) -> dict[str, Any]:
         ts_float = now_ts if now_ts is not None else time.time()
         ts_int = int(ts_float)
-        now_dt = datetime.fromtimestamp(ts_float, tz=timezone.utc)
+        now_dt = datetime.fromtimestamp(ts_float, tz=UTC)
         month = current_month_key(now_dt)
 
         total_up = max(0, int(conn_payload.get("uploadTotal") or 0))
@@ -306,8 +306,8 @@ class TrafficCollector:
                 dt = max(1.0, ts_float - self._last_sample_ts)
                 d_up = total_up - self._last_total_up if total_up >= self._last_total_up else total_up
                 d_down = total_down - self._last_total_down if total_down >= self._last_total_down else total_down
-                up_bps = max(0, int(round(d_up / dt)))
-                down_bps = max(0, int(round(d_down / dt)))
+                up_bps = max(0, round(d_up / dt))
+                down_bps = max(0, round(d_down / dt))
             self._last_sample_ts = ts_float
             self._last_total_up = total_up
             self._last_total_down = total_down
@@ -451,7 +451,7 @@ def get_sub_daily_usage(
     if conn is None:
         return []
     span = max(1, min(90, int(days)))
-    cutoff_dt = datetime.fromtimestamp(time.time() - (span - 1) * 86400, tz=timezone.utc)
+    cutoff_dt = datetime.fromtimestamp(time.time() - (span - 1) * 86400, tz=UTC)
     cutoff_day = cutoff_dt.strftime("%Y-%m-%d")
     try:
         if sub_id and sub_id.strip():
@@ -645,7 +645,7 @@ def enforce_subscription_governance(
     pub_path = data_dir / "public_inbound.json"
     if not pub_path.is_file():
         return []
-    now_dt = now or datetime.now(timezone.utc)
+    now_dt = now or datetime.now(UTC)
     mk = current_month_key(now_dt)
 
     # Lock-free pre-check avoids acquiring sync_lock when no subscription is due for pausing.

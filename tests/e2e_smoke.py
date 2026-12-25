@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""Isolated live-container E2E smoke test for relay-box (stdlib only)."""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import http.client
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from pathlib import Path
+
+ADMIN_PASSWORD = "SmokeTestPass123!"
+
+
+def _pick_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _wait_healthcheck(container_name: str, timeout_s: float = 25.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        proc = subprocess.run(
+            ["docker", "exec", container_name, "relay-cli", "healthcheck"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        if proc.returncode == 0:
+            return
+        time.sleep(0.5)
+    logs = subprocess.run(
+        ["docker", "logs", "--tail", "40", container_name],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    raise RuntimeError(f"healthcheck timed out after {timeout_s}s\n{logs.stdout}\n{logs.stderr}")
+
+
+def _http_req(
+    host: str,
+    port: int,
+    method: str,
+    path: str,
+    *,
+    body: str | None = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, bytes, dict[str, str]]:
+    conn = http.client.HTTPConnection(host, port, timeout=10)
+    try:
+        conn.request(method, path, body=body, headers=headers or {})
+        resp = conn.getresponse()
+        raw = resp.read()
+        hdrs = {k.lower(): v for k, v in resp.getheaders()}
+        return int(resp.status), raw, hdrs
+    finally:
+        conn.close()
+
+
+def run_smoke(image: str) -> None:
+    admin_port = _pick_free_port()
+    sub_port = _pick_free_port()
+    while sub_port == admin_port:
+        sub_port = _pick_free_port()
+    container_name = f"rb-smoke-{uuid.uuid4().hex[:8]}"
+    tmp_dir = Path(tempfile.mkdtemp(prefix="rb-smoke-data-"))
+    os.chmod(tmp_dir, 0o700)
+
+    try:
+        # 1. Start hardened isolated container in Setup Mode
+        subprocess.run(
+            [
+                "docker",
+                "run",
+                "-d",
+                "--name",
+                container_name,
+                "--cap-drop=ALL",
+                "--security-opt",
+                "no-new-privileges:true",
+                "-e",
+                f"ADMIN_PASSWORD={ADMIN_PASSWORD}",
+                "-e",
+                "UPDATE_CHECK_ENABLED=false",
+                "-e",
+                "ADMIN_HOST=0.0.0.0",
+                "-v",
+                f"{tmp_dir}:/data",
+                "-p",
+                f"127.0.0.1:{admin_port}:20890",
+                "-p",
+                f"127.0.0.1:{sub_port}:20880",
+                image,
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+
+        # 2. Setup Mode healthcheck
+        _wait_healthcheck(container_name, timeout_s=25.0)
+        print("[smoke] Setup Mode healthcheck OK")
+
+        # 3. Security guards: DNS rebinding (421) + cross-origin login (403)
+        st_reb, _, _ = _http_req(
+            "127.0.0.1", admin_port, "GET", "/api/me", headers={"Host": "evil.example.com"}
+        )
+        assert st_reb == 421, f"expected 421 for disallowed Host, got {st_reb}"
+        st_csrf, _, _ = _http_req(
+            "127.0.0.1",
+            admin_port,
+            "POST",
+            "/api/login",
+            body=json.dumps({"password": ADMIN_PASSWORD}),
+            headers={"Content-Type": "application/json", "Origin": "https://evil.example.com"},
+        )
+        assert st_csrf == 403, f"expected 403 for cross-origin login, got {st_csrf}"
+        print("[smoke] Security guards (Host 421 / Origin 403) OK")
+
+        # 4. Login and verify hardened headers
+        st_login, raw_login, h_login = _http_req(
+            "127.0.0.1",
+            admin_port,
+            "POST",
+            "/api/login",
+            body=json.dumps({"password": ADMIN_PASSWORD}),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_login == 200, (st_login, raw_login)
+        login_data = json.loads(raw_login.decode("utf-8"))
+        assert login_data.get("authenticated") is True
+        assert "frame-ancestors 'none'" in h_login.get("content-security-policy", "")
+        assert h_login.get("permissions-policy")
+        cookie = h_login["set-cookie"].split(";", 1)[0]
+        csrf = login_data["csrf_token"]
+        auth_hdr = {"Cookie": cookie, "X-CSRF-Token": csrf, "Content-Type": "application/json"}
+
+        # 5. Exit Setup Mode via PUT /api/settings (2 regions, metrics + portal + failover enabled)
+        (tmp_dir / "up.txt").write_text(
+            "anytls://p1@192.0.2.10:443?sni=a.example.com#US-1\n"
+            "anytls://p2@192.0.2.20:443?sni=b.example.com#JP-1\n",
+            encoding="utf-8",
+        )
+        settings = {
+            "domain": "127.0.0.1",
+            "sni": "www.apple.com",
+            "public_vless_port": 20820,
+            "sub_port": 20880,
+            "lan_auto_port": 20810,
+            "lan_auto_remark": "relay-auto",
+            "metrics_enabled": True,
+            "portal_enabled": True,
+            "failover_enabled": True,
+            "regions": [
+                {
+                    "tag": "us",
+                    "enabled": True,
+                    "remark": "relay-US",
+                    "lan_port": 20811,
+                    "sub_url": "file:///data/up.txt",
+                    "protocols": ["anytls"],
+                    "node_regex": "US-",
+                },
+                {
+                    "tag": "jp",
+                    "enabled": True,
+                    "remark": "relay-JP",
+                    "lan_port": 20812,
+                    "sub_url": "file:///data/up.txt",
+                    "protocols": ["anytls"],
+                    "node_regex": "JP-",
+                },
+            ],
+        }
+        st_put, raw_put, _ = _http_req(
+            "127.0.0.1",
+            admin_port,
+            "PUT",
+            "/api/settings",
+            body=json.dumps({"settings": settings}),
+            headers=auth_hdr,
+        )
+        assert st_put == 200, (st_put, raw_put)
+        assert json.loads(raw_put.decode("utf-8")).get("exited_setup_mode") is True
+
+        # 6. Active Mode healthcheck
+        _wait_healthcheck(container_name, timeout_s=25.0)
+        print("[smoke] Active Mode healthcheck OK")
+
+        # 7. Check core APIs, Prometheus /metrics, /sub gzip+ETag, and /portal
+        for ep in ("/api/status", "/api/export", "/api/telemetry", "/api/audit"):
+            st_e, _, _ = _http_req("127.0.0.1", admin_port, "GET", ep, headers={"Cookie": cookie})
+            assert st_e == 200, f"{ep} -> {st_e}"
+
+        _, raw_exp, _ = _http_req("127.0.0.1", admin_port, "GET", "/api/export", headers={"Cookie": cookie})
+        exp = json.loads(raw_exp.decode("utf-8"))
+        sub_url = exp["subscriptions"][0]["urls"]["v2rayn"]
+        sub_tok = sub_url.rsplit("/sub/", 1)[1].split("?", 1)[0]
+
+        st_mc, raw_mc, h_mc = _http_req(
+            "127.0.0.1", admin_port, "GET", "/api/metrics/config", headers={"Cookie": cookie}
+        )
+        assert st_mc == 200 and "content-encoding" not in h_mc
+        m_tok = json.loads(raw_mc.decode("utf-8"))["token"]
+        st_m, raw_m, _ = _http_req(
+            "127.0.0.1", admin_port, "GET", "/metrics", headers={"Authorization": f"Bearer {m_tok}"}
+        )
+        assert st_m == 200 and b"relay_box_up 1" in raw_m, (st_m, raw_m[:200])
+
+        st_sub, raw_sub, h_sub = _http_req(
+            "127.0.0.1",
+            sub_port,
+            "GET",
+            f"/sub/{sub_tok}?format=clash",
+            headers={"Accept-Encoding": "gzip"},
+        )
+        assert st_sub == 200, st_sub
+        assert h_sub.get("content-encoding") == "gzip"
+        assert h_sub.get("x-content-type-options") == "nosniff"
+        assert "proxies:" in gzip.decompress(raw_sub).decode("utf-8")
+        etag = h_sub["etag"]
+        st_304, _, _ = _http_req(
+            "127.0.0.1",
+            sub_port,
+            "GET",
+            f"/sub/{sub_tok}?format=clash",
+            headers={"Accept-Encoding": "gzip", "If-None-Match": etag},
+        )
+        assert st_304 == 304, st_304
+
+        st_p, raw_p, h_p = _http_req("127.0.0.1", sub_port, "GET", f"/portal/{sub_tok}?lang=en")
+        assert st_p == 200, st_p
+        assert "default-src 'none'" in h_p.get("content-security-policy", "")
+        assert b"Subscription Feeds" in raw_p
+        print("[smoke] APIs, /metrics, /sub (gzip+304), and /portal OK")
+
+        # 8. HTTP/1.1 keep-alive regression: POST /api/logout ("{}") -> GET /api/settings (401, never 501)
+        ka = http.client.HTTPConnection("127.0.0.1", admin_port, timeout=10)
+        try:
+            ka.request("POST", "/api/logout", body="{}", headers=auth_hdr)
+            r_out = ka.getresponse()
+            r_out.read()
+            assert r_out.status == 200, r_out.status
+            ka.request("GET", "/api/settings", headers={"Cookie": cookie})
+            r_after = ka.getresponse()
+            r_after.read()
+            assert r_after.status == 401, f"expected 401 after logout, got {r_after.status}"
+        finally:
+            ka.close()
+        print("[smoke] HTTP/1.1 keep-alive logout regression OK")
+    finally:
+        subprocess.run(["docker", "rm", "-f", container_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Run isolated live-container E2E smoke test.")
+    parser.add_argument("--image", default="relay-box:ci", help="Docker image tag to test")
+    args = parser.parse_args()
+    run_smoke(args.image)
+    print("E2E_SMOKE_PASSED")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

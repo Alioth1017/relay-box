@@ -4,17 +4,16 @@ from __future__ import annotations
 
 import json
 import threading
-from datetime import datetime, timezone
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from app.builder import write_secure_file_if_changed
-from app.clash_client import (
-    extract_region_selectors,
-    get_proxies as clash_get_proxies,
-    measure_delay as clash_measure_delay,
-    select_proxy as clash_select_proxy,
-)
+from app.clash_client import extract_region_selectors
+from app.clash_client import get_proxies as clash_get_proxies
+from app.clash_client import measure_delay as clash_measure_delay
+from app.clash_client import select_proxy as clash_select_proxy
 from app.notifier import dispatch_event_async
 
 FAILOVER_STATE_FILENAME = "failover_state.json"
@@ -22,7 +21,7 @@ _MAX_RECENT_EVENTS = 20
 
 
 def _iso_utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def _default_state() -> dict[str, Any]:
@@ -145,10 +144,11 @@ class HealthGuard:
                         cand_delay = clash_measure_delay(
                             clash_port, clash_secret, cand, timeout_ms=timeout_ms
                         )
-                        if cand_delay is not None and cand_delay > 0:
-                            if best_delay is None or cand_delay < best_delay:
-                                best_cand = cand
-                                best_delay = int(cand_delay)
+                        if cand_delay is not None and cand_delay > 0 and (
+                            best_delay is None or cand_delay < best_delay
+                        ):
+                            best_cand = cand
+                            best_delay = int(cand_delay)
 
                     if best_cand:
                         clash_select_proxy(clash_port, clash_secret, group_name, best_cand)

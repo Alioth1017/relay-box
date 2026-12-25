@@ -10,7 +10,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -121,7 +121,7 @@ def _compare_prerelease(cur_pre: str, lat_pre: str) -> int:
 
     cur_parts = cur_pre.split(".")
     lat_parts = lat_pre.split(".")
-    for c_part, l_part in zip(cur_parts, lat_parts):
+    for c_part, l_part in zip(cur_parts, lat_parts, strict=False):
         if c_part == l_part:
             continue
         c_num = c_part.isdigit()
@@ -312,7 +312,7 @@ def check_latest_release(
 
     proxy_url = _read_fetch_proxy(data_dir)
     user_agent = f"relay-box/{current}"
-    checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    checked_at = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
     ttl = CACHE_TTL_SECONDS
     try:

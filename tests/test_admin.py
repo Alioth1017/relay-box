@@ -12,7 +12,6 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
-
 from unittest import mock
 
 import app.acme_manager as acme_mod
@@ -204,6 +203,7 @@ class TestAdminServer(unittest.TestCase):
 
     def test_brute_force_progressive_global_persistence_and_unlock(self) -> None:
         import stat
+
         from app.admin_auth import ADMIN_LOCKOUT_FILE, change_admin_password, clear_admin_lockout
 
         now = [1_700_000_000.0]
@@ -882,9 +882,10 @@ sys.exit(0)
     def test_config_preview_reload_probe_and_multiformat_export(self) -> None:
         if not self.sb_bin.exists():
             self.skipTest(f"sing-box binary not found at {self.sb_bin}")
+        import http.client
+
         import app.admin_server as admin_srv_mod
         import app.sub_server as sub_srv_mod
-        import http.client
 
         self._login()
         sub_file = self.data_dir / "multi.txt"
@@ -1081,6 +1082,7 @@ sys.exit(0)
             self.skipTest(f"sing-box binary not found at {self.sb_bin}")
         import base64
         import http.client
+
         import app.sub_server as sub_srv_mod
 
         self._login()
@@ -1382,7 +1384,8 @@ sys.exit(0)
         import http.client
         import ssl
 
-        from app.sub_server import CertReloader, ReusableThreadingHTTPServer as SubHTTPServer, make_handler
+        from app.sub_server import CertReloader, make_handler
+        from app.sub_server import ReusableThreadingHTTPServer as SubHTTPServer
 
         self._login()
 
@@ -2050,6 +2053,7 @@ sys.exit(0)
         import gzip
         import http.client
         from unittest import mock
+
         from app.quota_store import get_sub_month_usage
 
         self._login()
@@ -2254,6 +2258,7 @@ sys.exit(0)
         import gzip
         import http.client
         import socket
+
         from app.admin_helpers import tcp_open_many
         from app.cli import _http_status
 
@@ -2369,6 +2374,7 @@ sys.exit(0)
         import http.client
         import os
         import threading
+
         import app.sub_server as sub_srv_mod
         from app.admin_auth import verify_password
 

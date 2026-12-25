@@ -26,7 +26,6 @@ from app.settings import (
     validate_proxy_url,
 )
 
-
 MAX_SUB_BYTES = 10 * 1024 * 1024  # 10 MB
 MAX_REDIRECTS = 5
 _METADATA_HOSTS = {"metadata.google.internal", "metadata.goog"}

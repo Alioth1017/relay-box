@@ -21,9 +21,10 @@ import urllib.error
 import urllib.request
 import uuid
 from collections import deque
-from datetime import datetime, timezone
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 from urllib.parse import quote
 
 from app.builder import write_secure_file
@@ -76,7 +77,7 @@ class AcmeJobBusyError(RuntimeError):
 
 
 def _iso_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def _parse_iso(value: str) -> datetime | None:
@@ -90,7 +91,7 @@ def _parse_iso(value: str) -> datetime | None:
     except ValueError:
         return None
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     return dt
 
 
@@ -178,10 +179,7 @@ def is_placeholder_acme_email(email: str) -> bool:
     host = host.rstrip(".")
     if not host:
         return True
-    for reserved in _RESERVED_EMAIL_DOMAINS:
-        if host == reserved or host.endswith(f".{reserved}"):
-            return True
-    return False
+    return any(host == reserved or host.endswith(f".{reserved}") for reserved in _RESERVED_EMAIL_DOMAINS)
 
 
 def resolve_effective_acme_email(email: str, domain: str) -> tuple[str, bool]:
@@ -215,8 +213,8 @@ def _cert_file_sig(path: Path) -> tuple[int, int, int] | None:
 def _compute_days_left(not_after_dt: datetime | None) -> int | None:
     if not_after_dt is None:
         return None
-    delta = (not_after_dt - datetime.now(timezone.utc)).total_seconds() / 86400.0
-    return max(0, int(round(delta))) if delta >= 0 else int(delta)
+    delta = (not_after_dt - datetime.now(UTC)).total_seconds() / 86400.0
+    return max(0, round(delta)) if delta >= 0 else int(delta)
 
 
 def parse_cert_info(data_dir: Path) -> dict[str, Any]:
@@ -305,7 +303,7 @@ def parse_cert_info(data_dir: Path) -> dict[str, Any]:
             try:
                 cached_entry["not_after_dt"] = datetime.strptime(
                     val, "%b %d %H:%M:%S %Y %Z"
-                ).replace(tzinfo=timezone.utc)
+                ).replace(tzinfo=UTC)
             except ValueError:
                 cached_entry["not_after_dt"] = None
 
@@ -682,7 +680,7 @@ def _probe_alidns_zone(domain: str, ali_key: str, ali_secret: str) -> str:
             "SignatureMethod": "HMAC-SHA1",
             "SignatureNonce": uuid.uuid4().hex,
             "SignatureVersion": "1.0",
-            "Timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "Timestamp": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "Version": "2015-01-09",
         }
         canonical_query = "&".join(
@@ -690,7 +688,7 @@ def _probe_alidns_zone(domain: str, ali_key: str, ali_secret: str) -> str:
         )
         string_to_sign = f"GET&%2F&{_rfc3986_quote(canonical_query)}"
         digest = hmac.new(
-            f"{ali_secret}&".encode("utf-8"),
+            f"{ali_secret}&".encode(),
             string_to_sign.encode("utf-8"),
             hashlib.sha1,
         ).digest()
@@ -1130,7 +1128,7 @@ def maybe_auto_renew_certificate(
 
     err_at = _parse_iso(str(st.get("last_auto_renew_error_at") or ""))
     if err_at is not None:
-        elapsed = (datetime.now(timezone.utc) - err_at).total_seconds()
+        elapsed = (datetime.now(UTC) - err_at).total_seconds()
         if elapsed < AUTO_RENEW_ERROR_COOLDOWN_SECONDS:
             return {"action": "skipped", "reason": "error_cooldown"}
 

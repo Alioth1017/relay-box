@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **CI Live-Container E2E Smoke Test (`tests/e2e_smoke.py`)**: Automated isolated container verification covering Setup Mode, DNS-rebinding `Host` (`421`) & `Origin` (`403`) guards, Active Mode healthcheck, `/metrics`, `/sub` gzip/ETag, `/portal`, and HTTP/1.1 keep-alive logout behavior.
+- **Supply-Chain Security**: Enabled Buildx `sbom: true` and `provenance: mode=max` plus advisory Trivy (`HIGH`/`CRITICAL`) vulnerability scanning in `docker-publish.yml`, and added i18n parity + full repo mounts to `ci.yml`.
+- **One-Line Installer & Panel/NAS Templates**: Added `scripts/install.sh` (`--mode docker|baremetal`, safe `0600` `.env` initialization) and ready-to-use templates in `deploy/` for **1Panel**, **CasaOS**, **Synology Container Manager**, and **Unraid**.
+
+### Fixed
+- **Python Lint & CI Enforcement**: Added repository-wide Ruff configuration (`pyproject.toml`), resolved all Python lint warnings across `app/`, `scripts/`, and `tests/`, enforced `ruff check` (`ruff==0.17.8`) in `ci.yml`, and fixed missing repo mounts in the CI container unit-test step.
+
 ## [v0.10.0] - 2026-12-25
 
 ### Added

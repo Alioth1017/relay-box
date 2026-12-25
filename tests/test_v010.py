@@ -10,7 +10,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
 
@@ -249,7 +249,7 @@ class TestV010Core(unittest.TestCase):
             )
 
         # Pure-stdlib SigV4 signing produces expected Authorization header
-        dt = datetime(2026, 12, 25, 12, 0, 0, tzinfo=timezone.utc)
+        dt = datetime(2026, 12, 25, 12, 0, 0, tzinfo=UTC)
         url, hdrs = _sigv4_sign_put(
             endpoint="https://s3.example.com",
             region="us-east-1",

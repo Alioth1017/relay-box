@@ -649,7 +649,7 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def _parse_port_fast(val: Any) -> int | None:
-    if isinstance(val, bool) or isinstance(val, float):
+    if isinstance(val, (bool, float)):
         return None
     try:
         port = int(val)

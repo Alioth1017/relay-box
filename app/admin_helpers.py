@@ -19,7 +19,15 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from app.http_utils import accepts_gzip, compress_gzip_bytes, etag_matches
+from app.http_utils import (
+    accepts_gzip as accepts_gzip,
+)
+from app.http_utils import (
+    compress_gzip_bytes,
+)
+from app.http_utils import (
+    etag_matches as etag_matches,
+)
 from app.parsers.models import decode_base64_flexible
 from app.parsers.uri import SUPPORTED_URI_SCHEMES
 from app.settings import curl_escape, load_settings, redact_sensitive_text
@@ -77,8 +85,9 @@ def tcp_open_many(
     pending: dict[socket.socket, int] = {}
     all_socks: list[socket.socket] = []
     in_progress = {errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EALREADY}
-    if hasattr(errno, "WSAEINPROGRESS"):
-        in_progress.add(getattr(errno, "WSAEINPROGRESS"))
+    wsa_in_progress = getattr(errno, "WSAEINPROGRESS", None)
+    if wsa_in_progress is not None:
+        in_progress.add(wsa_in_progress)
     try:
         for port in unique_ports:
             sock = socket.socket(family, socktype, proto)
@@ -306,7 +315,7 @@ def probe_single_region(
                 timeout=timeout + 3,
                 check=False,
             )
-            elapsed_ms = int(round((time.monotonic() - t0) * 1000))
+            elapsed_ms = round((time.monotonic() - t0) * 1000)
             if proc.returncode == 0:
                 ip_text = proc.stdout.strip().splitlines()[0].strip() if proc.stdout.strip() else ""
                 if ip_text and len(ip_text) <= 64 and " " not in ip_text:
@@ -466,6 +475,7 @@ def _is_forbidden_sni_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) 
 def probe_reality_sni(hostname: str, timeout: float = 5.0) -> dict[str, Any]:
     """Safely probe a candidate Reality SNI for TLS 1.3, HTTP/2 ALPN, and absence of redirects."""
     import ssl
+
     from app.settings import _validate_hostname
 
     host = _validate_hostname(str(hostname or "").strip(), "sni")
@@ -538,28 +548,30 @@ def probe_reality_sni(hostname: str, timeout: float = 5.0) -> dict[str, Any]:
     redirect_location = ""
     t0 = time.monotonic()
     try:
-        with socket.create_connection((target_ip, 443), timeout=eff_timeout) as raw_sock:
-            with ctx.wrap_socket(raw_sock, server_hostname=host_lower) as tls_sock:
-                latency_ms = int(round((time.monotonic() - t0) * 1000))
-                tls_version = str(tls_sock.version() or "")
-                alpn = str(tls_sock.selected_alpn_protocol() or "")
-                if alpn != "h2":
-                    # Best-effort HEAD check when HTTP/1.1 is negotiated
-                    try:
-                        req = f"HEAD / HTTP/1.1\r\nHost: {host_lower}\r\nConnection: close\r\nUser-Agent: relay-box-probe/1.0\r\n\r\n"
-                        tls_sock.sendall(req.encode("ascii"))
-                        resp_head = tls_sock.recv(2048).decode("iso-8859-1", errors="replace")
-                        lines = resp_head.split("\r\n")
-                        if lines and lines[0].startswith("HTTP/"):
-                            parts = lines[0].split()
-                            if len(parts) >= 2 and parts[1].isdigit():
-                                status_code = int(parts[1])
-                        for line in lines[1:]:
-                            if line.lower().startswith("location:"):
-                                redirect_location = line.split(":", 1)[1].strip()[:256]
-                                break
-                    except OSError:
-                        pass
+        with (
+            socket.create_connection((target_ip, 443), timeout=eff_timeout) as raw_sock,
+            ctx.wrap_socket(raw_sock, server_hostname=host_lower) as tls_sock,
+        ):
+            latency_ms = round((time.monotonic() - t0) * 1000)
+            tls_version = str(tls_sock.version() or "")
+            alpn = str(tls_sock.selected_alpn_protocol() or "")
+            if alpn != "h2":
+                # Best-effort HEAD check when HTTP/1.1 is negotiated
+                try:
+                    req = f"HEAD / HTTP/1.1\r\nHost: {host_lower}\r\nConnection: close\r\nUser-Agent: relay-box-probe/1.0\r\n\r\n"
+                    tls_sock.sendall(req.encode("ascii"))
+                    resp_head = tls_sock.recv(2048).decode("iso-8859-1", errors="replace")
+                    lines = resp_head.split("\r\n")
+                    if lines and lines[0].startswith("HTTP/"):
+                        parts = lines[0].split()
+                        if len(parts) >= 2 and parts[1].isdigit():
+                            status_code = int(parts[1])
+                    for line in lines[1:]:
+                        if line.lower().startswith("location:"):
+                            redirect_location = line.split(":", 1)[1].strip()[:256]
+                            break
+                except OSError:
+                    pass
     except (ssl.SSLError, OSError) as exc:
         return {
             "ok": False,

@@ -6,8 +6,6 @@ import re
 import sys
 from typing import Any
 
-_TOP_LEVEL_KEY_RE = re.compile(r"""^["']?[A-Za-z0-9_.-]+["']?\s*:""")
-
 from app.parsers.models import (
     ALLOWED_SS_PLUGINS,
     ParsedNode,
@@ -21,6 +19,8 @@ from app.parsers.models import (
     strip_ctrl_chars,
     validate_outbound_server,
 )
+
+_TOP_LEVEL_KEY_RE = re.compile(r"""^["']?[A-Za-z0-9_.-]+["']?\s*:""")
 
 
 def _convert_clash_proxy(proxy: dict[str, Any]) -> ParsedNode | None:
@@ -276,10 +276,7 @@ def _build_clash_transport(proxy: dict[str, Any]) -> dict[str, Any] | None:
         opts_key = "h2-opts" if network == "h2" else "http-opts"
         opts = proxy.get(opts_key) if isinstance(proxy.get(opts_key), dict) else {}
         raw_hosts = opts.get("host") or []
-        if isinstance(raw_hosts, list):
-            host = ",".join(str(h) for h in raw_hosts if str(h).strip())
-        else:
-            host = str(raw_hosts)
+        host = ",".join(str(h) for h in raw_hosts if str(h).strip()) if isinstance(raw_hosts, list) else str(raw_hosts)
         raw_path = opts.get("path") or "/"
         path = str(raw_path[0] if isinstance(raw_path, list) and raw_path else raw_path)
         return build_transport_config(network="http", path=path, host=host)
@@ -307,10 +304,11 @@ def _extract_proxies_yaml_slice(text: str) -> str | None:
         line = lines[idx]
         if not line.strip() or line.lstrip().startswith("#"):
             continue
-        if line[0] not in (" ", "\t"):
-            if line.startswith("...") or line.startswith("---") or _TOP_LEVEL_KEY_RE.match(line):
-                end_idx = idx
-                break
+        if line[0] not in (" ", "\t") and (
+            line.startswith(("...", "---")) or _TOP_LEVEL_KEY_RE.match(line)
+        ):
+            end_idx = idx
+            break
     sliced = "".join(lines[start_idx:end_idx])
     if "&" in sliced or "*" in sliced:
         return None

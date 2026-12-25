@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>relay-box</Name>
+  <Repository>ghcr.io/alioth1017/relay-box:latest</Repository>
+  <Registry>https://github.com/Alioth1017/relay-box/pkgs/container/relay-box</Registry>
+  <Network>bridge</Network>
+  <Privileged>false</Privileged>
+  <ExtraParams>--cap-drop=ALL --security-opt no-new-privileges:true</ExtraParams>
+  <Project>https://github.com/Alioth1017/relay-box</Project>
+  <Overview>Self-hosted multi-region sing-box relay and subscription hub with Web Admin console, 8-provider DNS-01 HTTPS, auto-failover, native .srs rule-sets, WireGuard exits, Prometheus metrics, and TOTP 2FA.</Overview>
+  <Category>Network:Proxy</Category>
+  <WebUI>http://[IP]:[PORT:20890]/</WebUI>
+  <Icon>https://raw.githubusercontent.com/Alioth1017/relay-box/main/assets/icon.svg</Icon>
+  <Config Name="Data Directory" Target="/data" Default="/mnt/user/appdata/relay-box/data" Mode="rw" Description="Persistent runtime data, certs, SQLite metrics, and configs." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/relay-box/data</Config>
+  <Config Name="Public VLESS-Reality Port" Target="20820" Default="20820" Mode="tcp" Description="Single-port public VLESS + Reality inbound." Type="Port" Display="always" Required="true" Mask="false">20820</Config>
+  <Config Name="Subscription Port" Target="20880" Default="20880" Mode="tcp" Description="Subscription feed and optional Guest Portal port." Type="Port" Display="always" Required="true" Mask="false">20880</Config>
+  <Config Name="Web Admin Port" Target="20890" Default="20890" Mode="tcp" Description="Web Admin console port." Type="Port" Display="always" Required="true" Mask="false">20890</Config>
+  <Config Name="Timezone" Target="TZ" Default="Asia/Shanghai" Mode="" Description="Container timezone." Type="Variable" Display="always" Required="false" Mask="false">Asia/Shanghai</Config>
+  <Config Name="Admin Password" Target="ADMIN_PASSWORD" Default="" Mode="" Description="Optional fixed password. Leave blank to auto-generate in /data/admin_password.txt." Type="Variable" Display="always" Required="false" Mask="true"></Config>
+</Container>

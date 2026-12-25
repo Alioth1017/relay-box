@@ -7,14 +7,13 @@ from typing import Any
 
 from app.parsers.models import (
     ALLOWED_SS_PLUGINS,
-    ParsedNode,
     SUPPORTED_PROTOCOLS,
+    ParsedNode,
     normalize_protocol,
     sanitize_ss_plugin_opts,
     strip_ctrl_chars,
     validate_outbound_server,
 )
-
 
 HOST_DIALER_FIELDS = {
     "detour",

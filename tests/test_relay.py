@@ -9,8 +9,8 @@ import os
 import subprocess
 import tempfile
 import unittest
+from datetime import UTC
 from pathlib import Path
-
 from unittest import mock
 
 import app.acme_manager as acme_mod
@@ -61,21 +61,21 @@ def _sample_uris() -> dict[str, str]:
     vmess_b64 = base64.b64encode(json.dumps(vmess_obj).encode("utf-8")).decode("ascii")
 
     ss_sip002_user = base64.urlsafe_b64encode(
-        f"2022-blake3-aes-128-gcm:{SAMPLE_SS_2022_KEY}".encode("utf-8")
+        f"2022-blake3-aes-128-gcm:{SAMPLE_SS_2022_KEY}".encode()
     ).decode("ascii").rstrip("=")
     ss_legacy_body = base64.b64encode(
-        f"aes-256-gcm:my-secret-pw@ss-legacy.example.com:8388".encode("utf-8")
+        b"aes-256-gcm:my-secret-pw@ss-legacy.example.com:8388"
     ).decode("ascii")
 
     return {
-        "anytls": f"anytls://pa%3Assword@anytls.example.com:8443?sni=anytls.example.com&insecure=1&alpn=h2,http/1.1#AnyTLS-US",
+        "anytls": "anytls://pa%3Assword@anytls.example.com:8443?sni=anytls.example.com&insecure=1&alpn=h2,http/1.1#AnyTLS-US",
         "vless_reality": f"vless://{SAMPLE_UUID}@reality.example.com:443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.apple.com&pbk={SAMPLE_PBK}&sid=01020304&type=tcp#VLESS-Reality",
         "vless_ws": f"vless://{SAMPLE_UUID}@ws.example.com:443?security=tls&sni=ws.example.com&type=ws&host=ws.example.com&path=%2Fvless%3Fed%3D1024#VLESS-WS",
         "vless_grpc": f"vless://{SAMPLE_UUID}@grpc.example.com:443?security=tls&sni=grpc.example.com&type=grpc&serviceName=mygrpc#VLESS-gRPC",
         "vless_httpupgrade": f"vless://{SAMPLE_UUID}@hu.example.com:443?security=tls&sni=hu.example.com&type=httpupgrade&host=hu.example.com&path=/up#VLESS-HU",
-        "hy2": f"hy2://hy2pass@hy2.example.com:443?sni=www.bing.com&insecure=1&obfs=salamander&obfs-password=obfspw&upmbps=100&downmbps=300#Hy2-JP",
+        "hy2": "hy2://hy2pass@hy2.example.com:443?sni=www.bing.com&insecure=1&obfs=salamander&obfs-password=obfspw&upmbps=100&downmbps=300#Hy2-JP",
         "tuic": f"tuic://{SAMPLE_UUID}:tuicpw@tuic.example.com:443?sni=tuic.example.com&congestion_control=bbr&udp_relay_mode=native&alpn=h3&allow_insecure=1#TUIC-JP",
-        "trojan": f"trojan://trpw@trojan.example.com:443?sni=trojan.example.com&type=ws&host=trojan.example.com&path=/tj&fp=chrome#Trojan-WS",
+        "trojan": "trojan://trpw@trojan.example.com:443?sni=trojan.example.com&type=ws&host=trojan.example.com&path=/tj&fp=chrome#Trojan-WS",
         "vmess": f"vmess://{vmess_b64}",
         "ss_sip002": f"ss://{ss_sip002_user}@ss.example.com:8388?plugin=obfs-local%3Bobfs%3Dtls%3Bobfs-host%3Dexample.com#SS-2022",
         "ss_legacy": f"ss://{ss_legacy_body}#SS-Legacy",
@@ -381,9 +381,8 @@ class TestSelectionAndCache(unittest.TestCase):
                     fetch_text((root / rel).as_uri(), allowed_file_root=root)
 
             # Oversized file blocked
-            with mock.patch.object(fetcher_mod, "MAX_SUB_BYTES", 4):
-                with self.assertRaises(ValueError):
-                    fetch_text(good.as_uri(), allowed_file_root=root)
+            with mock.patch.object(fetcher_mod, "MAX_SUB_BYTES", 4), self.assertRaises(ValueError):
+                fetch_text(good.as_uri(), allowed_file_root=root)
 
     def test_settings_rejects_admin_port_conflict(self) -> None:
         raw = {
@@ -402,9 +401,11 @@ class TestSelectionAndCache(unittest.TestCase):
                 }
             ],
         }
-        with mock.patch.dict(os.environ, {"ADMIN_ENABLED": "true", "ADMIN_PORT": "20890"}):
-            with self.assertRaises(ValueError):
-                validate_settings_dict(raw)
+        with (
+            mock.patch.dict(os.environ, {"ADMIN_ENABLED": "true", "ADMIN_PORT": "20890"}),
+            self.assertRaises(ValueError),
+        ):
+            validate_settings_dict(raw)
 
     def test_baremetal_runtime_helpers_and_lan_listen(self) -> None:
         with mock.patch.dict(os.environ, {}, clear=False):
@@ -648,9 +649,11 @@ class TestVersionChecker(unittest.TestCase):
 
     def test_update_check_disabled_skips_network(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.dict(os.environ, {"UPDATE_CHECK_ENABLED": "false"}, clear=False):
-                with mock.patch.object(version_mod, "_fetch_latest_release_json") as m_fetch:
-                    info = version_mod.check_latest_release(Path(tmp), Path("/nonexistent/sing-box"))
+            with (
+                mock.patch.dict(os.environ, {"UPDATE_CHECK_ENABLED": "false"}, clear=False),
+                mock.patch.object(version_mod, "_fetch_latest_release_json") as m_fetch,
+            ):
+                info = version_mod.check_latest_release(Path(tmp), Path("/nonexistent/sing-box"))
             m_fetch.assert_not_called()
             self.assertFalse(info["update_check_enabled"])
             self.assertFalse(info["has_update"])
@@ -670,11 +673,10 @@ class TestVersionChecker(unittest.TestCase):
                 os.environ,
                 {"RELAY_VERSION": "v0.1.0", "UPDATE_CHECK_ENABLED": "true"},
                 clear=False,
-            ):
-                with mock.patch.object(version_mod, "_fetch_latest_release_json", return_value=payload) as m_fetch:
-                    first = version_mod.check_latest_release(Path(tmp), Path("/nonexistent/sing-box"))
-                    second = version_mod.check_latest_release(Path(tmp), Path("/nonexistent/sing-box"))
-                    forced = version_mod.check_latest_release(Path(tmp), Path("/nonexistent/sing-box"), force=True)
+            ), mock.patch.object(version_mod, "_fetch_latest_release_json", return_value=payload) as m_fetch:
+                first = version_mod.check_latest_release(Path(tmp), Path("/nonexistent/sing-box"))
+                second = version_mod.check_latest_release(Path(tmp), Path("/nonexistent/sing-box"))
+                forced = version_mod.check_latest_release(Path(tmp), Path("/nonexistent/sing-box"), force=True)
 
             self.assertEqual(m_fetch.call_count, 2)
             self.assertTrue(first["has_update"])
@@ -690,9 +692,8 @@ class TestVersionChecker(unittest.TestCase):
                 os.environ,
                 {"RELAY_VERSION": "v0.1.0", "UPDATE_CHECK_ENABLED": "true"},
                 clear=False,
-            ):
-                with mock.patch.object(version_mod, "_fetch_latest_release_json", return_value=None):
-                    info = version_mod.check_latest_release(Path(tmp), Path("/nonexistent/sing-box"))
+            ), mock.patch.object(version_mod, "_fetch_latest_release_json", return_value=None):
+                info = version_mod.check_latest_release(Path(tmp), Path("/nonexistent/sing-box"))
             self.assertTrue(info["no_release"])
             self.assertFalse(info["has_update"])
             self.assertEqual(info["error"], "")
@@ -935,13 +936,12 @@ class TestAcmeManager(unittest.TestCase):
                 # Cert expiring in 15 days -> triggers renew
                 with mock.patch.object(
                     acme_mod, "parse_cert_info", return_value={"installed": True, "days_left": 15}
-                ):
-                    with mock.patch.object(
-                        acme_mod,
-                        "run_acme_certificate_job",
-                        return_value={"state": "succeeded"},
-                    ) as m_run:
-                        res_renew = acme_mod.maybe_auto_renew_certificate(data_dir)
+                ), mock.patch.object(
+                    acme_mod,
+                    "run_acme_certificate_job",
+                    return_value={"state": "succeeded"},
+                ) as m_run:
+                    res_renew = acme_mod.maybe_auto_renew_certificate(data_dir)
                 self.assertEqual(res_renew["action"], "renewed")
                 m_run.assert_called_once()
 
@@ -1000,13 +1000,12 @@ sys.exit(0)
             )
             fail_acme.chmod(0o755)
 
-            with mock.patch.object(acme_mod, "find_acme_sh", return_value=fail_acme):
-                with mock.patch.object(
-                    acme_mod,
-                    "_probe_alidns_zone",
-                    return_value="AliDNS API: Forbidden.RAM - User not authorized",
-                ):
-                    job = acme_mod.run_acme_certificate_job(data_dir, ca="letsencrypt", force=True)
+            with mock.patch.object(acme_mod, "find_acme_sh", return_value=fail_acme), mock.patch.object(
+                acme_mod,
+                "_probe_alidns_zone",
+                return_value="AliDNS API: Forbidden.RAM - User not authorized",
+            ):
+                job = acme_mod.run_acme_certificate_job(data_dir, ca="letsencrypt", force=True)
 
             self.assertEqual(job["state"], "failed")
             self.assertIn("Forbidden.RAM", job["error"])
@@ -1230,7 +1229,9 @@ class TestUXUpgradesCore(unittest.TestCase):
 
     def test_multi_format_subscriptions_clash_and_singbox(self) -> None:
         import base64
+
         import yaml
+
         from app.builder import build_clash_yaml_subscription, build_singbox_json_subscription
         from app.settings import get_sing_box_bin
 
@@ -1302,13 +1303,17 @@ class TestUXUpgradesCore(unittest.TestCase):
                 self.assertFalse(verify_password(data_dir, initial_pw))
                 self.assertTrue(verify_password(data_dir, "newStrongPw1"))
 
-            with mock.patch.dict(os.environ, {"ADMIN_PASSWORD": "env-locked-password"}, clear=False):
-                with self.assertRaises(ValueError):
-                    change_admin_password(data_dir, "env-locked-password", "anotherStrong1")
+            with (
+                mock.patch.dict(os.environ, {"ADMIN_PASSWORD": "env-locked-password"}, clear=False),
+                self.assertRaises(ValueError),
+            ):
+                change_admin_password(data_dir, "env-locked-password", "anotherStrong1")
 
     def test_custom_subscriptions_config_isolation_bundle_and_registry(self) -> None:
         import base64
+
         import yaml
+
         from app.builder import build_config, generate_reality_keypair, write_subscription_bundle
         from app.parsers.models import ParsedNode
         from app.settings import get_sing_box_bin
@@ -1566,16 +1571,14 @@ proxies:
         with mock.patch(
             "app.fetcher.socket.getaddrinfo",
             return_value=[(2, 1, 6, "", ("127.0.0.1", 0))],
-        ):
-            with self.assertRaises(ValueError):
-                fetch_text("http://evil-rebind.example.invalid:20890/api/me")
+        ), self.assertRaises(ValueError):
+            fetch_text("http://evil-rebind.example.invalid:20890/api/me")
 
         with mock.patch(
             "app.fetcher.socket.getaddrinfo",
             return_value=[(2, 1, 6, "", ("169.254.10.10", 0))],
-        ):
-            with self.assertRaises(ValueError):
-                fetch_text("http://meta-rebind.example.invalid/sub")
+        ), self.assertRaises(ValueError):
+            fetch_text("http://meta-rebind.example.invalid/sub")
 
         # SOCKS curl redirect loop blocks redirect to metadata endpoint
         import io
@@ -1621,9 +1624,11 @@ proxies:
             def kill(self) -> None:
                 self.returncode = -9
 
-        with mock.patch("app.fetcher.subprocess.Popen", side_effect=_FakeRedirectPopen):
-            with self.assertRaises(ValueError):
-                fetch_text("https://safe.example.invalid/sub", proxy_url="socks5h://127.0.0.1:10808")
+        with (
+            mock.patch("app.fetcher.subprocess.Popen", side_effect=_FakeRedirectPopen),
+            self.assertRaises(ValueError),
+        ):
+            fetch_text("https://safe.example.invalid/sub", proxy_url="socks5h://127.0.0.1:10808")
 
         # SOCKS curl streaming stdout terminates & kills curl immediately when exceeding MAX_SUB_BYTES
         from app import fetcher as fetcher_mod
@@ -1657,10 +1662,9 @@ proxies:
 
         with (
             mock.patch.object(fetcher_mod, "MAX_SUB_BYTES", 100 * 1024),
-            mock.patch("app.fetcher.subprocess.Popen", side_effect=_FakeOversizedPopen),
+            mock.patch("app.fetcher.subprocess.Popen", side_effect=_FakeOversizedPopen),self.assertRaises(ValueError)
         ):
-            with self.assertRaises(ValueError):
-                fetch_text("https://safe.example.invalid/huge", proxy_url="socks5h://127.0.0.1:10808")
+            fetch_text("https://safe.example.invalid/huge", proxy_url="socks5h://127.0.0.1:10808")
         self.assertTrue(killed_flag["killed"])
         self.assertLessEqual(killed_flag["reads"], 3)
 
@@ -1849,11 +1853,10 @@ proxies:
         # sync_lock is reentrant per thread, creates 0600 file, and is blocked as sensitive
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)
-            with sync_lock(data_dir):
-                with sync_lock(data_dir):
-                    lock_file = data_dir / SYNC_LOCK_FILENAME
-                    self.assertTrue(lock_file.is_file())
-                    self.assertEqual(stat.S_IMODE(os.stat(lock_file).st_mode), 0o600)
+            with sync_lock(data_dir), sync_lock(data_dir):
+                lock_file = data_dir / SYNC_LOCK_FILENAME
+                self.assertTrue(lock_file.is_file())
+                self.assertEqual(stat.S_IMODE(os.stat(lock_file).st_mode), 0o600)
             with self.assertRaises(ValueError):
                 fetch_text((data_dir / SYNC_LOCK_FILENAME).as_uri(), allowed_file_root=data_dir)
 
@@ -1883,7 +1886,6 @@ class TestV06Features(unittest.TestCase):
             build_clash_yaml_subscription,
             build_config,
             build_singbox_json_subscription,
-            validate_and_write_config,
         )
         from app.settings import get_sing_box_bin, validate_settings_dict
 
@@ -1974,6 +1976,7 @@ class TestV06Features(unittest.TestCase):
 
     def test_concurrent_prefetch_deduplicates_urls(self) -> None:
         from unittest import mock
+
         from app.builder import sync_once
         from app.settings import get_sing_box_bin
 
@@ -2028,6 +2031,7 @@ class TestV06Features(unittest.TestCase):
     def test_sub_server_ua_autodetect_headers_and_cache(self) -> None:
         import http.client
         import threading
+
         import app.sub_server as sub_srv_mod
 
         self.assertEqual(sub_srv_mod.detect_format_from_ua("ClashVerge/2.0"), "clash")
@@ -2086,6 +2090,7 @@ class TestV06Features(unittest.TestCase):
     def test_dns_providers_registry_migration_and_redaction(self) -> None:
         import os
         import stat
+
         from app.acme_manager import redact_acme_line
         from app.dns_providers import (
             DNS_PROVIDERS,
@@ -2151,6 +2156,7 @@ class TestV06Features(unittest.TestCase):
         import os
         import stat
         from unittest import mock
+
         from app.notifier import (
             dispatch_event,
             get_notifications_public_config,
@@ -2233,7 +2239,6 @@ class TestV07Features(unittest.TestCase):
             generate_reality_keypair,
             load_or_create_clash_api_secret,
             select_nodes_for_region,
-            validate_and_write_config,
         )
         from app.fetcher import SENSITIVE_DATA_FILES
         from app.settings import get_sing_box_bin, validate_settings_dict
@@ -2317,6 +2322,7 @@ class TestV07Features(unittest.TestCase):
     def test_clash_client_auth_delay_and_select_validation(self) -> None:
         import http.server
         import threading
+
         from app.clash_client import (
             extract_region_selectors,
             get_connections,
@@ -2407,8 +2413,9 @@ class TestV07Features(unittest.TestCase):
         import os
         import stat
         import threading
-        from datetime import datetime, timezone
+        from datetime import datetime
         from unittest import mock
+
         import app.sub_server as sub_srv_mod
         from app.quota_store import (
             METRICS_DB_FILENAME,
@@ -2416,7 +2423,6 @@ class TestV07Features(unittest.TestCase):
             add_sub_usage_bytes,
             enforce_subscription_governance,
             get_recent_samples,
-            get_sub_month_usage,
         )
         from app.settings import get_sing_box_bin
 
@@ -2530,7 +2536,7 @@ class TestV07Features(unittest.TestCase):
             add_sub_usage_bytes(data_dir, "sub_ccccdddd", 600 * 1024 * 1024, 600 * 1024 * 1024)
             with mock.patch("app.notifier.dispatch_event_async") as mock_notify:
                 disabled = enforce_subscription_governance(
-                    data_dir, sb_bin, now=datetime(2026, 12, 24, tzinfo=timezone.utc)
+                    data_dir, sb_bin, now=datetime(2026, 12, 24, tzinfo=UTC)
                 )
             reasons = {e["id"]: e["reason"] for e in disabled}
             self.assertEqual(reasons, {"sub_aaaabbbb": "expired", "sub_ccccdddd": "quota_exceeded"})
@@ -2608,12 +2614,12 @@ class TestV08Features(unittest.TestCase):
 
     def test_v08_detour_hy2_and_domain_rules_pass_sing_box_check(self) -> None:
         import subprocess
+
         from app.builder import (
             PUBLIC_HY2_INBOUND_TAG,
             build_config,
             generate_reality_keypair,
             select_nodes_for_region,
-            validate_and_write_config,
             write_subscription_bundle,
         )
         from app.settings import get_sing_box_bin, validate_settings_dict
@@ -2892,10 +2898,10 @@ class TestSecurityAndPerfPhase23(unittest.TestCase):
         self.assertEqual(a_nodes[0].remark, "Anchored-US")
 
     def test_write_if_changed_cert_cache_and_log_tee(self) -> None:
-        import os
         import subprocess
         import time
         from unittest import mock
+
         from app.acme_manager import parse_cert_info
         from app.builder import write_secure_file_if_changed
         from app.settings import redact_sensitive_text
@@ -2966,6 +2972,7 @@ class TestSecurityAndPerfPhase23(unittest.TestCase):
             # sub_server ETag / 304 and WAL usage cache invalidation
             import http.client
             import threading
+
             import app.sub_server as sub_srv_mod
             from app.quota_store import add_sub_usage_bytes
 
@@ -3030,6 +3037,7 @@ class TestSecurityAndPerfPhase23(unittest.TestCase):
         import os
         import stat
         import threading
+
         from app import clash_client
         from app.dns_providers import _validate_namecheap_sourceip
         from app.fetcher import _validate_remote_url_target
@@ -3140,11 +3148,12 @@ class TestSecurityAndPerfPhase23(unittest.TestCase):
         import os
         import subprocess
         import threading
+
         import app.sub_server as sub_srv_mod
         from app.builder import build_config
         from app.http_utils import PooledHTTPServer
         from app.parsers.models import ParsedNode
-        from app.settings import default_settings_template, load_settings
+        from app.settings import default_settings_template
 
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
@@ -3287,13 +3296,14 @@ class TestSecurityAndPerfPhase23(unittest.TestCase):
             if sb_bin.is_file():
                 cfg_file = d / "tuned.json"
                 cfg_file.write_text(json.dumps(cfg), encoding="utf-8")
-                pr = subprocess.run([str(sb_bin), "check", "-c", str(cfg_file)], capture_output=True, text=True)
+                pr = subprocess.run([str(sb_bin), "check", "-c", str(cfg_file)], capture_output=True, text=True, check=False)
                 self.assertEqual(pr.returncode, 0, msg=pr.stdout + pr.stderr)
                 self.assertNotIn("WARN", pr.stdout + pr.stderr)
 
     def test_security_audit_parsers_ssrf_redaction_crlf_and_perms(self) -> None:
         import os
         import stat
+
         from app.cli import _http_status
         from app.fetcher import SENSITIVE_DATA_FILES
         from app.notifier import validate_webhook_url

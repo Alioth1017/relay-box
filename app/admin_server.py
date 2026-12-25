@@ -18,7 +18,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -26,8 +26,8 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from app.acme_manager import (
-    AcmeJobBusyError,
     SUPPORTED_CAS,
+    AcmeJobBusyError,
     compute_wildcard_domain,
     find_acme_sh,
     has_tls_certs,
@@ -40,24 +40,6 @@ from app.acme_manager import (
     start_acme_job_async,
     update_auto_renew_config,
     validate_issuable_domain,
-)
-from app.admin_helpers import (
-    StaticAssetCache,
-    accepts_gzip,
-    compress_gzip_bytes,
-    detect_sub_format as _detect_sub_format,
-    etag_matches,
-    format_wait_duration as _format_wait_duration,
-    is_allowed_admin_host as _is_allowed_admin_host,
-    is_allowed_redirect_host as _is_allowed_redirect_host,
-    is_same_origin as _is_same_origin,
-    make_qr_svg as _make_qr_svg,
-    mask_secret as _mask_secret,
-    probe_reality_sni as _probe_reality_sni,
-    probe_single_region as _probe_single_region,
-    redact_config_obj as _redact_config_obj,
-    tcp_open_many as _tcp_open_many,
-    validate_lan_credential as _validate_lan_credential,
 )
 from app.admin_auth import (
     ADMIN_LOCKOUT_FILE,
@@ -72,6 +54,24 @@ from app.admin_auth import (
     verify_password,
     verify_session,
 )
+from app.admin_helpers import (
+    StaticAssetCache,
+    accepts_gzip,
+    compress_gzip_bytes,
+    etag_matches,
+)
+from app.admin_helpers import detect_sub_format as _detect_sub_format
+from app.admin_helpers import format_wait_duration as _format_wait_duration
+from app.admin_helpers import is_allowed_admin_host as _is_allowed_admin_host
+from app.admin_helpers import is_allowed_redirect_host as _is_allowed_redirect_host
+from app.admin_helpers import is_same_origin as _is_same_origin
+from app.admin_helpers import make_qr_svg as _make_qr_svg
+from app.admin_helpers import mask_secret as _mask_secret
+from app.admin_helpers import probe_reality_sni as _probe_reality_sni
+from app.admin_helpers import probe_single_region as _probe_single_region
+from app.admin_helpers import redact_config_obj as _redact_config_obj
+from app.admin_helpers import tcp_open_many as _tcp_open_many
+from app.admin_helpers import validate_lan_credential as _validate_lan_credential
 from app.audit_log import list_audit_events, record_audit_event
 from app.backup_sync import (
     get_backup_sync_public_config,
@@ -89,26 +89,24 @@ from app.builder import (
     sync_once,
     write_secure_file,
 )
-from app.clash_client import (
-    close_connection as clash_close_connection,
-    extract_region_selectors,
-    get_connections as clash_get_connections,
-    get_proxies as clash_get_proxies,
-    measure_delay as clash_measure_delay,
-    select_proxy as clash_select_proxy,
-    summarize_connections as clash_summarize_connections,
-)
+from app.clash_client import close_connection as clash_close_connection
+from app.clash_client import extract_region_selectors
+from app.clash_client import get_connections as clash_get_connections
+from app.clash_client import get_proxies as clash_get_proxies
+from app.clash_client import measure_delay as clash_measure_delay
+from app.clash_client import select_proxy as clash_select_proxy
+from app.clash_client import summarize_connections as clash_summarize_connections
 from app.cli import run_doctor_checks
 from app.dns_providers import get_dns_status_payload, save_dns_credentials
 from app.fetcher import fetch_text
 from app.health_guard import HealthGuard, load_failover_state
+from app.http_utils import PooledHTTPServer, set_tcp_nodelay
 from app.notifier import (
     dispatch_event_async,
     get_notifications_public_config,
     save_notifications_config,
     send_test_notification,
 )
-from app.http_utils import PooledHTTPServer, set_tcp_nodelay
 from app.parsers import parse_subscription
 from app.prometheus_metrics import (
     load_or_create_metrics_token,
@@ -116,7 +114,6 @@ from app.prometheus_metrics import (
     rotate_metrics_token,
     verify_metrics_token,
 )
-from app.rulesets import BUILTIN_RULE_SETS
 from app.quota_store import (
     METRICS_DB_FILENAME,
     TrafficCollector,
@@ -127,13 +124,7 @@ from app.quota_store import (
     normalize_expires_at,
     normalize_traffic_limit_gb,
 )
-from app.totp import (
-    disable_totp,
-    enable_totp,
-    get_totp_status,
-    start_totp_setup,
-    verify_totp_or_recovery,
-)
+from app.rulesets import BUILTIN_RULE_SETS
 from app.settings import (
     DEFAULT_EXCLUDE_REGEX,
     DEFAULT_PROTOCOLS,
@@ -156,6 +147,13 @@ from app.settings import (
     validate_settings_dict,
 )
 from app.sub_server import CertReloader
+from app.totp import (
+    disable_totp,
+    enable_totp,
+    get_totp_status,
+    start_totp_setup,
+    verify_totp_or_recovery,
+)
 from app.version import check_latest_release, get_current_version
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -608,8 +606,10 @@ def make_admin_handler(state: AdminState):
                                 extra_headers = [
                                     (
                                         "Set-Cookie",
-                                        f"{SESSION_COOKIE_NAME}={morsel.value}; HttpOnly; SameSite=Strict; "
-                                        f"Path=/; Max-Age={SESSION_TTL_SECONDS}; Secure",
+                                        (
+                                            f"{SESSION_COOKIE_NAME}={morsel.value}; HttpOnly; SameSite=Strict; "
+                                            f"Path=/; Max-Age={SESSION_TTL_SECONDS}; Secure"
+                                        ),
                                     )
                                 ]
                         except Exception:
@@ -2877,7 +2877,7 @@ def make_admin_handler(state: AdminState):
             tls_st = load_tls_state(state.data_dir)
             return {
                 "schema_version": 1,
-                "exported_at": datetime.now(timezone.utc)
+                "exported_at": datetime.now(UTC)
                 .isoformat(timespec="seconds")
                 .replace("+00:00", "Z"),
                 "app_version": get_current_version(),
@@ -3119,7 +3119,7 @@ def make_admin_handler(state: AdminState):
                                 offset += len(chunk)
                             for line in chunk.decode("utf-8", errors="replace").splitlines():
                                 payload = json.dumps({"line": _redact(line)}, ensure_ascii=False)
-                                self.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
+                                self.wfile.write(f"data: {payload}\n\n".encode())
                                 sent = True
                             self.wfile.flush()
                     if not sent and (time.monotonic() - last_ping) >= 15.0:

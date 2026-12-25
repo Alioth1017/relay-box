@@ -28,6 +28,11 @@ jobs:
       - name: Python syntax check
         run: python3 -m py_compile $(find app scripts tests -name '*.py' | sort)
 
+      - name: Ruff lint check
+        run: |
+          python3 -m pip install --quiet ruff==0.17.8
+          ruff check app scripts tests
+
       - name: Validate changelog and version sync
         run: python3 scripts/extract_changelog.py --validate
 
@@ -35,23 +40,57 @@ jobs:
         run: |
           bash -n \
             scripts/docker-issue-cert.sh \
-            scripts/baremetal.sh
+            scripts/baremetal.sh \
+            scripts/install.sh
 
       - name: JavaScript syntax check
         run: node --check app/web/i18n.js app/web/app.js docs/main.js
+
+      - name: Check i18n key parity
+        run: |
+          node - <<'JS'
+          const fs = require("fs");
+          const vm = require("vm");
+          const code = fs.readFileSync("app/web/i18n.js", "utf8");
+          const ctx = { window: {}, localStorage: { getItem: () => null, setItem: () => {} }, navigator: { language: "en" }, document: { documentElement: {} } };
+          vm.createContext(ctx);
+          vm.runInContext(code, ctx);
+          const msgs = ctx.window.RELAY_I18N.MESSAGES || {};
+          const zh = Object.keys(msgs["zh-CN"] || {}).sort();
+          const en = Object.keys(msgs["en"] || {}).sort();
+          const missEn = zh.filter((k) => !en.includes(k));
+          const missZh = en.filter((k) => !zh.includes(k));
+          if (missEn.length || missZh.length || !zh.length) {
+            console.error({ zh: zh.length, en: en.length, missEn, missZh });
+            process.exit(1);
+          }
+          console.log(`i18n parity OK (${zh.length}/${en.length})`);
+          JS
 
       - name: Validate Compose files
         run: |
           docker compose config -q
           docker compose -f docker-compose.ghcr.yml config -q
+          docker compose -f deploy/1panel/docker-compose.yml config -q
+          docker compose -f deploy/casaos/docker-compose.yml config -q
+          docker compose -f deploy/synology/docker-compose.yml config -q
 
       - name: Build Docker image
         run: docker build -t relay-box:ci .
 
       - name: Run unit tests inside container
         run: |
-          docker run --rm \
-            --entrypoint python3 \
+          docker run --rm --entrypoint "" \
+            -v "${GITHUB_WORKSPACE}/app:/opt/relay-box/app:ro" \
+            -v "${GITHUB_WORKSPACE}/scripts:/opt/relay-box/scripts:ro" \
             -v "${GITHUB_WORKSPACE}/tests:/opt/relay-box/tests:ro" \
+            -v "${GITHUB_WORKSPACE}/docs:/opt/relay-box/docs:ro" \
+            -v "${GITHUB_WORKSPACE}/CHANGELOG.md:/opt/relay-box/CHANGELOG.md:ro" \
+            -v "${GITHUB_WORKSPACE}/README.md:/opt/relay-box/README.md:ro" \
+            -v "${GITHUB_WORKSPACE}/README.zh-CN.md:/opt/relay-box/README.zh-CN.md:ro" \
+            -w /opt/relay-box \
             relay-box:ci \
-            -m unittest discover -s tests -v
+            python3 -m unittest discover -s tests -v
+
+      - name: Run container E2E smoke test
+        run: python3 tests/e2e_smoke.py --image relay-box:ci

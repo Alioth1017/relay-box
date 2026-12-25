@@ -49,10 +49,16 @@ Turn any networked host (**Linux / macOS Intel `x86_64` / Apple Silicon `arm64` 
 - **Live telemetry & online node switching (`v0.7`)**:
   - Loopback-only `experimental.clash_api` (`127.0.0.1:20891`, random 64-hex secret in `data/clash_api.json`) powers real-time throughput, active connections, 30-sample SVG trend sparkline, and latency probes — never exposed directly to browsers.
   - Set `top_n` (`1–5`) per region to generate a `selector` group and switch active upstream candidates online without restarting `sing-box`.
-- **Advanced networking (`v0.8`)**:
-  - **Static exit node detour chaining**: Configure `socks` / `http` exit nodes (`exit_nodes`, blocking loopback/unspecified/link-local/metadata targets) and bind any region via `detour_exit`.
-  - **Optional Hysteria2 UDP public inbound**: Enable `UDP 20821` after installing a valid TLS certificate, with configurable bandwidth limits, optional HTTPS masquerade, and per-subscription password isolation.
-  - **Smart domain routing (`route_rules`)**: Domain-suffix rules scoped strictly to `auto` traffic (`in-auto` + public `auto` users), with one-click `+ AI` and `+ CN Direct` presets.
+- **Advanced networking (`v0.8`–`v0.9`)**:
+  - **Static exit node detour chaining**: Configure `socks`, `http`, **`wireguard`** (`sing-box` `endpoints`), or single-node **`uri`** exit nodes (`exit_nodes`, blocking loopback/unspecified/link-local/metadata targets) and bind any region via `detour_exit`.
+  - **Optional Hysteria2 UDP & VLESS+WS (CDN) public inbounds**: Enable `UDP 20821` (Hysteria2) or `VLESS + WS` (`20822` standalone TLS or `127.0.0.1` reverse-proxy mode) with per-subscription isolation, plus an SSRF-safe Reality SNI self-check (`POST /api/probe/sni`).
+  - **Smart domain routing & `.srs` rule-sets (`route_rules`)**: Domain-suffix rules, 9 built-in SagerNet binary `.srs` presets (`OpenAI`, `Anthropic`, `Gemini`, `Netflix`, `Disney+`, `YouTube`, `Ads`, `CN`), custom HTTPS `.srs`/`.json` rule-sets, and `"block"` (`action: reject`).
+  - **Auto-Failover health guard (`v0.9`)**: Periodically probes `top_n > 1` selector regions via `clash_api`, switches to the fastest healthy candidate after consecutive failures, stays stable without flapping, and emits `node_failover` alerts.
+- **Observability, sharing & security (`v0.10`–`v1.0`)**:
+  - **Daily trends, live connections & audit log**: 90-day `sub_daily_usage` trend chart, active connection search with one-click disconnect, bounded SSE live logs (`GET /api/logs/stream`), and a redacted 500-event SQLite audit log.
+  - **Prometheus `/metrics` & Guest Portal**: Opt-in Bearer-authenticated Prometheus 0.0.4 exporter, and an opt-in zero-JS read-only `/portal/<token>` subscription status page.
+  - **TOTP 2FA & encrypted off-site backups**: Pure-stdlib RFC 6238 2FA (recovery codes + `relay-cli reset-2fa`) and scheduled Encrypt-then-MAC (`AES-256-CBC` + `HMAC-SHA256`) backups to WebDAV, S3-compatible (SigV4), or Telegram.
+  - **One-line installer & NAS/panel templates**: Use [`scripts/install.sh`](scripts/install.sh) (`--mode docker|baremetal`) or ready-to-use templates in [`deploy/`](deploy/README.md) (**1Panel**, **CasaOS**, **Synology**, **Unraid**).
 - **SSRF-safe Webhook alerts (`v0.6`)**: Supports **Telegram**, **Bark**, **Feishu**, **WeCom**, **DingTalk**, and custom Bearer-authenticated **Webhook** endpoints with event toggles, cooldown deduplication, HTTPS-only enforcement, redirect blocking, and private/metadata/CGNAT IP rejection.
 - **Strong security defaults**: Dedicated admin port bound to `127.0.0.1:20890` by default; password login, `HttpOnly; SameSite=Strict` cookies, CSRF protection, progressive login lockout, anti-pivoting public inbound rules rejecting private/link-local/CGNAT IPs, `cap_drop: ALL`, `no-new-privileges: true`, and redacted logs. Reality private keys and `clash_api` secrets are never sent to the browser.
 

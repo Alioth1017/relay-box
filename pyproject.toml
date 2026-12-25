@@ -1,0 +1,28 @@
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "F",    # Pyflakes
+    "W",    # pycodestyle warnings
+    "B",    # flake8-bugbear
+    "I",    # isort
+    "UP",   # pyupgrade (Python 3.12+)
+    "PIE",  # flake8-pie
+    "PYI",  # flake8-pyi
+    "ISC",  # flake8-implicit-str-concat
+    "RUF",  # Ruff-specific rules
+    "SIM",  # flake8-simplify
+    "FURB", # refurb
+    "PLW",  # pylint warnings
+]
+ignore = [
+    "E501",    # Line length handled pragmatically (long bilingual UI/error strings & URLs)
+    "RUF001",  # Ambiguous Unicode characters in bilingual (zh-CN) strings
+    "RUF002",  # Ambiguous Unicode characters in bilingual docstrings
+    "RUF003",  # Ambiguous Unicode characters in bilingual comments
+    "PLW0603", # Module-level state/cache globals are intentional in stdlib single-process services
+    "SIM105",  # try/except/pass is idiomatic and avoids contextlib.suppress overhead in hot cleanup paths
+]

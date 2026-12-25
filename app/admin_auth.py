@@ -13,8 +13,9 @@ import secrets
 import string
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from app.builder import write_secure_file
 
@@ -83,15 +84,14 @@ def ensure_admin_credentials(data_dir: Path) -> dict[str, Any]:
         changed = True
 
     source = "env" if env_pw else "file"
-    if not env_pw:
-        if not (cfg.get("password_salt") and cfg.get("password_hash")):
-            plain_pw = _generate_password(16)
-            salt_hex = secrets.token_hex(16)
-            cfg["password_salt"] = salt_hex
-            cfg["password_hash"] = _hash_password(plain_pw, salt_hex)
-            write_secure_file(pw_path, plain_pw + "\n")
-            changed = True
-            source = "generated"
+    if not env_pw and not (cfg.get("password_salt") and cfg.get("password_hash")):
+        plain_pw = _generate_password(16)
+        salt_hex = secrets.token_hex(16)
+        cfg["password_salt"] = salt_hex
+        cfg["password_hash"] = _hash_password(plain_pw, salt_hex)
+        write_secure_file(pw_path, plain_pw + "\n")
+        changed = True
+        source = "generated"
 
     if changed:
         write_secure_file(admin_path, json.dumps(cfg, indent=2) + "\n")

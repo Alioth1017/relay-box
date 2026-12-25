@@ -260,7 +260,7 @@ def measure_delay(
     if isinstance(delay, int) and delay >= 0:
         return delay
     if isinstance(delay, float) and delay >= 0:
-        return int(round(delay))
+        return round(delay)
     return None
 
 
@@ -307,7 +307,7 @@ def _latest_delay_ms(proxy_obj: dict[str, Any]) -> int | None:
         return None
     delay = last.get("delay")
     if isinstance(delay, (int, float)) and delay > 0:
-        return int(round(delay))
+        return round(delay)
     return None
 
 

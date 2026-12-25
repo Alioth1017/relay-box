@@ -76,7 +76,7 @@ def render_prometheus_metrics(
         lines.append(f"# HELP {name} {help_text}")
         lines.append(f"# TYPE {name} {mtype}")
 
-    def _emit_sample(name: str, value: int | float, labels: dict[str, Any] | None = None) -> None:
+    def _emit_sample(name: str, value: float, labels: dict[str, Any] | None = None) -> None:
         lines.append(f"{name}{_fmt_labels(labels or {})} {value}")
 
     _emit_header("relay_box_info", "gauge", "Static relay-box build information.")

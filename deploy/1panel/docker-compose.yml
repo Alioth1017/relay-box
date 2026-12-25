@@ -1,0 +1,26 @@
+services:
+  relay-box:
+    image: ghcr.io/alioth1017/relay-box:latest
+    container_name: relay-box
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - RELAY_DATA_DIR=/data
+      - SING_BOX_BIN=/usr/local/bin/sing-box
+      - UPDATE_CHECK_ENABLED=${UPDATE_CHECK_ENABLED:-true}
+      - ADMIN_ENABLED=true
+      - ADMIN_PORT=${ADMIN_PORT:-20890}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+      - ADMIN_ALLOWED_HOSTS=${ADMIN_ALLOWED_HOSTS:-}
+    volumes:
+      - ./data:/data
+    ports:
+      - "${PUBLIC_VLESS_PORT:-20820}:${PUBLIC_VLESS_PORT:-20820}/tcp"
+      - "${SUB_PORT:-20880}:${SUB_PORT:-20880}/tcp"
+      - "${ADMIN_BIND_IP:-127.0.0.1}:${ADMIN_PORT:-20890}:${ADMIN_PORT:-20890}/tcp"
+      - "${LAN_BIND_IP:-127.0.0.1}:${LAN_PORT_RANGE:-20810-20819}:${LAN_PORT_RANGE:-20810-20819}/tcp"
+      - "${LAN_BIND_IP:-127.0.0.1}:${LAN_PORT_RANGE:-20810-20819}:${LAN_PORT_RANGE:-20810-20819}/udp"

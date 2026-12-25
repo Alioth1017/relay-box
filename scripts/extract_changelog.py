@@ -144,11 +144,7 @@ def build_release_notes(
     known_versions = list(sections.keys())
     prev_tag = find_previous_tag(tag, known_versions=known_versions, repo_root=repo_root)
 
-    body = ""
-    if tag in sections and sections[tag][1]:
-        body = sections[tag][1]
-    else:
-        body = fallback_from_git(tag, prev_tag, repo_root)
+    body = sections[tag][1] if tag in sections and sections[tag][1] else fallback_from_git(tag, prev_tag, repo_root)
 
     if not body:
         body = f"Release {tag}."

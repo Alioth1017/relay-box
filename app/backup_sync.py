@@ -11,9 +11,10 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 from urllib.parse import quote, urlsplit
 
 from app.builder import write_secure_file
@@ -27,7 +28,7 @@ _TIMEOUT_SEC = 20
 
 
 def _iso_utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def _mask(val: str) -> str:
@@ -209,7 +210,7 @@ def save_backup_sync_config(data_dir: Path, payload: Any) -> dict[str, Any]:
 
     def _keep_secret(new_val: Any, old_val: str) -> str:
         s = str(new_val if new_val is not None else "").strip()
-        return s if s else old_val
+        return s or old_val
 
     passphrase = _keep_secret(payload.get("passphrase"), cur["passphrase"])
     if enabled and len(passphrase) < 8:
@@ -277,7 +278,7 @@ def _sigv4_sign_put(
     now_dt: datetime | None = None,
 ) -> tuple[str, dict[str, str]]:
     """Build pure-stdlib AWS SigV4 signed URL and headers for path-style S3 PUT."""
-    dt = now_dt or datetime.now(timezone.utc)
+    dt = now_dt or datetime.now(UTC)
     amz_date = dt.strftime("%Y%m%dT%H%M%SZ")
     date_stamp = dt.strftime("%Y%m%d")
     parsed = urlsplit(endpoint.rstrip("/"))
@@ -301,7 +302,7 @@ def _sigv4_sign_put(
     def _hmac(key: bytes, msg: str) -> bytes:
         return hmac.new(key, msg.encode("utf-8"), hashlib.sha256).digest()
 
-    k_date = _hmac(f"AWS4{secret_key}".encode("utf-8"), date_stamp)
+    k_date = _hmac(f"AWS4{secret_key}".encode(), date_stamp)
     k_region = _hmac(k_date, region)
     k_service = _hmac(k_region, "s3")
     k_signing = _hmac(k_service, "aws4_request")
@@ -330,13 +331,13 @@ def _http_send(url: str, data: bytes, headers: dict[str, str], method: str = "PU
 def _build_multipart_telegram(chat_id: str, filename: str, file_bytes: bytes) -> tuple[bytes, str]:
     boundary = f"----RelayBox{secrets.token_hex(12)}"
     parts = [
-        f"--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{chat_id}\r\n".encode("utf-8"),
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{chat_id}\r\n".encode(),
         (
             f"--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"{filename}\"\r\n"
             "Content-Type: application/json\r\n\r\n"
-        ).encode("utf-8")
+        ).encode()
         + file_bytes
-        + f"\r\n--{boundary}--\r\n".encode("utf-8"),
+        + f"\r\n--{boundary}--\r\n".encode(),
     ]
     return b"".join(parts), f"multipart/form-data; boundary={boundary}"
 
@@ -348,7 +349,7 @@ def push_encrypted_backup(data_dir: Path, snapshot_obj: dict[str, Any]) -> dict[
         raise ValueError("Backup passphrase is not configured")
     raw_plain = json.dumps(snapshot_obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     encrypted = encrypt_backup_bytes(raw_plain, cfg["passphrase"])
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     filename = f"relay-box-backup-{stamp}.enc.json"
     target = cfg["target"]
     try:
@@ -357,7 +358,7 @@ def push_encrypted_backup(data_dir: Path, snapshot_obj: dict[str, Any]) -> dict[
             url = base_url.rstrip("/") + "/" + filename
             hdrs = {"Content-Type": "application/json"}
             if cfg["webdav"]["username"]:
-                cred = f"{cfg['webdav']['username']}:{cfg['webdav']['password']}".encode("utf-8")
+                cred = f"{cfg['webdav']['username']}:{cfg['webdav']['password']}".encode()
                 hdrs["Authorization"] = "Basic " + base64.b64encode(cred).decode("ascii")
             _http_send(url, encrypted, hdrs, method="PUT")
         elif target == "s3":
@@ -408,7 +409,7 @@ def maybe_run_scheduled_backup(
     last_at = cfg["last_backup_at"]
     if last_at:
         try:
-            dt = datetime.fromisoformat(last_at.replace("Z", "+00:00"))
+            dt = datetime.fromisoformat(last_at)
             elapsed_h = (time.time() - dt.timestamp()) / 3600.0
             if elapsed_h < float(cfg["interval_hours"]):
                 return {"action": "skipped"}

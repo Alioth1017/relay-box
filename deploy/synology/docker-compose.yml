@@ -1,0 +1,25 @@
+services:
+  relay-box:
+    image: ghcr.io/alioth1017/relay-box:latest
+    container_name: relay-box
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - RELAY_DATA_DIR=/data
+      - SING_BOX_BIN=/usr/local/bin/sing-box
+      - UPDATE_CHECK_ENABLED=true
+      - ADMIN_ENABLED=true
+      - ADMIN_PORT=20890
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+    volumes:
+      - /volume1/docker/relay-box/data:/data
+    ports:
+      - "20820:20820/tcp"
+      - "20880:20880/tcp"
+      - "127.0.0.1:20890:20890/tcp"
+      - "127.0.0.1:20810-20819:20810-20819/tcp"
+      - "127.0.0.1:20810-20819:20810-20819/udp"

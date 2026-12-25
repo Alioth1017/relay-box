@@ -89,7 +89,7 @@ def render_portal_html(
         status_label = f"{t['paused']} · {t['reason_quota']}"
 
     status_cls = "ok" if enabled else "warn"
-    expiry_display = expires_at if expires_at else t["never"]
+    expiry_display = expires_at or t["never"]
     urls = [
         ("v2rayN / Universal", base_sub_url),
         ("Clash / Mihomo", f"{base_sub_url}?format=clash"),

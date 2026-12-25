@@ -92,7 +92,7 @@ class ParsedNode:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "ParsedNode":
+    def from_dict(cls, data: dict[str, Any]) -> ParsedNode:
         return cls(
             protocol=str(data["protocol"]),
             remark=str(data.get("remark") or ""),
@@ -210,7 +210,7 @@ def build_transport_config(
         if "?" in ws_path:
             split = urlsplit(ws_path)
             qs = parse_qs(split.query, keep_blank_values=True)
-            if "ed" in qs and qs["ed"]:
+            if qs.get("ed"):
                 try:
                     max_ed = int(qs["ed"][0])
                     if max_ed > 0:
@@ -298,8 +298,8 @@ def parse_bandwidth_mbps(raw: Any) -> int | None:
 
 __all__ = [
     "ALLOWED_SS_PLUGINS",
-    "ParsedNode",
     "SUPPORTED_PROTOCOLS",
+    "ParsedNode",
     "build_tls_config",
     "build_transport_config",
     "decode_base64_flexible",

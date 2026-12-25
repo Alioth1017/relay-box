@@ -49,10 +49,16 @@
 - **实时观测与在线切换候选节点（`v0.7`）**：
   - 仅绑定回环地址的 `experimental.clash_api`（`127.0.0.1:20891`，随机 64 位密钥存 `data/clash_api.json`）提供实时上下行速率、连接数、30 点 SVG 趋势图与延迟测速，永不直接暴露给浏览器。
   - 每地区可配置 `top_n`（`1–5`）生成 `selector` 组，在仪表盘内免重启在线切换候选上游节点。
-- **进阶网络能力（`v0.8`）**：
-  - **静态落地出口链式代理**：配置 `socks` / `http` 出口节点（`exit_nodes`，自动阻止回环 / 未指定 / 链路本地 / 元数据地址），按地区通过 `detour_exit` 一键串联。
-  - **可选 Hysteria2 UDP 公网入站**：安装有效 TLS 证书后可按需开启 `UDP 20821`，支持带宽限速、HTTPS 伪装地址与独立密码隔离。
-  - **智能域名分流（`route_rules`）**：仅作用于 `auto` 流量（`in-auto` 与公网 `auto` 用户）的域名后缀路由，内置 `+ AI` 与 `+ CN Direct` 一键预设。
+- **进阶网络能力（`v0.8`–`v0.9`）**：
+  - **静态落地出口链式代理**：支持 `socks`、`http`、**`wireguard`**（`sing-box` `endpoints`）与单条 **`uri`** 出口节点（`exit_nodes`，自动阻止回环 / 未指定 / 链路本地 / 元数据地址），按地区通过 `detour_exit` 一键串联。
+  - **可选 Hysteria2 UDP 与 VLESS+WS（CDN 友好）入站**：支持 `UDP 20821`（Hysteria2）与 `VLESS + WS`（`20822` 独立 TLS 或 `127.0.0.1` 反代模式），接入多订阅隔离，并提供 SSRF 安全的 Reality SNI 自检按钮（`POST /api/probe/sni`）。
+  - **智能域名分流与原生 `.srs` 规则集（`route_rules`）**：内置 9 个 SagerNet `.srs` 预设（OpenAI、Anthropic、Gemini、Netflix、Disney+、YouTube、广告拦截、国内域名/IP），支持自定义 HTTPS `.srs`/`.json` 规则集与 `"block"`（`action: reject`）。
+  - **自动故障转移巡检（`v0.9`）**：经回环 `clash_api` 定时探活 `top_n > 1` 地区，连续失败后切到最快健康候选节点并保持稳定（不抖动回切），派发 `node_failover` 告警。
+- **可观测性、分享与公网级安全（`v0.10`–`v1.0`）**：
+  - **每日趋势、连接审计与操作审计日志**：90 天 `sub_daily_usage` 趋势图、活跃连接搜索与一键断开、有界 SSE 实时日志流（`GET /api/logs/stream`）以及自动脱敏的 500 条 SQLite 审计日志。
+  - **Prometheus `/metrics` 与访客订阅状态页**：默认关闭的 Bearer Token 鉴权 Prometheus 指标端点，以及零 JS 只读 `/portal/<token>` 自助状态页。
+  - **TOTP 2FA 与定时加密异地备份**：纯标准库 RFC 6238 两步验证（一次性恢复码 + `relay-cli reset-2fa`）与 Encrypt-then-MAC（`AES-256-CBC` + `HMAC-SHA256`）定时推送至 WebDAV、S3 兼容（SigV4）或 Telegram。
+  - **一键安装与生态模板**：提供 [`scripts/install.sh`](scripts/install.sh)（`--mode docker|baremetal`）与 [`deploy/`](deploy/README.md) 下的 **1Panel**、**CasaOS**、**群晖**、**Unraid** 部署模板。
 - **SSRF 防护 Webhook 告警（`v0.6`）**：支持 **Telegram**、**Bark**、**飞书**、**企业微信**、**钉钉** 与自定义 Bearer **Webhook**，具备事件开关、冷却防抖、默认强制 HTTPS、禁重定向以及私网 / 元数据 / CGNAT IP 拦截。
 - **默认收口的安全边界**：管理后台独立端口默认仅绑定 `127.0.0.1:20890`；密码登录 + `HttpOnly; SameSite=Strict` 会话 + CSRF 校验 + 渐进式防暴力破解锁定、公网入站拒绝私网 / 链路本地 / CGNAT IP、`cap_drop: ALL`、`no-new-privileges: true` 及日志敏感信息自动脱敏。Reality 私钥与 `clash_api` 密钥永不下发前端。
 
