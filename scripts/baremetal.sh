@@ -116,9 +116,9 @@ detect_platform() {
 }
 
 ensure_dirs() {
-  mkdir -p "${RELAY_DATA_DIR}" "${RELAY_DATA_DIR}/cache" "${REPO_DIR}/bin"
-  mkdir -p -m 700 "${RELAY_DATA_DIR}/certs" "${RELAY_DATA_DIR}/acme" "${RELAY_RUNTIME_DIR}"
-  chmod 700 "${RELAY_DATA_DIR}/certs" "${RELAY_DATA_DIR}/acme" "${RELAY_RUNTIME_DIR}"
+  mkdir -p "${RELAY_DATA_DIR}" "${REPO_DIR}/bin"
+  mkdir -p -m 700 "${RELAY_DATA_DIR}/cache" "${RELAY_DATA_DIR}/certs" "${RELAY_DATA_DIR}/acme" "${RELAY_RUNTIME_DIR}"
+  chmod 700 "${RELAY_DATA_DIR}/cache" "${RELAY_DATA_DIR}/certs" "${RELAY_DATA_DIR}/acme" "${RELAY_RUNTIME_DIR}"
 }
 
 verify_sha256_optional() {
@@ -524,6 +524,10 @@ cmd_cli() {
 
 cmd_logs() {
   local lines="${1:-100}"
+  if [[ ! "${lines}" =~ ^[0-9]+$ ]] || [[ "${lines}" -lt 1 ]]; then
+    echo "Error: log line count must be a positive integer." >&2
+    exit 1
+  fi
   local log_file="${RELAY_RUNTIME_DIR}/relay.log"
   if [[ -f "${log_file}" ]]; then
     tail -n "${lines}" -f "${log_file}"

@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import copy
 import ipaddress
 import json
 import os
 import re
 import shutil
+import socket
+import threading
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+_SETTINGS_CACHE_LOCK = threading.Lock()
+_SETTINGS_CACHE: dict[tuple[str, int, int, int, str, str], dict[str, Any]] = {}
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -41,6 +47,13 @@ HOSTNAME_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$
 EMAIL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._%+-]*@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 MAX_REGEX_LENGTH = 512
 ALLOWED_PROXY_SCHEMES = {"http", "https", "socks5", "socks5h"}
+_METADATA_HOSTS = {"metadata.google.internal", "metadata.goog"}
+_METADATA_IPS = {
+    ipaddress.ip_address("169.254.169.254"),
+    ipaddress.ip_address("169.254.170.2"),
+    ipaddress.ip_address("fd00:ec2::254"),
+}
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 _SUB_TOKEN_RE = re.compile(r"/sub/[^/\s?#\"'&]+")
 _QUERY_SECRET_RE = re.compile(
     r"([?&](?:token|key|secret|password|pass|auth|access_token|api_key)=)[^&\s\"'#]+",
@@ -52,6 +65,7 @@ _SESSION_COOKIE_RE = re.compile(r"(relay_session=)[^;\s\"']+", re.IGNORECASE)
 _PEM_PRIVATE_KEY_RE = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"
 )
+_TELEGRAM_BOT_RE = re.compile(r"(/bot)[0-9]+:[A-Za-z0-9_-]{20,}")
 
 
 def curl_escape(val: str) -> str:
@@ -78,20 +92,56 @@ def validate_proxy_url(proxy_url: str, label: str = "fetch_proxy") -> str:
     val = str(proxy_url or "").strip()
     if not val:
         return ""
-    if val.startswith("-") or any(ch.isspace() for ch in val):
-        raise ValueError(f"{label} must not start with '-' or contain whitespace")
+    if val.startswith("-") or "\x00" in val or any(ch.isspace() for ch in val):
+        raise ValueError(f"{label} must not start with '-' or contain whitespace or control characters")
     parsed = urlsplit(val)
     scheme = parsed.scheme.lower()
-    if scheme not in ALLOWED_PROXY_SCHEMES or not parsed.hostname:
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if scheme not in ALLOWED_PROXY_SCHEMES or not host:
         raise ValueError(
             f"{label} must use one of {sorted(ALLOWED_PROXY_SCHEMES)} with a valid host"
         )
+    if host in _METADATA_HOSTS:
+        raise ValueError(f"{label} must not target metadata hosts")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"{label} has an invalid port") from exc
+    eff_port = port if port is not None else (443 if scheme == "https" else 80 if scheme == "http" else 1080)
+    if (host == "localhost" or host.endswith(".localhost")) and get_admin_enabled() and eff_port == get_admin_port():
+        raise ValueError(f"{label} must not target local Admin Console port")
+    try:
+        ip_obj = ipaddress.ip_address(host)
+    except ValueError:
+        ip_obj = None
+    if ip_obj is not None:
+        norm_ip = getattr(ip_obj, "ipv4_mapped", None) or ip_obj
+        if (
+            norm_ip in _METADATA_IPS
+            or norm_ip.is_link_local
+            or norm_ip.is_unspecified
+            or norm_ip.is_multicast
+            or norm_ip.is_reserved
+        ):
+            raise ValueError(f"{label} must not target metadata/link-local/unspecified IP")
+        if norm_ip.is_loopback and get_admin_enabled() and eff_port == get_admin_port():
+            raise ValueError(f"{label} must not target local Admin Console port")
     return val
 
 
 def redact_sensitive_text(text: str) -> str:
-    """Redact subscription path tokens, sensitive query parameters, URL creds, auth headers, cookies, and keys."""
+    """Redact subscription path tokens, sensitive query parameters, URL creds, auth headers, cookies, bot tokens, and keys."""
+    if (
+        "/sub/" not in text
+        and "/bot" not in text
+        and "://" not in text
+        and "=" not in text
+        and "PRIVATE KEY" not in text
+        and "auth" not in text.lower()
+    ):
+        return text
     redacted = _PEM_PRIVATE_KEY_RE.sub("<redacted-private-key>", text)
+    redacted = _TELEGRAM_BOT_RE.sub(r"\1<redacted>", redacted)
     redacted = _SUB_TOKEN_RE.sub("/sub/<redacted>", redacted)
     redacted = _QUERY_SECRET_RE.sub(r"\1<redacted>", redacted)
     redacted = _URL_AUTH_RE.sub(r"\1<redacted>@", redacted)
@@ -328,8 +378,57 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         if any(ch.isspace() for ch in public_hy2_masquerade) or "\x00" in public_hy2_masquerade:
             raise ValueError("public_hy2_masquerade must not contain whitespace or control characters")
         m_parsed = urlsplit(public_hy2_masquerade)
-        if m_parsed.scheme.lower() != "https" or not m_parsed.hostname:
+        m_host = (m_parsed.hostname or "").strip().lower().rstrip(".")
+        if m_parsed.scheme.lower() != "https" or not m_host:
             raise ValueError("public_hy2_masquerade must be a valid https:// URL")
+        if m_parsed.username or m_parsed.password:
+            raise ValueError("public_hy2_masquerade must not embed userinfo credentials")
+        if m_host == "localhost" or m_host.endswith(".localhost") or m_host in _METADATA_HOSTS:
+            raise ValueError("public_hy2_masquerade must not target loopback/metadata hosts")
+        try:
+            m_ip = ipaddress.ip_address(m_host)
+        except ValueError:
+            m_ip = None
+        if m_ip is not None:
+            norm_m_ip = getattr(m_ip, "ipv4_mapped", None) or m_ip
+            if (
+                norm_m_ip in _METADATA_IPS
+                or (isinstance(norm_m_ip, ipaddress.IPv4Address) and norm_m_ip in _CGNAT_NET)
+                or norm_m_ip.is_private
+                or norm_m_ip.is_loopback
+                or norm_m_ip.is_link_local
+                or norm_m_ip.is_unspecified
+                or norm_m_ip.is_reserved
+                or norm_m_ip.is_multicast
+            ):
+                raise ValueError(
+                    "public_hy2_masquerade must not target private/loopback/link-local/metadata/CGNAT IP"
+                )
+        else:
+            try:
+                m_infos = socket.getaddrinfo(m_host, None)
+            except OSError:
+                m_infos = []
+            for m_info in m_infos:
+                m_addr = str(m_info[4][0]).split("%", 1)[0]
+                try:
+                    resolved_m_ip = ipaddress.ip_address(m_addr)
+                except ValueError:
+                    continue
+                norm_m_ip = getattr(resolved_m_ip, "ipv4_mapped", None) or resolved_m_ip
+                if (
+                    norm_m_ip in _METADATA_IPS
+                    or (isinstance(norm_m_ip, ipaddress.IPv4Address) and norm_m_ip in _CGNAT_NET)
+                    or norm_m_ip.is_private
+                    or norm_m_ip.is_loopback
+                    or norm_m_ip.is_link_local
+                    or norm_m_ip.is_unspecified
+                    or norm_m_ip.is_reserved
+                    or norm_m_ip.is_multicast
+                ):
+                    raise ValueError(
+                        "public_hy2_masquerade host resolves to private/loopback/link-local/metadata/CGNAT IP"
+                    )
 
     used_tags: set[str] = set()
     used_ports: dict[int, str] = {}
@@ -497,14 +596,21 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
                 raise ValueError(f"exit_nodes[{idx}]({eid}).type must be 'socks' or 'http'")
             server = _validate_hostname(str(item.get("server") or ""), f"exit_nodes[{idx}]({eid}).server")
             srv_lower = server.lower().rstrip(".")
-            if srv_lower in {"localhost", "metadata.google.internal", "metadata.goog"}:
+            if srv_lower == "localhost" or srv_lower.endswith(".localhost") or srv_lower in _METADATA_HOSTS:
                 raise ValueError(f"exit_nodes[{idx}]({eid}).server must not target loopback/metadata hosts")
             try:
                 srv_ip = ipaddress.ip_address(srv_lower)
                 norm_ip = getattr(srv_ip, "ipv4_mapped", None) or srv_ip
-                if norm_ip.is_loopback or norm_ip.is_unspecified or norm_ip.is_link_local:
+                if (
+                    norm_ip in _METADATA_IPS
+                    or norm_ip.is_loopback
+                    or norm_ip.is_unspecified
+                    or norm_ip.is_link_local
+                    or norm_ip.is_multicast
+                    or norm_ip.is_reserved
+                ):
                     raise ValueError(
-                        f"exit_nodes[{idx}]({eid}).server must not target loopback/unspecified/link-local IP"
+                        f"exit_nodes[{idx}]({eid}).server must not target loopback/unspecified/link-local/metadata IP"
                     )
             except ValueError as exc:
                 if "must not target" in str(exc):
@@ -623,10 +729,29 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
 
 
 def load_settings(settings_path: Path) -> dict[str, Any]:
-    """Load and validate settings.json for subscription-based relay."""
-    if not settings_path.exists():
+    """Load and validate settings.json (cached by resolved path, stat sig, and admin port env)."""
+    try:
+        st = settings_path.stat()
+    except FileNotFoundError as exc:
         raise FileNotFoundError(
             f"{settings_path} not found. Open the Web Admin console or copy data/settings.example.json to {settings_path}."
-        )
+        ) from exc
+    cache_key = (
+        str(settings_path.resolve()),
+        int(st.st_mtime_ns),
+        int(st.st_size),
+        int(st.st_ino),
+        os.environ.get("ADMIN_ENABLED", "true"),
+        os.environ.get("ADMIN_PORT", "20890"),
+    )
+    with _SETTINGS_CACHE_LOCK:
+        cached = _SETTINGS_CACHE.get(cache_key)
+    if cached is not None:
+        return copy.deepcopy(cached)
     raw = json.loads(settings_path.read_text(encoding="utf-8"))
-    return validate_settings_dict(raw, source_label=str(settings_path))
+    validated = validate_settings_dict(raw, source_label=str(settings_path))
+    with _SETTINGS_CACHE_LOCK:
+        if len(_SETTINGS_CACHE) >= 16:
+            _SETTINGS_CACHE.clear()
+        _SETTINGS_CACHE[cache_key] = validated
+    return copy.deepcopy(validated)

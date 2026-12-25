@@ -2,26 +2,89 @@
 
 from __future__ import annotations
 
+import atexit
+import http.client
 import json
+import threading
+import time
 import urllib.error
-import urllib.request
 from typing import Any
 from urllib.parse import quote, urlencode
+
+from app.http_utils import set_tcp_nodelay
 
 DEFAULT_CLASH_API_PORT = 20891
 MAX_API_BYTES = 2 * 1024 * 1024  # 2 MB
 REQUEST_TIMEOUT_SECONDS = 3.0
+_MAX_IDLE_PER_PORT = 4
+_IDLE_TTL_SECONDS = 30.0
+_IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "PUT"})
+
+_POOL_LOCK = threading.Lock()
+_IDLE_CONNS: dict[int, list[tuple[http.client.HTTPConnection, float]]] = {}
 
 
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise urllib.error.HTTPError(
-            req.full_url,
-            code,
-            "Redirects are disallowed on internal clash_api calls",
-            headers,
-            fp,
-        )
+def _safe_close(conn: http.client.HTTPConnection) -> None:
+    try:
+        conn.close()
+    except OSError:
+        pass
+
+
+def _close_all_conns() -> None:
+    with _POOL_LOCK:
+        buckets = list(_IDLE_CONNS.values())
+        _IDLE_CONNS.clear()
+    for bucket in buckets:
+        for conn, _ in bucket:
+            _safe_close(conn)
+
+
+atexit.register(_close_all_conns)
+
+
+def _acquire_conn(port: int, timeout: float) -> tuple[http.client.HTTPConnection, bool]:
+    now = time.monotonic()
+    expired: list[http.client.HTTPConnection] = []
+    chosen: http.client.HTTPConnection | None = None
+    with _POOL_LOCK:
+        bucket = _IDLE_CONNS.get(port)
+        while bucket:
+            conn, idle_since = bucket.pop()
+            if (now - idle_since) < _IDLE_TTL_SECONDS and conn.sock is not None:
+                chosen = conn
+                break
+            expired.append(conn)
+        if bucket is not None and not bucket:
+            _IDLE_CONNS.pop(port, None)
+    for conn in expired:
+        _safe_close(conn)
+    if chosen is not None:
+        chosen.timeout = timeout
+        try:
+            chosen.sock.settimeout(timeout)
+            set_tcp_nodelay(chosen.sock)
+        except OSError:
+            _safe_close(chosen)
+            return http.client.HTTPConnection("127.0.0.1", port, timeout=timeout), False
+        return chosen, True
+    return http.client.HTTPConnection("127.0.0.1", port, timeout=timeout), False
+
+
+def _release_conn(port: int, conn: http.client.HTTPConnection) -> None:
+    if conn.sock is None:
+        _safe_close(conn)
+        return
+    set_tcp_nodelay(conn.sock)
+    with _POOL_LOCK:
+        bucket = _IDLE_CONNS.setdefault(port, [])
+        if len(bucket) >= _MAX_IDLE_PER_PORT:
+            close_it = True
+        else:
+            bucket.append((conn, time.monotonic()))
+            close_it = False
+    if close_it:
+        _safe_close(conn)
 
 
 def _request_json(
@@ -33,28 +96,79 @@ def _request_json(
     payload: dict[str, Any] | None = None,
     timeout: float = REQUEST_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
-    if not (1 <= int(port) <= 65535):
+    port_num = int(port)
+    if not (1 <= port_num <= 65535):
         raise ValueError(f"Invalid clash_api port: {port!r}")
     if not path.startswith("/"):
         raise ValueError("clash_api path must start with '/'")
 
-    url = f"http://127.0.0.1:{int(port)}{path}"
-    headers: dict[str, str] = {"Accept": "application/json"}
+    headers: dict[str, str] = {"Accept": "application/json", "Connection": "keep-alive"}
     if secret:
         headers["Authorization"] = f"Bearer {secret}"
-    data: bytes | None = None
+    body: bytes | None = None
     if payload is not None:
-        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers["Content-Type"] = "application/json"
 
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    opener = urllib.request.build_opener(_NoRedirectHandler())
-    with opener.open(req, timeout=timeout) as resp:
-        raw = resp.read(MAX_API_BYTES)
-    if not raw:
-        return {}
-    parsed = json.loads(raw.decode("utf-8", errors="replace"))
-    return parsed if isinstance(parsed, dict) else {}
+    url = f"http://127.0.0.1:{port_num}{path}"
+    method_upper = method.upper()
+    last_exc: Exception | None = None
+    for attempt in range(2):
+        conn, reused = _acquire_conn(port_num, timeout)
+        should_release = False
+        try:
+            conn.request(method_upper, path, body=body, headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read(MAX_API_BYTES + 1)
+            if len(raw) > MAX_API_BYTES:
+                raise ValueError("clash_api response exceeded maximum size")
+            if 300 <= resp.status < 400:
+                raise urllib.error.HTTPError(
+                    url,
+                    resp.status,
+                    "Redirects are disallowed on internal clash_api calls",
+                    resp.headers,
+                    None,
+                )
+            if not resp.will_close:
+                should_release = True
+            if resp.status >= 400:
+                raise urllib.error.HTTPError(
+                    url,
+                    resp.status,
+                    resp.reason or f"HTTP {resp.status}",
+                    resp.headers,
+                    None,
+                )
+            if not raw:
+                return {}
+            parsed = json.loads(raw.decode("utf-8", errors="replace"))
+            return parsed if isinstance(parsed, dict) else {}
+        except (
+            http.client.RemoteDisconnected,
+            http.client.BadStatusLine,
+            http.client.CannotSendRequest,
+            http.client.ResponseNotReady,
+            BrokenPipeError,
+            ConnectionResetError,
+        ) as exc:
+            should_release = False
+            last_exc = exc
+            if attempt == 0 and (reused or method_upper in _IDEMPOTENT_METHODS):
+                continue
+            raise
+        except urllib.error.HTTPError:
+            raise
+        except Exception:
+            should_release = False
+            raise
+        finally:
+            if should_release:
+                _release_conn(port_num, conn)
+            else:
+                _safe_close(conn)
+    assert last_exc is not None
+    raise last_exc
 
 
 def get_proxies(port: int, secret: str, *, timeout: float = REQUEST_TIMEOUT_SECONDS) -> dict[str, Any]:

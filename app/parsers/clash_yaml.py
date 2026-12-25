@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from typing import Any
+
+_TOP_LEVEL_KEY_RE = re.compile(r"""^["']?[A-Za-z0-9_.-]+["']?\s*:""")
 
 from app.parsers.models import (
     ALLOWED_SS_PLUGINS,
@@ -13,8 +16,10 @@ from app.parsers.models import (
     is_truthy,
     normalize_protocol,
     parse_bandwidth_mbps,
+    sanitize_ss_plugin_opts,
     split_csv,
     strip_ctrl_chars,
+    validate_outbound_server,
 )
 
 
@@ -27,6 +32,7 @@ def _convert_clash_proxy(proxy: dict[str, Any]) -> ParsedNode | None:
     port_raw = proxy.get("port")
     if not server or not port_raw:
         return None
+    server = validate_outbound_server(server)
     port = int(port_raw)
     if not (1 <= port <= 65535):
         return None
@@ -203,11 +209,11 @@ def _convert_clash_proxy(proxy: dict[str, Any]) -> ParsedNode | None:
             outbound["plugin"] = plugin
             plugin_opts = proxy.get("plugin-opts")
             if isinstance(plugin_opts, str):
-                clean_opts = strip_ctrl_chars(plugin_opts).strip()
+                clean_opts = sanitize_ss_plugin_opts(plugin_opts)
                 if clean_opts:
                     outbound["plugin_opts"] = clean_opts
             elif isinstance(plugin_opts, dict) and plugin_opts:
-                outbound["plugin_opts"] = strip_ctrl_chars(_format_ss_plugin_opts(plugin, plugin_opts))
+                outbound["plugin_opts"] = sanitize_ss_plugin_opts(_format_ss_plugin_opts(plugin, plugin_opts))
         return ParsedNode(protocol="shadowsocks", remark=remark, outbound=outbound)
 
     return None
@@ -281,6 +287,36 @@ def _build_clash_transport(proxy: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+def _extract_proxies_yaml_slice(text: str) -> str | None:
+    """Extract only the top-level `proxies:` block when free of YAML anchors/aliases."""
+    lines = text.splitlines(keepends=True)
+    start_idx = -1
+    for idx, line in enumerate(lines):
+        if line.startswith("proxies:"):
+            rest = line[len("proxies:"):].split("#", 1)[0].strip()
+            if rest:
+                # Inline flow sequence or scalar; let full loader handle it.
+                return None
+            start_idx = idx
+            break
+    if start_idx < 0:
+        return None
+
+    end_idx = len(lines)
+    for idx in range(start_idx + 1, len(lines)):
+        line = lines[idx]
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if line[0] not in (" ", "\t"):
+            if line.startswith("...") or line.startswith("---") or _TOP_LEVEL_KEY_RE.match(line):
+                end_idx = idx
+                break
+    sliced = "".join(lines[start_idx:end_idx])
+    if "&" in sliced or "*" in sliced:
+        return None
+    return sliced
+
+
 def parse_clash_yaml(text: str) -> list[ParsedNode]:
     """Parse a Clash/Mihomo YAML subscription document."""
     try:
@@ -290,7 +326,19 @@ def parse_clash_yaml(text: str) -> list[ParsedNode]:
             "PyYAML is required to parse Clash YAML subscriptions. Install PyYAML or run inside Docker."
         ) from exc
 
-    doc = yaml.safe_load(text)
+    text = text.lstrip("\ufeff")
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    doc: Any = None
+    sliced = _extract_proxies_yaml_slice(text)
+    if sliced is not None:
+        try:
+            candidate = yaml.load(sliced, Loader=loader)
+            if isinstance(candidate, dict) and isinstance(candidate.get("proxies"), list):
+                doc = candidate
+        except yaml.YAMLError:
+            doc = None
+    if doc is None:
+        doc = yaml.load(text, Loader=loader)
     if not isinstance(doc, dict) or not isinstance(doc.get("proxies"), list):
         raise ValueError("Clash YAML subscription missing top-level 'proxies' list")
 

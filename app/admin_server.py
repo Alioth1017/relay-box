@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hmac
-import ipaddress
 import json
 import os
 import re
@@ -13,7 +12,6 @@ import secrets
 import signal
 import socket
 import ssl
-import subprocess
 import sys
 import tempfile
 import threading
@@ -22,10 +20,10 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from http.cookies import SimpleCookie
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from app.acme_manager import (
     AcmeJobBusyError,
@@ -43,6 +41,23 @@ from app.acme_manager import (
     update_auto_renew_config,
     validate_issuable_domain,
 )
+from app.admin_helpers import (
+    StaticAssetCache,
+    accepts_gzip,
+    compress_gzip_bytes,
+    detect_sub_format as _detect_sub_format,
+    etag_matches,
+    format_wait_duration as _format_wait_duration,
+    is_allowed_admin_host as _is_allowed_admin_host,
+    is_allowed_redirect_host as _is_allowed_redirect_host,
+    is_same_origin as _is_same_origin,
+    make_qr_svg as _make_qr_svg,
+    mask_secret as _mask_secret,
+    probe_single_region as _probe_single_region,
+    redact_config_obj as _redact_config_obj,
+    tcp_open_many as _tcp_open_many,
+    validate_lan_credential as _validate_lan_credential,
+)
 from app.admin_auth import (
     ADMIN_LOCKOUT_FILE,
     SESSION_TTL_SECONDS,
@@ -51,6 +66,7 @@ from app.admin_auth import (
     change_admin_password,
     ensure_admin_credentials,
     get_password_source,
+    hash_session_token,
     issue_session,
     verify_password,
     verify_session,
@@ -82,11 +98,12 @@ from app.notifier import (
     save_notifications_config,
     send_test_notification,
 )
+from app.http_utils import PooledHTTPServer, set_tcp_nodelay
 from app.parsers import parse_subscription
-from app.parsers.models import decode_base64_flexible
-from app.parsers.uri import SUPPORTED_URI_SCHEMES
 from app.quota_store import (
+    METRICS_DB_FILENAME,
     TrafficCollector,
+    current_month_key,
     get_all_sub_usage,
     get_recent_samples,
     normalize_expires_at,
@@ -98,7 +115,6 @@ from app.settings import (
     MAX_REGEX_LENGTH,
     _parse_port,
     _validate_hostname,
-    curl_escape,
     default_settings_template,
     format_url_host,
     get_admin_host,
@@ -119,26 +135,14 @@ from app.version import check_latest_release, get_current_version
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 SESSION_COOKIE_NAME = "relay_session"
-CLASH_PROXIES_RE = re.compile(r"(?m)^proxies\s*:")
-ALIDNS_CRED_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 MAX_BODY_BYTES = 1 * 1024 * 1024
-_REDACTED_CONFIG_KEYS = frozenset(
-    {"password", "uuid", "private_key", "short_id", "pre_shared_key", "preshared_key", "secret"}
-)
-_PROBE_URLS = ("https://api.ipify.org", "https://ifconfig.me/ip")
 _MAX_CUSTOM_SUBS = 50
 _SUB_TOKEN_VALUE_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
 _SHORT_ID_RE = re.compile(r"^[0-9a-fA-F]{1,16}$")
 _SUB_ITEM_PATH_RE = re.compile(r"^/api/subscriptions/([A-Za-z0-9_-]+)$")
 _SUB_ROTATE_PATH_RE = re.compile(r"^/api/subscriptions/([A-Za-z0-9_-]+)/rotate$")
-
-
-def _validate_lan_credential(u: str, p: str) -> str | None:
-    if len(u) > 128 or any(ch in u for ch in (":", "\r", "\n", "\x00")):
-        return "invalid_username"
-    if len(p) > 256 or any(ch in p for ch in ("\r", "\n", "\x00")):
-        return "invalid_password"
-    return None
+_STATIC_CACHE = StaticAssetCache(WEB_DIR)
+_ALLOWED_DISABLED_REASONS = frozenset({"", "expired", "quota_exceeded"})
 
 STATIC_FILES: dict[str, tuple[str, str]] = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -154,14 +158,6 @@ STATIC_FILES: dict[str, tuple[str, str]] = {
 
 def _redact(text: str) -> str:
     return redact_sensitive_text(text)
-
-
-def _tcp_open(host: str, port: int, timeout: float = 0.8) -> bool:
-    try:
-        with socket.create_connection((host, port), timeout=timeout):
-            return True
-    except OSError:
-        return False
 
 
 def _read_supervisor_pid() -> int | None:
@@ -191,230 +187,46 @@ def _parse_cert_info(data_dir: Path) -> dict[str, Any]:
     return parse_cert_info(data_dir)
 
 
-def _parse_env_file(path: Path) -> dict[str, str]:
-    values: dict[str, str] = {}
-    if not path.is_file():
-        return values
-    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
+def _validate_secret_map(raw_map: Any, label: str, msg_fn) -> dict[str, str]:
+    if raw_map is None:
+        return {}
+    if not isinstance(raw_map, dict):
+        raise ValueError(msg_fn(f"备份中的 {label} 必须是对象", f"Backup {label} must be an object"))
+    if len(raw_map) > 200:
+        raise ValueError(msg_fn(f"备份中的 {label} 条目过多（上限 200）", f"Backup {label} exceeds 200 entries"))
+    out: dict[str, str] = {}
+    for k, v in raw_map.items():
+        if not isinstance(k, str) or not isinstance(v, str) or not v:
             continue
-        k, v = line.split("=", 1)
-        k = k.strip()
-        v = v.strip().strip('"').strip("'")
-        values[k] = v
-    return values
+        if len(k) > 128 or any(ch in k for ch in ("\r", "\n", "\x00")):
+            raise ValueError(msg_fn(f"备份中的 {label} 键名无效", f"Invalid key in backup {label}"))
+        if len(v) > 128 or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in v):
+            raise ValueError(msg_fn(f"备份中的 {label}[{k!r}] 格式无效", f"Invalid value in backup {label}[{k!r}]"))
+        out[k] = v
+    return out
 
 
-def _mask_secret(val: str) -> str:
-    if not val or val.startswith("PASTE_YOUR_"):
-        return ""
-    if len(val) <= 6:
-        return "*" * len(val)
-    return f"{val[:3]}***{val[-3:]}"
+_IMMUTABLE_STATIC_PATHS = frozenset({"/favicon.svg", "/favicon.ico", "/apple-touch-icon.png"})
+_MAX_KEEPALIVE_REQUESTS = 100
+_MAX_REVOKED_SESSIONS = 256
 
 
-def _redact_config_obj(obj: Any) -> Any:
-    if isinstance(obj, dict):
-        out: dict[str, Any] = {}
-        for k, v in obj.items():
-            if str(k).lower() in _REDACTED_CONFIG_KEYS:
-                if isinstance(v, list):
-                    out[k] = ["<redacted>" if isinstance(item, str) and item else item for item in v]
-                elif isinstance(v, str) and v:
-                    out[k] = "<redacted>"
-                else:
-                    out[k] = v
-            else:
-                out[k] = _redact_config_obj(v)
-        return out
-    if isinstance(obj, list):
-        return [_redact_config_obj(item) for item in obj]
-    return obj
-
-
-def _is_allowed_redirect_host(candidate: str, data_dir: Path) -> bool:
-    if not candidate or any(ch.isspace() for ch in candidate):
-        return False
-    if any(bad in candidate for bad in ("\r", "\n", "/", "\\", "@", "?", "#")):
-        return False
-    host_part = candidate
-    port_part: str | None = None
-    if candidate.startswith("["):
-        end_bracket = candidate.find("]")
-        if end_bracket == -1:
-            return False
-        host_part = candidate[1:end_bracket]
-        rest = candidate[end_bracket + 1 :]
-        if rest:
-            if not rest.startswith(":"):
-                return False
-            port_part = rest[1:]
-    elif candidate.count(":") == 1:
-        host_part, port_part = candidate.rsplit(":", 1)
-    elif candidate.count(":") > 1:
-        return False
-
-    if port_part is not None:
-        try:
-            port_num = int(port_part)
-        except ValueError:
-            return False
-        if not (1 <= port_num <= 65535):
-            return False
-
-    clean_host = host_part.strip().lower().rstrip(".")
-    if not clean_host:
-        return False
-    if clean_host == "localhost":
-        return True
+def _file_sig(path: Path) -> tuple[int, int, int] | None:
     try:
-        ip_obj = ipaddress.ip_address(clean_host)
-        ip_obj = getattr(ip_obj, "ipv4_mapped", None) or ip_obj
-        return not ip_obj.is_unspecified and (
-            ip_obj.is_loopback or ip_obj.is_private or ip_obj.is_link_local
-        )
-    except ValueError:
-        pass
-
-    settings_path = data_dir / "settings.json"
-    if settings_path.is_file():
-        try:
-            configured = str(load_settings(settings_path).get("domain") or "").strip().lower().rstrip(".")
-            if configured and clean_host == configured:
-                return True
-        except Exception:
-            pass
-    return False
-
-
-def _probe_single_region(
-    tag: str,
-    lan_port: int,
-    username: str,
-    password: str,
-    timeout: int = 8,
-) -> dict[str, Any]:
-    proxy_url = f"socks5h://127.0.0.1:{lan_port}"
-    last_err = ""
-    for target_url in _PROBE_URLS:
-        cfg_lines = [
-            f'proxy = "{curl_escape(proxy_url)}"',
-            f'url = "{curl_escape(target_url)}"',
-            f"max-time = {int(timeout)}",
-            "silent",
-            "show-error",
-            "location",
-        ]
-        if username:
-            cfg_lines.append(f'proxy-user = "{curl_escape(f"{username}:{password}")}"')
-        cfg_data = "\n".join(cfg_lines) + "\n"
-        t0 = time.monotonic()
-        try:
-            proc = subprocess.run(
-                ["curl", "-K", "-"],
-                input=cfg_data,
-                capture_output=True,
-                text=True,
-                timeout=timeout + 3,
-                check=False,
-            )
-            elapsed_ms = int(round((time.monotonic() - t0) * 1000))
-            if proc.returncode == 0:
-                ip_text = proc.stdout.strip().splitlines()[0].strip() if proc.stdout.strip() else ""
-                if ip_text and len(ip_text) <= 64 and " " not in ip_text:
-                    return {
-                        "tag": tag,
-                        "ok": True,
-                        "latency_ms": elapsed_ms,
-                        "egress_ip": ip_text,
-                        "error": "",
-                    }
-                last_err = "Unexpected response from IP check endpoint"
-            else:
-                last_err = _redact((proc.stderr or "").strip()) or f"curl exit {proc.returncode}"
-        except subprocess.TimeoutExpired:
-            last_err = "Request timed out"
-        except FileNotFoundError:
-            return {
-                "tag": tag,
-                "ok": False,
-                "latency_ms": None,
-                "egress_ip": "",
-                "error": "curl binary not found",
-            }
-        except Exception as exc:
-            last_err = _redact(str(exc))
-    return {
-        "tag": tag,
-        "ok": False,
-        "latency_ms": None,
-        "egress_ip": "",
-        "error": last_err,
-    }
-
-
-def _make_qr_svg(content: str) -> str | None:
-    try:
-        import io
-        import segno  # type: ignore[import-untyped]
-
-        qr = segno.make(content, error="l")
-        buf = io.BytesIO()
-        qr.save(
-            buf,
-            kind="svg",
-            xmldecl=False,
-            scale=5,
-            border=2,
-            omitsize=True,
-            dark="#111827",
-            light="#ffffff",
-        )
-        return buf.getvalue().decode("utf-8")
-    except Exception:
+        st = path.stat()
+    except OSError:
         return None
+    return (int(st.st_mtime_ns), int(st.st_size), int(st.st_ino))
 
 
-def _detect_sub_format(raw_text: str) -> str:
-    stripped = raw_text.lstrip("\ufeff").strip()
-    if stripped.startswith("{"):
-        try:
-            obj = json.loads(stripped)
-            if isinstance(obj, dict) and isinstance(obj.get("outbounds"), list):
-                return "sing-box-json"
-        except Exception:
-            pass
-    if CLASH_PROXIES_RE.search(stripped):
-        return "clash-yaml"
-    lines = [line.strip() for line in stripped.splitlines() if line.strip()]
-    if any(line.lower().startswith(SUPPORTED_URI_SCHEMES) for line in lines):
-        return "uri-plain"
-    try:
-        decoded = decode_base64_flexible(stripped).decode("utf-8", errors="replace").strip()
-        if decoded.startswith("{"):
-            return "base64(sing-box-json)"
-        if CLASH_PROXIES_RE.search(decoded):
-            return "base64(clash-yaml)"
-        return "uri-base64"
-    except Exception:
-        return "unknown"
-
-
-def _format_wait_duration(seconds: int, lang: str) -> str:
-    secs_total = max(1, int(seconds))
-    mins, secs = divmod(secs_total, 60)
-    if lang == "en":
-        if mins and secs == 0:
-            return f"{mins}m"
-        if mins:
-            return f"{mins}m {secs}s"
-        return f"{secs}s"
-    if mins and secs == 0:
-        return f"{mins} 分钟"
-    if mins:
-        return f"{mins} 分 {secs} 秒"
-    return f"{secs} 秒"
+def _encode_json_pair(payload: dict[str, Any]) -> tuple[bytes, bytes | None]:
+    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    gz: bytes | None = None
+    if len(raw) >= 1024:
+        compressed = compress_gzip_bytes(raw, compresslevel=5)
+        if len(compressed) < len(raw):
+            gz = compressed
+    return raw, gz
 
 
 class AdminState:
@@ -426,6 +238,44 @@ class AdminState:
         self.rate_limiter = LoginRateLimiter(state_path=data_dir / ADMIN_LOCKOUT_FILE)
         self.mutation_lock = threading.Lock()
         self.collector = TrafficCollector()
+        self.cache_lock = threading.Lock()
+        self.export_cache: dict[tuple[Any, ...], tuple[bytes, bytes | None]] = {}
+        self.logs_cache: dict[tuple[tuple[int, int, int] | None, int, str], tuple[bytes, bytes | None]] = {}
+        self.config_upstreams_cache: tuple[
+            tuple[tuple[int, int, int] | None, tuple[int, int, int] | None],
+            list[dict[str, Any]],
+        ] | None = None
+        self.revoked_lock = threading.Lock()
+        self.revoked_sessions: dict[str, int] = {}
+
+    def revoke_session_token(self, cookie_value: str) -> None:
+        if not cookie_value:
+            return
+        digest = hash_session_token(cookie_value)
+        now = int(time.time())
+        exp = now + SESSION_TTL_SECONDS
+        with self.revoked_lock:
+            expired = [k for k, v in self.revoked_sessions.items() if v < now]
+            for k in expired:
+                self.revoked_sessions.pop(k, None)
+            if len(self.revoked_sessions) >= _MAX_REVOKED_SESSIONS:
+                oldest = min(self.revoked_sessions, key=self.revoked_sessions.get)  # type: ignore[arg-type]
+                self.revoked_sessions.pop(oldest, None)
+            self.revoked_sessions[digest] = exp
+
+    def is_session_revoked(self, cookie_value: str) -> bool:
+        if not cookie_value:
+            return False
+        digest = hash_session_token(cookie_value)
+        now = int(time.time())
+        with self.revoked_lock:
+            exp = self.revoked_sessions.get(digest)
+            if exp is None:
+                return False
+            if exp < now:
+                self.revoked_sessions.pop(digest, None)
+                return False
+            return True
 
     def is_setup_mode(self) -> bool:
         return not (self.data_dir / "settings.json").is_file() or not (
@@ -441,17 +291,135 @@ class AdminState:
 
 def make_admin_handler(state: AdminState):
     class AdminHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
         server_version = ""
         sys_version = ""
+        _req_count = 0
+        _body_consumed = False
 
         def _security_headers(self) -> None:
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
             self.send_header(
                 "Content-Security-Policy",
-                "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'",
+                "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+                "script-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'",
             )
+            if isinstance(self.connection, ssl.SSLSocket):
+                self.send_header("Strict-Transport-Security", "max-age=31536000")
+
+        def _check_host_and_origin(self, *, is_mutation: bool) -> bool:
+            self._req_count += 1
+            if self._req_count >= _MAX_KEEPALIVE_REQUESTS:
+                self.close_connection = True
+            host_hdr = str(self.headers.get("Host") or "").strip()
+            if not _is_allowed_admin_host(host_hdr, state.data_dir):
+                self.close_connection = True
+                self._send_json(
+                    421,
+                    {
+                        "error": self._msg(
+                            "未授权的 Host 访问请求（如需经反代或自定义域名访问，请设置 ADMIN_ALLOWED_HOSTS）",
+                            "Disallowed Host header (configure domain or ADMIN_ALLOWED_HOSTS to allow)",
+                        )
+                    },
+                    compress=False,
+                )
+                return False
+            if is_mutation:
+                sfs = str(self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+                if sfs == "cross-site":
+                    self.close_connection = True
+                    self._send_json(
+                        403,
+                        {
+                            "error": self._msg(
+                                "已拦截跨站请求",
+                                "Cross-site request blocked",
+                            )
+                        },
+                        compress=False,
+                    )
+                    return False
+                origin_hdr = self.headers.get("Origin")
+                if origin_hdr is not None and not _is_same_origin(
+                    origin_hdr,
+                    host_hdr,
+                    is_https=isinstance(self.connection, ssl.SSLSocket),
+                ):
+                    self.close_connection = True
+                    self._send_json(
+                        403,
+                        {
+                            "error": self._msg(
+                                "Origin 来源校验失败，已拦截请求",
+                                "Origin validation failed; request blocked",
+                            )
+                        },
+                        compress=False,
+                    )
+                    return False
+            return True
+
+        def _accepts_gzip(self) -> bool:
+            return accepts_gzip(self.headers.get("Accept-Encoding"))
+
+        def _enforce_tls_transport(self) -> bool:
+            tls_active = self.server.is_tls_active()
+            is_ssl = isinstance(self.connection, ssl.SSLSocket)
+            if tls_active and not is_ssl:
+                self.close_connection = True
+                self.send_response(426)
+                self._security_headers()
+                self.send_header("Upgrade", "TLS/1.2")
+                self.send_header("Connection", "close")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return False
+            if not tls_active and is_ssl:
+                self.close_connection = True
+            return True
+
+        def _has_unread_request_body(self) -> bool:
+            if self._body_consumed:
+                return False
+            if self.headers.get("Transfer-Encoding"):
+                return True
+            raw_len = (self.headers.get("Content-Length") or "0").strip()
+            return raw_len not in {"", "0"}
+
+        def _send_preencoded_json(
+            self,
+            status: int,
+            raw_body: bytes,
+            gz_body: bytes | None,
+            *,
+            extra_headers: list[tuple[str, str]] | None = None,
+        ) -> None:
+            if self._has_unread_request_body():
+                self.close_connection = True
+            has_conn_hdr = bool(extra_headers and any(k.lower() == "connection" for k, _ in extra_headers))
+            use_gzip = gz_body is not None and self._accepts_gzip()
+            body = gz_body if use_gzip and gz_body is not None else raw_body
+            self.send_response(status)
+            self._security_headers()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            if gz_body is not None:
+                self.send_header("Vary", "Accept-Encoding")
+            if use_gzip:
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(body)))
+            if self.close_connection and not has_conn_hdr:
+                self.send_header("Connection", "close")
+            if extra_headers:
+                for k, v in extra_headers:
+                    self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
 
         def _send_json(
             self,
@@ -459,18 +427,14 @@ def make_admin_handler(state: AdminState):
             payload: dict[str, Any],
             *,
             extra_headers: list[tuple[str, str]] | None = None,
+            compress: bool = True,
         ) -> None:
-            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            self.send_response(status)
-            self._security_headers()
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Length", str(len(body)))
-            if extra_headers:
-                for k, v in extra_headers:
-                    self.send_header(k, v)
-            self.end_headers()
-            self.wfile.write(body)
+            if compress:
+                raw_body, gz_body = _encode_json_pair(payload)
+            else:
+                raw_body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                gz_body = None
+            self._send_preencoded_json(status, raw_body, gz_body, extra_headers=extra_headers)
 
         def _read_json_body(self) -> dict[str, Any]:
             raw_len = self.headers.get("Content-Length", "0")
@@ -481,26 +445,32 @@ def make_admin_handler(state: AdminState):
             if length < 0 or length > MAX_BODY_BYTES:
                 raise ValueError("Request body too large")
             if length == 0:
+                self._body_consumed = True
                 return {}
             data = self.rfile.read(length)
+            self._body_consumed = True
             parsed = json.loads(data.decode("utf-8"))
             if not isinstance(parsed, dict):
                 raise ValueError("Request body must be a JSON object")
             return parsed
 
-        def _get_session_csrf(self) -> str | None:
+        def _get_session_cookie_value(self) -> str:
             cookie_header = self.headers.get("Cookie", "")
             if not cookie_header:
-                return None
+                return ""
             jar = SimpleCookie()
             try:
                 jar.load(cookie_header)
             except Exception:
-                return None
+                return ""
             morsel = jar.get(SESSION_COOKIE_NAME)
-            if morsel is None:
+            return morsel.value if morsel is not None and morsel.value else ""
+
+        def _get_session_csrf(self) -> str | None:
+            cookie_val = self._get_session_cookie_value()
+            if not cookie_val or state.is_session_revoked(cookie_val):
                 return None
-            return verify_session(state.session_secret, morsel.value)
+            return verify_session(state.session_secret, cookie_val)
 
         def _req_lang(self) -> str:
             raw = str(self.headers.get("Accept-Language") or "").strip().lower()
@@ -539,23 +509,49 @@ def make_admin_handler(state: AdminState):
                 self.end_headers()
                 return
             filename, content_type = entry
-            file_path = WEB_DIR / filename
-            if not file_path.is_file():
+            cached = _STATIC_CACHE.get(filename, content_type)
+            if cached is None:
                 self.send_response(404)
                 self._security_headers()
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
-            data = file_path.read_bytes()
+            raw_data, gz_data, etag = cached
+            cache_ctrl = (
+                "public, max-age=86400"
+                if req_path in _IMMUTABLE_STATIC_PATHS
+                else "no-cache"
+            )
+            if etag_matches(self.headers.get("If-None-Match"), etag):
+                self.send_response(304)
+                self._security_headers()
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", cache_ctrl)
+                if gz_data is not None:
+                    self.send_header("Vary", "Accept-Encoding")
+                self.end_headers()
+                return
+            use_gzip = gz_data is not None and self._accepts_gzip()
+            data = gz_data if use_gzip and gz_data is not None else raw_data
             self.send_response(200)
             self._security_headers()
             self.send_header("Content-Type", content_type)
-            self.send_header("Cache-Control", "no-cache")
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", cache_ctrl)
+            if gz_data is not None:
+                self.send_header("Vary", "Accept-Encoding")
+            if use_gzip:
+                self.send_header("Content-Encoding", "gzip")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
 
         def do_GET(self) -> None:
+            self._body_consumed = False
+            if not self._enforce_tls_transport():
+                return
+            if not self._check_host_and_origin(is_mutation=False):
+                return
             parsed = urlsplit(self.path)
             path = parsed.path
             if not path.startswith("/api/"):
@@ -629,6 +625,11 @@ def make_admin_handler(state: AdminState):
                 self._send_json(500, {"error": _redact(str(exc))})
 
         def do_POST(self) -> None:
+            self._body_consumed = False
+            if not self._enforce_tls_transport():
+                return
+            if not self._check_host_and_origin(is_mutation=True):
+                return
             path = urlsplit(self.path).path
             if path == "/api/login":
                 self._handle_login()
@@ -687,6 +688,11 @@ def make_admin_handler(state: AdminState):
                 self._send_json(500, {"error": _redact(str(exc))})
 
         def do_PUT(self) -> None:
+            self._body_consumed = False
+            if not self._enforce_tls_transport():
+                return
+            if not self._check_host_and_origin(is_mutation=True):
+                return
             path = urlsplit(self.path).path
             if self._require_auth(check_csrf=True) is None:
                 return
@@ -720,6 +726,11 @@ def make_admin_handler(state: AdminState):
                 self._send_json(500, {"error": _redact(str(exc))})
 
         def do_DELETE(self) -> None:
+            self._body_consumed = False
+            if not self._enforce_tls_transport():
+                return
+            if not self._check_host_and_origin(is_mutation=True):
+                return
             path = urlsplit(self.path).path
             if self._require_auth(check_csrf=True) is None:
                 return
@@ -865,7 +876,8 @@ def make_admin_handler(state: AdminState):
             )
 
         def _handle_logout(self) -> None:
-            csrf = self._get_session_csrf()
+            cookie_val = self._get_session_cookie_value()
+            csrf = verify_session(state.session_secret, cookie_val) if cookie_val and not state.is_session_revoked(cookie_val) else None
             if csrf is not None:
                 provided = self.headers.get("X-CSRF-Token", "")
                 if not provided or not hmac.compare_digest(provided, csrf):
@@ -879,6 +891,11 @@ def make_admin_handler(state: AdminState):
                         },
                     )
                     return
+                state.revoke_session_token(cookie_val)
+            try:
+                self._read_json_body()
+            except Exception:
+                pass
             cookie_header = f"{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
             if isinstance(self.connection, ssl.SSLSocket):
                 cookie_header += "; Secure"
@@ -919,34 +936,40 @@ def make_admin_handler(state: AdminState):
             enabled_region_count = 0
             sync_interval_minutes = 60
 
+            loaded_settings: dict[str, Any] | None = None
             settings_path = state.data_dir / "settings.json"
             if settings_path.is_file():
                 try:
-                    settings = load_settings(settings_path)
-                    all_regions = settings["regions"]
+                    loaded_settings = load_settings(settings_path)
+                    all_regions = loaded_settings["regions"]
                     active_regions = [r for r in all_regions if r.get("enabled", True)]
                     region_count = len(all_regions)
                     enabled_region_count = len(active_regions)
-                    sync_interval_minutes = int(settings.get("sync_interval_minutes", 60))
-                    port_defs = [("in-auto", int(settings["lan_auto_port"]), "lan")]
+                    sync_interval_minutes = int(loaded_settings.get("sync_interval_minutes", 60))
+                    port_defs = [("in-auto", int(loaded_settings["lan_auto_port"]), "lan")]
                     for r in active_regions:
                         port_defs.append((str(r["inbound_tag"]), int(r["lan_port"]), "lan"))
-                    port_defs.append(("in-vless-public", int(settings["public_vless_port"]), "public"))
-                    port_defs.append(("sub_server", int(settings["sub_port"]), "subscription"))
+                    port_defs.append(("in-vless-public", int(loaded_settings["public_vless_port"]), "public"))
+                    port_defs.append(("sub_server", int(loaded_settings["sub_port"]), "subscription"))
+                    open_map = _tcp_open_many(
+                        "127.0.0.1",
+                        [p for _, p, _ in port_defs],
+                        timeout=0.35,
+                    )
                     for label, port, kind in port_defs:
                         ports.append(
                             {
                                 "label": label,
                                 "port": port,
                                 "kind": kind,
-                                "open": _tcp_open("127.0.0.1", port),
+                                "open": open_map.get(port, False),
                             }
                         )
-                    if settings.get("public_hy2_enabled"):
+                    if loaded_settings.get("public_hy2_enabled"):
                         ports.append(
                             {
                                 "label": "in-hy2-public (UDP)",
-                                "port": int(settings["public_hy2_port"]),
+                                "port": int(loaded_settings["public_hy2_port"]),
                                 "kind": "public",
                                 "open": bool(runtime.get("sing_box_pid")),
                             }
@@ -956,32 +979,68 @@ def make_admin_handler(state: AdminState):
 
             config_path = state.data_dir / "config.json"
             if config_path.is_file():
-                try:
-                    cfg = json.loads(config_path.read_text(encoding="utf-8"))
-                    remark_map: dict[str, str] = {}
-                    port_map: dict[str, int] = {}
-                    if settings_path.is_file():
-                        for r in load_settings(settings_path)["regions"]:
-                            remark_map[str(r["tag"])] = str(r["remark"])
-                            port_map[str(r["tag"])] = int(r["lan_port"])
-                    for ob in cfg.get("outbounds", []):
-                        if ob.get("type") in {"urltest", "direct", "block"}:
-                            continue
-                        tag = str(ob.get("tag") or "")
-                        if tag not in remark_map:
-                            continue
-                        upstreams.append(
-                            {
-                                "tag": tag,
-                                "remark": remark_map.get(tag, tag),
-                                "lan_port": port_map.get(tag),
-                                "protocol": str(ob.get("type") or ""),
-                                "server": str(ob.get("server") or ""),
-                                "server_port": ob.get("server_port"),
-                            }
-                        )
-                except Exception:
-                    pass
+                cfg_key = (_file_sig(config_path), _file_sig(settings_path))
+                cached_upstreams: list[dict[str, Any]] | None = None
+                with state.cache_lock:
+                    if (
+                        state.config_upstreams_cache is not None
+                        and state.config_upstreams_cache[0] == cfg_key
+                    ):
+                        cached_upstreams = state.config_upstreams_cache[1]
+                if cached_upstreams is not None:
+                    upstreams = cached_upstreams
+                else:
+                    try:
+                        cfg = json.loads(config_path.read_text(encoding="utf-8"))
+                        remark_map: dict[str, str] = {}
+                        port_map: dict[str, int] = {}
+                        if loaded_settings is not None:
+                            for r in loaded_settings["regions"]:
+                                remark_map[str(r["tag"])] = str(r["remark"])
+                                port_map[str(r["tag"])] = int(r["lan_port"])
+                        outbounds_list = cfg.get("outbounds", [])
+                        outbounds_by_tag = {
+                            str(item.get("tag") or ""): item
+                            for item in outbounds_list
+                            if isinstance(item, dict) and item.get("tag")
+                        }
+                        parsed_upstreams: list[dict[str, Any]] = []
+                        for ob in outbounds_list:
+                            if not isinstance(ob, dict):
+                                continue
+                            ob_type = str(ob.get("type") or "")
+                            if ob_type in {"urltest", "direct", "block"}:
+                                continue
+                            tag = str(ob.get("tag") or "")
+                            if tag not in remark_map:
+                                continue
+                            proto_label = ob_type
+                            server = str(ob.get("server") or "")
+                            server_port = ob.get("server_port")
+                            if ob_type == "selector":
+                                cands = ob.get("outbounds") if isinstance(ob.get("outbounds"), list) else []
+                                default_tag = str(ob.get("default") or (cands[0] if cands else ""))
+                                cand_ob = outbounds_by_tag.get(default_tag)
+                                if isinstance(cand_ob, dict):
+                                    cand_type = str(cand_ob.get("type") or "")
+                                    proto_label = f"{cand_type} (selector)" if cand_type else "selector"
+                                    server = str(cand_ob.get("server") or "")
+                                    server_port = cand_ob.get("server_port")
+                            parsed_upstreams.append(
+                                {
+                                    "tag": tag,
+                                    "remark": remark_map.get(tag, tag),
+                                    "lan_port": port_map.get(tag),
+                                    "protocol": proto_label,
+                                    "server": server,
+                                    "server_port": server_port,
+                                }
+                            )
+                        upstreams = parsed_upstreams
+                        with state.cache_lock:
+                            state.config_upstreams_cache = (cfg_key, parsed_upstreams)
+                    except Exception:
+                        pass
 
             self._send_json(
                 200,
@@ -1273,10 +1332,10 @@ def make_admin_handler(state: AdminState):
         def _handle_get_auth(self) -> None:
             auth_path = state.data_dir / "auth.json"
             if not auth_path.is_file():
-                self._send_json(200, {"users": []})
+                self._send_json(200, {"users": []}, compress=False)
                 return
             payload = json.loads(auth_path.read_text(encoding="utf-8"))
-            self._send_json(200, {"users": payload.get("users", [])})
+            self._send_json(200, {"users": payload.get("users", [])}, compress=False)
 
         def _handle_put_auth(self) -> None:
             body = self._read_json_body()
@@ -1467,6 +1526,26 @@ def make_admin_handler(state: AdminState):
                 )
                 return
 
+            lang = self._req_lang()
+            export_key = (
+                _file_sig(pub_path),
+                _file_sig(settings_path),
+                _file_sig(auth_path),
+                _file_sig(links_path),
+                _file_sig(state.data_dir / "tls_state.json"),
+                _file_sig(state.data_dir / "certs" / "fullchain.pem"),
+                _file_sig(state.data_dir / "certs" / "privkey.pem"),
+                _file_sig(state.data_dir / METRICS_DB_FILENAME),
+                _file_sig(state.data_dir / f"{METRICS_DB_FILENAME}-wal"),
+                current_month_key(),
+                lang,
+            )
+            with state.cache_lock:
+                cached_export = state.export_cache.get(export_key)
+            if cached_export is not None:
+                self._send_preencoded_json(200, cached_export[0], cached_export[1])
+                return
+
             pub = json.loads(pub_path.read_text(encoding="utf-8"))
             settings = load_settings(settings_path)
             all_regions = settings["regions"]
@@ -1553,6 +1632,7 @@ def make_admin_handler(state: AdminState):
             remark_map = {"auto": str(settings["lan_auto_remark"])}
             for r in active_regions:
                 remark_map[str(r["tag"])] = str(r["remark"])
+            tag_by_remark = {v: k for k, v in remark_map.items()}
 
             raw_links: list[str] = []
             if links_path.is_file():
@@ -1563,11 +1643,19 @@ def make_admin_handler(state: AdminState):
                 ]
             share_links = []
             for idx, uri in enumerate(raw_links):
-                tag = user_order[idx] if idx < len(user_order) else f"node-{idx}"
+                is_hy2 = uri.lower().startswith(("hysteria2://", "hy2://"))
+                frag = unquote(urlsplit(uri).fragment).strip()
+                base_remark = frag[:-6] if (is_hy2 and frag.endswith(" [Hy2]")) else frag
+                matched_tag = tag_by_remark.get(base_remark)
+                if matched_tag is None:
+                    fallback_tag = user_order[idx] if idx < len(user_order) else f"node-{idx}"
+                    matched_tag = fallback_tag if not frag else f"node-{idx}"
+                display_remark = frag or remark_map.get(matched_tag, matched_tag)
                 share_links.append(
                     {
-                        "tag": tag,
-                        "remark": remark_map.get(tag, tag),
+                        "tag": matched_tag,
+                        "remark": display_remark,
+                        "protocol": "hysteria2" if is_hy2 else "vless",
                         "uri": uri,
                         "qr_svg": _make_qr_svg(uri),
                     }
@@ -1575,31 +1663,34 @@ def make_admin_handler(state: AdminState):
 
             # NEVER expose private_key or raw custom subscription UUIDs!
             users_map = pub.get("users") if isinstance(pub.get("users"), dict) else {}
-            self._send_json(
-                200,
-                {
-                    "ready": True,
-                    "public_sub_url": public_sub_url,
-                    "public_sub_qr_svg": public_sub_qr_svgs["v2rayn"],
-                    "public_sub_urls": public_sub_urls,
-                    "public_sub_qr_svgs": public_sub_qr_svgs,
-                    "available_regions": available_regions,
-                    "subscriptions": subscriptions,
-                    "lan_proxies": lan_proxies,
-                    "share_links": share_links,
-                    "public_info": {
-                        "domain": pub["domain"],
-                        "vless_port": pub["vless_port"],
-                        "sub_port": pub["sub_port"],
-                        "sni": pub["sni"],
-                        "short_id": pub["short_id"],
-                        "public_key": pub["public_key"],
-                        "hy2_enabled": bool(settings.get("public_hy2_enabled", False)),
-                        "hy2_port": int(settings.get("public_hy2_port", 20821)),
-                        "users": [u for u in user_order if u in users_map],
-                    },
+            export_payload = {
+                "ready": True,
+                "public_sub_url": public_sub_url,
+                "public_sub_qr_svg": public_sub_qr_svgs["v2rayn"],
+                "public_sub_urls": public_sub_urls,
+                "public_sub_qr_svgs": public_sub_qr_svgs,
+                "available_regions": available_regions,
+                "subscriptions": subscriptions,
+                "lan_proxies": lan_proxies,
+                "share_links": share_links,
+                "public_info": {
+                    "domain": pub["domain"],
+                    "vless_port": pub["vless_port"],
+                    "sub_port": pub["sub_port"],
+                    "sni": pub["sni"],
+                    "short_id": pub["short_id"],
+                    "public_key": pub["public_key"],
+                    "hy2_enabled": bool(settings.get("public_hy2_enabled", False)),
+                    "hy2_port": int(settings.get("public_hy2_port", 20821)),
+                    "users": [u for u in user_order if u in users_map],
                 },
-            )
+            }
+            raw_body, gz_body = _encode_json_pair(export_payload)
+            with state.cache_lock:
+                if len(state.export_cache) >= 4:
+                    state.export_cache.clear()
+                state.export_cache[export_key] = (raw_body, gz_body)
+            self._send_preencoded_json(200, raw_body, gz_body)
 
         def _handle_create_subscription(self) -> None:
             if state.is_setup_mode():
@@ -1613,8 +1704,8 @@ def make_admin_handler(state: AdminState):
             name, enabled, include_auto, regions, expires_at, traffic_limit_gb = self._validate_custom_sub_payload(body, all_region_tags)
 
             with state.mutation_guard():
-                pub = json.loads(pub_path.read_text(encoding="utf-8"))
                 old_text = pub_path.read_text(encoding="utf-8")
+                pub = json.loads(old_text)
                 subs = pub.get("subscriptions") if isinstance(pub.get("subscriptions"), list) else []
                 if len(subs) >= _MAX_CUSTOM_SUBS:
                     raise ValueError(
@@ -1700,8 +1791,8 @@ def make_admin_handler(state: AdminState):
             active_tags = {str(r["tag"]) for r in settings["regions"] if r.get("enabled", True)}
 
             with state.mutation_guard():
-                pub = json.loads(pub_path.read_text(encoding="utf-8"))
                 old_text = pub_path.read_text(encoding="utf-8")
+                pub = json.loads(old_text)
                 subs = pub.get("subscriptions") if isinstance(pub.get("subscriptions"), list) else []
                 target_sub = next((s for s in subs if isinstance(s, dict) and s.get("id") == sub_id), None)
                 if target_sub is None:
@@ -1786,8 +1877,8 @@ def make_admin_handler(state: AdminState):
                 raise ValueError(self._msg("尚未完成初始化配置", "Setup not complete yet"))
             pub_path = state.data_dir / "public_inbound.json"
             with state.mutation_guard():
-                pub = json.loads(pub_path.read_text(encoding="utf-8"))
                 old_text = pub_path.read_text(encoding="utf-8")
+                pub = json.loads(old_text)
                 subs = pub.get("subscriptions") if isinstance(pub.get("subscriptions"), list) else []
                 new_subs = [s for s in subs if not (isinstance(s, dict) and s.get("id") == sub_id)]
                 if len(new_subs) == len(subs):
@@ -1823,8 +1914,8 @@ def make_admin_handler(state: AdminState):
                 )
             pub_path = state.data_dir / "public_inbound.json"
             with state.mutation_guard():
-                pub = json.loads(pub_path.read_text(encoding="utf-8"))
                 old_text = pub_path.read_text(encoding="utf-8")
+                pub = json.loads(old_text)
                 subs = pub.get("subscriptions") if isinstance(pub.get("subscriptions"), list) else []
                 existing_tokens = {str(pub.get("sub_token") or "")} | {
                     str(s.get("token") or "") for s in subs if isinstance(s, dict)
@@ -1903,8 +1994,8 @@ def make_admin_handler(state: AdminState):
             body = self._read_json_body()
             target = str(body.get("target") or "").strip()
             with state.mutation_guard():
-                pub = json.loads(pub_path.read_text(encoding="utf-8"))
                 old_text = pub_path.read_text(encoding="utf-8")
+                pub = json.loads(old_text)
 
                 if target == "sub_token":
                     alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
@@ -2049,6 +2140,7 @@ def make_admin_handler(state: AdminState):
             )
             if admin_https is not None:
                 active = self.server.set_admin_https(bool(st["admin_https"]))
+                self.close_connection = True
             else:
                 active = self.server.is_tls_active()
             self._send_json(
@@ -2187,7 +2279,7 @@ def make_admin_handler(state: AdminState):
             try:
                 conns_payload = clash_get_connections(c_port, c_secret)
                 proxies_payload = clash_get_proxies(c_port, c_secret)
-                snap = state.collector.record_connections_snapshot(state.data_dir, conns_payload)
+                snap = state.collector.compute_live_rates(conns_payload)
                 regions_info = extract_region_selectors(proxies_payload, tags)
                 sub_usage = get_all_sub_usage(state.data_dir)
                 self._send_json(
@@ -2334,24 +2426,54 @@ def make_admin_handler(state: AdminState):
             query = str((qs.get("q") or [""])[0]).strip().lower()
 
             log_file = get_log_file()
-            if not log_file.is_file():
+            log_sig = _file_sig(log_file)
+            if log_sig is None:
                 self._send_json(200, {"lines": []})
                 return
+            cache_key = (log_sig, tail, query)
+            with state.cache_lock:
+                cached_logs = state.logs_cache.get(cache_key)
+            if cached_logs is not None:
+                self._send_preencoded_json(200, cached_logs[0], cached_logs[1])
+                return
+
             max_log_bytes = 512 * 1024
+            size = log_sig[1]
             with open(log_file, "rb") as fh:
-                fh.seek(0, os.SEEK_END)
-                size = fh.tell()
-                offset = max(0, size - max_log_bytes)
-                fh.seek(offset, os.SEEK_SET)
-                raw_bytes = fh.read(max_log_bytes)
-            text = raw_bytes.decode("utf-8", errors="replace")
-            lines = text.splitlines()
-            if offset > 0 and lines:
-                lines = lines[1:]
+                if not query and size > 65536:
+                    chunk = min(size, max(65536, tail * 512))
+                    offset = max(0, size - chunk)
+                    fh.seek(offset, os.SEEK_SET)
+                    raw_bytes = fh.read(chunk)
+                    text = raw_bytes.decode("utf-8", errors="replace")
+                    lines = text.splitlines()
+                    if offset > 0 and lines:
+                        lines = lines[1:]
+                    if len(lines) < tail and chunk < max_log_bytes and offset > 0:
+                        offset = max(0, size - max_log_bytes)
+                        fh.seek(offset, os.SEEK_SET)
+                        raw_bytes = fh.read(max_log_bytes)
+                        text = raw_bytes.decode("utf-8", errors="replace")
+                        lines = text.splitlines()
+                        if offset > 0 and lines:
+                            lines = lines[1:]
+                else:
+                    offset = max(0, size - max_log_bytes)
+                    fh.seek(offset, os.SEEK_SET)
+                    raw_bytes = fh.read(max_log_bytes)
+                    text = raw_bytes.decode("utf-8", errors="replace")
+                    lines = text.splitlines()
+                    if offset > 0 and lines:
+                        lines = lines[1:]
             if query:
                 lines = [ln for ln in lines if query in ln.lower()]
             sliced = [_redact(ln) for ln in lines[-tail:]]
-            self._send_json(200, {"lines": sliced})
+            raw_body, gz_body = _encode_json_pair({"lines": sliced})
+            with state.cache_lock:
+                if len(state.logs_cache) >= 8:
+                    state.logs_cache.clear()
+                state.logs_cache[cache_key] = (raw_body, gz_body)
+            self._send_preencoded_json(200, raw_body, gz_body)
 
         def _handle_get_version(self, qs: dict[str, list[str]]) -> None:
             raw_force = str((qs.get("force") or [""])[0]).strip().lower()
@@ -2580,6 +2702,7 @@ def make_admin_handler(state: AdminState):
                 extra_headers=[
                     ("Content-Disposition", 'attachment; filename="relay-box-backup.json"')
                 ],
+                compress=False,
             )
 
         def _handle_backup_restore(self) -> None:
@@ -2716,6 +2839,9 @@ def make_admin_handler(state: AdminState):
                                 f"Invalid public_inbound.{kname} format in backup",
                             )
                         )
+                clean_pub_hy2 = _validate_secret_map(
+                    raw_pub.get("hy2_users"), "public_inbound.hy2_users", self._msg
+                )
                 clean_subs: list[dict[str, Any]] = []
                 if "subscriptions" in raw_pub:
                     if not isinstance(raw_pub["subscriptions"], list):
@@ -2771,6 +2897,21 @@ def make_admin_handler(state: AdminState):
                                     )
                                 ) from None
                             sub_users_clean[uk] = uv
+                        sub_hy2_clean = _validate_secret_map(
+                            s.get("hy2_users"),
+                            f"public_inbound.subscriptions[{idx}].hy2_users",
+                            self._msg,
+                        )
+                        sub_expires = normalize_expires_at(s.get("expires_at", ""))
+                        sub_limit_gb = normalize_traffic_limit_gb(s.get("traffic_limit_gb", 0))
+                        sub_reason = str(s.get("disabled_reason") or "").strip()
+                        if sub_reason not in _ALLOWED_DISABLED_REASONS:
+                            raise ValueError(
+                                self._msg(
+                                    f"备份中的 public_inbound.subscriptions[{idx}].disabled_reason 无效",
+                                    f"Invalid disabled_reason in backup public_inbound.subscriptions[{idx}]",
+                                )
+                            )
                         clean_subs.append(
                             {
                                 "id": sid,
@@ -2780,6 +2921,10 @@ def make_admin_handler(state: AdminState):
                                 "include_auto": bool(s.get("include_auto", False)),
                                 "regions": [str(r).strip().lower() for r in s["regions"] if str(r).strip()],
                                 "users": sub_users_clean,
+                                "hy2_users": sub_hy2_clean,
+                                "expires_at": sub_expires,
+                                "traffic_limit_gb": sub_limit_gb,
+                                "disabled_reason": sub_reason,
                             }
                         )
                 clean_pub = {
@@ -2792,6 +2937,7 @@ def make_admin_handler(state: AdminState):
                     "public_key": pub_pub_key,
                     "short_id": pub_short_id,
                     "users": clean_pub_users,
+                    "hy2_users": clean_pub_hy2,
                     "subscriptions": clean_subs,
                 }
 
@@ -2895,9 +3041,12 @@ def make_admin_handler(state: AdminState):
                         )
                     ) from exc
 
+                was_tls_active = self.server.is_tls_active()
                 admin_https_active = self.server.set_admin_https(
                     bool(load_tls_state(state.data_dir).get("admin_https", False))
                 )
+                if bool(admin_https_active) != bool(was_tls_active):
+                    self.close_connection = True
                 reloaded = _signal_supervisor(signal.SIGUSR2)
                 self._send_json(
                     200,
@@ -2911,7 +3060,7 @@ def make_admin_handler(state: AdminState):
 
         def log_message(self, fmt: str, *args: object) -> None:
             raw_path = urlsplit(getattr(self, "path", "")).path
-            if raw_path in {"/api/me", "/api/logs", "/api/tls"}:
+            if raw_path in {"/api/me", "/api/logs", "/api/tls", "/api/telemetry"}:
                 return
             addr = self.address_string()
             cmd = getattr(self, "command", "-")
@@ -2922,7 +3071,7 @@ def make_admin_handler(state: AdminState):
     return AdminHandler
 
 
-class ReusableThreadingHTTPServer(ThreadingHTTPServer):
+class ReusableThreadingHTTPServer(PooledHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
 
@@ -2940,8 +3089,12 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
         )
         self._tls_lock = threading.Lock()
         self._admin_https = bool(load_tls_state(data_dir).get("admin_https", False))
-        self._conn_sem = threading.BoundedSemaphore(64)
-        super().__init__(server_address, RequestHandlerClass)
+        super().__init__(
+            server_address,
+            RequestHandlerClass,
+            max_concurrent=64,
+            worker_prefix="admin",
+        )
 
     def set_admin_https(self, enabled: bool) -> bool:
         with self._tls_lock:
@@ -3014,59 +3167,45 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
                 pass
 
     def finish_request(self, request, client_address) -> None:
-        if not self._conn_sem.acquire(blocking=False):
+        request.settimeout(8)
+        set_tcp_nodelay(request)
+        if self.is_tls_active():
             try:
-                request.sendall(
-                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                )
+                first = request.recv(1, socket.MSG_PEEK)
             except OSError:
-                pass
-            try:
-                request.close()
-            except OSError:
-                pass
-            return
-        try:
-            request.settimeout(15)
-            if self.is_tls_active():
                 try:
-                    first = request.recv(1, socket.MSG_PEEK)
+                    request.close()
                 except OSError:
+                    pass
+                return
+            if not first:
+                try:
+                    request.close()
+                except OSError:
+                    pass
+                return
+            if first[0] != 0x16:
+                self._redirect_http_to_https(request)
+                return
+            ssl_context = self.cert_reloader.get_context()
+            if ssl_context is not None:
+                try:
+                    wrapped = ssl_context.wrap_socket(request, server_side=True)
+                except (ssl.SSLError, OSError):
                     try:
                         request.close()
                     except OSError:
                         pass
                     return
-                if not first:
+                try:
+                    HTTPServer.finish_request(self, wrapped, client_address)
+                finally:
                     try:
-                        request.close()
+                        wrapped.close()
                     except OSError:
                         pass
-                    return
-                if first[0] != 0x16:
-                    self._redirect_http_to_https(request)
-                    return
-                ssl_context = self.cert_reloader.get_context()
-                if ssl_context is not None:
-                    try:
-                        wrapped = ssl_context.wrap_socket(request, server_side=True)
-                    except (ssl.SSLError, OSError):
-                        try:
-                            request.close()
-                        except OSError:
-                            pass
-                        return
-                    try:
-                        super().finish_request(wrapped, client_address)
-                    finally:
-                        try:
-                            wrapped.close()
-                        except OSError:
-                            pass
-                    return
-            super().finish_request(request, client_address)
-        finally:
-            self._conn_sem.release()
+                return
+        HTTPServer.finish_request(self, request, client_address)
 
 
 def create_server(

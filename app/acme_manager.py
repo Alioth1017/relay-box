@@ -64,6 +64,11 @@ _RESERVED_EMAIL_DOMAINS = ("example.com", "example.org", "example.net", "localho
 _launch_lock = threading.Lock()
 _state_lock = threading.Lock()
 _active_data_dirs: set[str] = set()
+_cert_info_lock = threading.Lock()
+_cert_info_cache: dict[
+    tuple[str, tuple[int, int, int] | None, tuple[int, int, int] | None],
+    dict[str, Any],
+] = {}
 
 
 class AcmeJobBusyError(RuntimeError):
@@ -197,9 +202,27 @@ def has_tls_certs(data_dir: Path) -> bool:
         return False
 
 
+def _cert_file_sig(path: Path) -> tuple[int, int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    if st.st_size == 0:
+        return None
+    return (int(st.st_mtime_ns), int(st.st_size), int(st.st_ino))
+
+
+def _compute_days_left(not_after_dt: datetime | None) -> int | None:
+    if not_after_dt is None:
+        return None
+    delta = (not_after_dt - datetime.now(timezone.utc)).total_seconds() / 86400.0
+    return max(0, int(round(delta))) if delta >= 0 else int(delta)
+
+
 def parse_cert_info(data_dir: Path) -> dict[str, Any]:
-    """Inspect installed TLS certificate metadata via openssl."""
+    """Inspect installed TLS certificate metadata via openssl (cached by file mtime_ns + size)."""
     cert_path = data_dir / "certs" / "fullchain.pem"
+    key_path = data_dir / "certs" / "privkey.pem"
     empty: dict[str, Any] = {
         "installed": False,
         "subject": "",
@@ -208,8 +231,26 @@ def parse_cert_info(data_dir: Path) -> dict[str, Any]:
         "not_after": "",
         "days_left": None,
     }
-    if not has_tls_certs(data_dir):
+    cert_sig = _cert_file_sig(cert_path)
+    key_sig = _cert_file_sig(key_path)
+    if cert_sig is None or key_sig is None:
         return empty
+
+    cache_key = (str(cert_path.resolve()), cert_sig, key_sig)
+    with _cert_info_lock:
+        cached = _cert_info_cache.get(cache_key)
+    if cached is not None:
+        out = {
+            "installed": True,
+            "subject": cached["subject"],
+            "issuer": cached["issuer"],
+            "not_before": cached["not_before"],
+            "not_after": cached["not_after"],
+            "days_left": _compute_days_left(cached["not_after_dt"]),
+        }
+        if cached.get("error"):
+            out["error"] = cached["error"]
+        return out
 
     try:
         proc = subprocess.run(
@@ -236,30 +277,51 @@ def parse_cert_info(data_dir: Path) -> dict[str, Any]:
             "error": "Certificate inspection timed out",
         }
     if proc.returncode != 0:
+        err_text = proc.stderr.strip() or "Failed to read certificate"
         return {
             **empty,
             "installed": True,
-            "error": proc.stderr.strip() or "Failed to read certificate",
+            "error": err_text,
         }
 
-    info: dict[str, Any] = {**empty, "installed": True}
+    cached_entry: dict[str, Any] = {
+        "subject": "",
+        "issuer": "",
+        "not_before": "",
+        "not_after": "",
+        "not_after_dt": None,
+        "error": "",
+    }
     for line in proc.stdout.splitlines():
         if line.startswith("subject="):
-            info["subject"] = line.split("=", 1)[1].strip()
+            cached_entry["subject"] = line.split("=", 1)[1].strip()
         elif line.startswith("issuer="):
-            info["issuer"] = line.split("=", 1)[1].strip()
+            cached_entry["issuer"] = line.split("=", 1)[1].strip()
         elif line.startswith("notBefore="):
-            info["not_before"] = line.split("=", 1)[1].strip()
+            cached_entry["not_before"] = line.split("=", 1)[1].strip()
         elif line.startswith("notAfter="):
             val = line.split("=", 1)[1].strip()
-            info["not_after"] = val
+            cached_entry["not_after"] = val
             try:
-                dt = datetime.strptime(val, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc)
-                delta = (dt - datetime.now(timezone.utc)).total_seconds() / 86400.0
-                info["days_left"] = max(0, int(round(delta))) if delta >= 0 else int(delta)
+                cached_entry["not_after_dt"] = datetime.strptime(
+                    val, "%b %d %H:%M:%S %Y %Z"
+                ).replace(tzinfo=timezone.utc)
             except ValueError:
-                info["days_left"] = None
-    return info
+                cached_entry["not_after_dt"] = None
+
+    with _cert_info_lock:
+        if len(_cert_info_cache) >= 16:
+            _cert_info_cache.clear()
+        _cert_info_cache[cache_key] = cached_entry
+
+    return {
+        "installed": True,
+        "subject": cached_entry["subject"],
+        "issuer": cached_entry["issuer"],
+        "not_before": cached_entry["not_before"],
+        "not_after": cached_entry["not_after"],
+        "days_left": _compute_days_left(cached_entry["not_after_dt"]),
+    }
 
 
 def redact_acme_line(
@@ -318,6 +380,18 @@ def _lock_path(data_dir: Path) -> Path:
     return data_dir / "acme" / ".acme.lock"
 
 
+def _open_lock_nofollow(lock_file: Path):
+    lock_file.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(lock_file, flags, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        return os.fdopen(fd, "a+", encoding="utf-8")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def _is_lock_held(data_dir: Path) -> bool:
     key = str(data_dir.resolve())
     with _launch_lock:
@@ -327,7 +401,7 @@ def _is_lock_held(data_dir: Path) -> bool:
     if not lock_file.exists():
         return False
     try:
-        with open(lock_file, "a+", encoding="utf-8") as fh:
+        with _open_lock_nofollow(lock_file) as fh:
             try:
                 fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -736,7 +810,7 @@ def run_acme_certificate_job(
         pass
 
     lock_file = _lock_path(data_dir)
-    fh = open(lock_file, "a+", encoding="utf-8")
+    fh = _open_lock_nofollow(lock_file)
     acquired = False
     st_ref: dict[str, Any] | None = None
     job_ref: dict[str, Any] | None = None
@@ -965,7 +1039,7 @@ def start_acme_job_async(
         lock_file = _lock_path(data_dir)
         if lock_file.exists():
             try:
-                with open(lock_file, "a+", encoding="utf-8") as fh:
+                with _open_lock_nofollow(lock_file) as fh:
                     try:
                         fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                     except BlockingIOError as exc:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import hmac
 import json
 import re
@@ -12,17 +13,27 @@ import sys
 import threading
 import time
 from collections import OrderedDict
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from app.quota_store import get_sub_month_usage, parse_expires_at
-from app.settings import get_data_dir
+from app.http_utils import (
+    PooledHTTPServer,
+    accepts_gzip,
+    compress_gzip_bytes,
+    etag_matches,
+    set_tcp_nodelay,
+)
+from app.quota_store import METRICS_DB_FILENAME, current_month_key, get_all_sub_usage, parse_expires_at
 
 SUB_TOKEN_RE = re.compile(r"/sub/[^/\s?#]+")
 _SUB_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+_SAFE_FILENAME_RE = re.compile(r"[^a-zA-Z0-9_-]")
 MAX_CONCURRENT_REQUESTS = 64
 MAX_PAYLOAD_CACHE_ENTRIES = 64
+USAGE_CACHE_MAX_TTL = 5.0
+_GZIP_MIN_BYTES = 256
+_MAX_KEEPALIVE_REQUESTS = 100
 
 
 def load_sub_settings(public_inbound_path: Path) -> tuple[int, str]:
@@ -35,14 +46,14 @@ def load_sub_settings(public_inbound_path: Path) -> tuple[int, str]:
     return port, token
 
 
-def _file_sig(path: Path) -> tuple[int, int] | None:
+def _file_sig(path: Path) -> tuple[int, int, int] | None:
     try:
         st = path.stat()
     except OSError:
         return None
     if st.st_size == 0:
         return None
-    return (st.st_mtime_ns, st.st_size)
+    return (int(st.st_mtime_ns), int(st.st_size), int(st.st_ino))
 
 
 def detect_format_from_ua(user_agent: str) -> str:
@@ -62,14 +73,14 @@ def _encode_profile_title(title: str) -> str:
 
 
 class _PayloadCache:
-    """Thread-safe LRU file payload cache invalidated by (mtime_ns, size)."""
+    """Thread-safe LRU file payload cache with pre-gzipped bytes invalidated by (mtime_ns, size, ino)."""
 
     def __init__(self, max_entries: int = MAX_PAYLOAD_CACHE_ENTRIES) -> None:
         self.max_entries = max(1, max_entries)
         self._lock = threading.Lock()
-        self._entries: OrderedDict[Path, tuple[tuple[int, int], bytes]] = OrderedDict()
+        self._entries: OrderedDict[Path, tuple[tuple[int, int, int], bytes, bytes | None, str]] = OrderedDict()
 
-    def read(self, path: Path) -> bytes | None:
+    def read_bundle(self, path: Path) -> tuple[bytes, bytes | None, str] | None:
         sig = _file_sig(path)
         if sig is None:
             with self._lock:
@@ -79,25 +90,87 @@ class _PayloadCache:
             cached = self._entries.get(path)
             if cached is not None and cached[0] == sig:
                 self._entries.move_to_end(path)
-                return cached[1]
+                return cached[1], cached[2], cached[3]
         try:
             payload = path.read_bytes()
         except OSError:
             return None
+        digest = hashlib.sha256(payload).hexdigest()[:16]
+        gz_payload: bytes | None = None
+        if len(payload) >= _GZIP_MIN_BYTES:
+            compressed = compress_gzip_bytes(payload, compresslevel=6)
+            if len(compressed) < len(payload):
+                gz_payload = compressed
         with self._lock:
-            self._entries[path] = (sig, payload)
+            self._entries[path] = (sig, payload, gz_payload, digest)
             self._entries.move_to_end(path)
             while len(self._entries) > self.max_entries:
                 self._entries.popitem(last=False)
-        return payload
+        return payload, gz_payload, digest
+
+    def read_with_sig(self, path: Path) -> tuple[bytes, str] | None:
+        entry = self.read_bundle(path)
+        return (entry[0], entry[2]) if entry is not None else None
+
+    def read(self, path: Path) -> bytes | None:
+        entry = self.read_bundle(path)
+        return entry[0] if entry is not None else None
+
+
+class _UsageCache:
+    """Thread-safe cache for monthly subscription usage invalidated by DB/WAL file sig & month."""
+
+    def __init__(self, data_dir: Path) -> None:
+        self.data_dir = data_dir
+        self._db_path = data_dir / METRICS_DB_FILENAME
+        self._wal_path = data_dir / f"{METRICS_DB_FILENAME}-wal"
+        self._lock = threading.Lock()
+        self._last_sig: tuple[tuple[int, int, int] | None, tuple[int, int, int] | None, str] = (
+            None,
+            None,
+            "",
+        )
+        self._last_loaded_at = 0.0
+        self._usage_map: dict[str, dict[str, int]] = {}
+
+    def get(self, sub_id: str) -> tuple[int, int]:
+        mk = current_month_key()
+        now = time.monotonic()
+        sig = (_file_sig(self._db_path), _file_sig(self._wal_path), mk)
+        with self._lock:
+            if sig == self._last_sig and (now - self._last_loaded_at) < USAGE_CACHE_MAX_TTL:
+                entry = self._usage_map.get(sub_id)
+                return (int(entry["upload_bytes"]), int(entry["download_bytes"])) if entry else (0, 0)
+        if sig[0] is None:
+            usage_map: dict[str, dict[str, int]] = {}
+        else:
+            try:
+                usage_map = get_all_sub_usage(self.data_dir, month_key=mk)
+            except Exception:
+                usage_map = {}
+        with self._lock:
+            self._last_sig = sig
+            self._last_loaded_at = now
+            self._usage_map = usage_map
+            entry = usage_map.get(sub_id)
+            return (int(entry["upload_bytes"]), int(entry["download_bytes"])) if entry else (0, 0)
 
 
 def build_ssl_context(cert_path: Path, key_path: Path) -> ssl.SSLContext | None:
-    """Create a TLS 1.2+ SSLContext if both cert and key files exist and are non-empty."""
+    """Create a hardened TLS 1.2+ SSLContext if both cert and key files exist and are non-empty."""
     if _file_sig(cert_path) is None or _file_sig(key_path) is None:
         return None
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    for opt_name in (
+        "OP_NO_COMPRESSION",
+        "OP_CIPHER_SERVER_PREFERENCE",
+        "OP_SINGLE_DH_USE",
+        "OP_SINGLE_ECDH_USE",
+    ):
+        opt = getattr(ssl, opt_name, 0)
+        if opt:
+            ctx.options |= opt
     ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
     return ctx
 
@@ -119,7 +192,11 @@ class CertReloader:
         self.check_interval = check_interval
         self._lock = threading.Lock()
         self._last_check = 0.0
-        self._last_sig: tuple[tuple[int, int] | None, tuple[int, int] | None, tuple[int, int] | None] = (
+        self._last_sig: tuple[
+            tuple[int, int, int] | None,
+            tuple[int, int, int] | None,
+            tuple[int, int, int] | None,
+        ] = (
             None,
             None,
             None,
@@ -193,7 +270,7 @@ class CertReloader:
         return self.refresh(force=False)
 
 
-class ReusableThreadingHTTPServer(ThreadingHTTPServer):
+class ReusableThreadingHTTPServer(PooledHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
 
@@ -206,45 +283,38 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
         max_concurrent: int = MAX_CONCURRENT_REQUESTS,
     ) -> None:
         self.cert_reloader = cert_reloader
-        self._conn_sem = threading.BoundedSemaphore(max(1, max_concurrent))
-        super().__init__(server_address, RequestHandlerClass)
+        super().__init__(
+            server_address,
+            RequestHandlerClass,
+            max_concurrent=max_concurrent,
+            worker_prefix="sub",
+        )
+
+    def is_tls_active(self) -> bool:
+        return self.cert_reloader.get_context() is not None
 
     def finish_request(self, request, client_address) -> None:
-        if not self._conn_sem.acquire(blocking=False):
+        request.settimeout(8)
+        set_tcp_nodelay(request)
+        ssl_context = self.cert_reloader.get_context()
+        if ssl_context is not None:
             try:
-                request.sendall(
-                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                )
-            except OSError:
-                pass
-            try:
-                request.close()
-            except OSError:
-                pass
-            return
-        try:
-            request.settimeout(10)
-            ssl_context = self.cert_reloader.get_context()
-            if ssl_context is not None:
+                wrapped = ssl_context.wrap_socket(request, server_side=True)
+            except (ssl.SSLError, OSError):
                 try:
-                    wrapped = ssl_context.wrap_socket(request, server_side=True)
-                except (ssl.SSLError, OSError):
-                    try:
-                        request.close()
-                    except OSError:
-                        pass
-                    return
-                try:
-                    super().finish_request(wrapped, client_address)
-                finally:
-                    try:
-                        wrapped.close()
-                    except OSError:
-                        pass
+                    request.close()
+                except OSError:
+                    pass
                 return
-            super().finish_request(request, client_address)
-        finally:
-            self._conn_sem.release()
+            try:
+                HTTPServer.finish_request(self, wrapped, client_address)
+            finally:
+                try:
+                    wrapped.close()
+                except OSError:
+                    pass
+            return
+        HTTPServer.finish_request(self, request, client_address)
 
 
 FORMAT_SPECS: dict[str, tuple[str, str, str]] = {
@@ -258,6 +328,25 @@ FORMAT_SPECS: dict[str, tuple[str, str, str]] = {
 }
 
 
+def _precompute_route_meta(
+    sub_id: str,
+    display_name: str,
+    expires_at: str,
+    limit_gb: float,
+) -> tuple[str, str, int, int]:
+    safe_id = _SAFE_FILENAME_RE.sub("", sub_id) or "default"
+    profile_title_hdr = _encode_profile_title(display_name)
+    total_bytes = int(limit_gb * 1024 * 1024 * 1024) if limit_gb > 0 else 0
+    expire_ts = 0
+    if expires_at:
+        try:
+            exp_dt = parse_expires_at(expires_at)
+            expire_ts = int(exp_dt.timestamp()) if exp_dt is not None else 0
+        except ValueError:
+            expire_ts = 0
+    return safe_id, profile_title_hdr, total_bytes, expire_ts
+
+
 class SubRegistryReloader:
     """Thread-safe lazy multi-token registry reloaded when public_inbound.json changes."""
 
@@ -267,11 +356,11 @@ class SubRegistryReloader:
         self.check_interval = check_interval
         self._lock = threading.Lock()
         self._last_check = 0.0
-        self._last_sig: tuple[int, int] | None = None
-        self._routes: list[tuple[str, Path, str, str, str, float]] = []
+        self._last_sig: tuple[int, int, int] | None = None
+        self._routes: list[tuple[str, Path, str, str, str, int, int, str]] = []
         self.refresh(force=True)
 
-    def refresh(self, *, force: bool = False) -> list[tuple[str, Path, str, str, str, float]]:
+    def refresh(self, *, force: bool = False) -> list[tuple[str, Path, str, str, str, int, int, str]]:
         now = time.monotonic()
         if not force and (now - self._last_check) < self.check_interval:
             return self._routes
@@ -289,10 +378,11 @@ class SubRegistryReloader:
                 return self._routes
             try:
                 pub = json.loads(self.public_inbound_path.read_text(encoding="utf-8"))
-                routes: list[tuple[str, Path, str, str, str, float]] = []
+                routes: list[tuple[str, Path, str, str, str, int, int, str]] = []
                 default_tok = str(pub.get("sub_token") or "").strip()
                 if default_tok:
-                    routes.append((f"/sub/{default_tok}", self.data_dir, "default", "relay-box", "", 0.0))
+                    safe_id, p_title, total_b, exp_ts = _precompute_route_meta("default", "relay-box", "", 0.0)
+                    routes.append((f"/sub/{default_tok}", self.data_dir, "default", safe_id, p_title, total_b, exp_ts, "relay-box"))
                 subs_root = self.data_dir / "subs"
                 subs_root_resolved = subs_root.resolve()
                 for sub in pub.get("subscriptions") or []:
@@ -303,13 +393,16 @@ class SubRegistryReloader:
                     display_name = str(sub.get("name") or sub_id).strip() or sub_id
                     expires_at = str(sub.get("expires_at") or "").strip()
                     try:
-                        limit_gb = float(sub.get("traffic_limit_gb") or 0.0)
+                        limit_gb = max(0.0, float(sub.get("traffic_limit_gb") or 0.0))
                     except (TypeError, ValueError):
                         limit_gb = 0.0
                     if sub_id and tok and _SUB_ID_RE.match(sub_id):
                         candidate_dir = subs_root / sub_id
                         if candidate_dir.resolve().parent == subs_root_resolved:
-                            routes.append((f"/sub/{tok}", candidate_dir, sub_id, display_name, expires_at, max(0.0, limit_gb)))
+                            safe_id, p_title, total_b, exp_ts = _precompute_route_meta(
+                                sub_id, display_name, expires_at, limit_gb
+                            )
+                            routes.append((f"/sub/{tok}", candidate_dir, sub_id, safe_id, p_title, total_b, exp_ts, display_name))
                 self._routes = routes
                 self._last_sig = sig
             except Exception as exc:
@@ -320,12 +413,12 @@ class SubRegistryReloader:
                 )
             return self._routes
 
-    def resolve_entry(self, req_path: str) -> tuple[Path, str, str, str, float] | None:
+    def resolve_entry(self, req_path: str) -> tuple[Path, str, str, str, int, int, str] | None:
         routes = self.refresh(force=False)
-        matched: tuple[Path, str, str, str, float] | None = None
-        for expected_path, base_dir, sub_id, display_name, expires_at, limit_gb in routes:
+        matched: tuple[Path, str, str, str, int, int, str] | None = None
+        for expected_path, base_dir, sub_id, safe_id, p_title, total_b, exp_ts, display_name in routes:
             if hmac.compare_digest(req_path, expected_path):
-                matched = (base_dir, sub_id, display_name, expires_at, limit_gb)
+                matched = (base_dir, sub_id, safe_id, p_title, total_b, exp_ts, display_name)
         return matched
 
     def resolve(self, req_path: str) -> Path | None:
@@ -341,78 +434,139 @@ def make_handler(
 ):
     data_dir = sub_path.parent
     payload_cache = _PayloadCache()
+    usage_cache = _UsageCache(data_dir)
+    default_entry = (
+        data_dir,
+        "default",
+        *_precompute_route_meta("default", "relay-box", "", 0.0),
+        "relay-box",
+    )
 
     class SubscriptionHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
         server_version = ""
         sys_version = ""
+        _req_count = 0
+
+        def _security_headers(self) -> None:
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Security-Policy", "default-src 'none'")
+            if isinstance(self.connection, ssl.SSLSocket):
+                self.send_header("Strict-Transport-Security", "max-age=31536000")
+
+        def _enforce_tls_transport(self) -> bool:
+            tls_checker = getattr(self.server, "is_tls_active", None)
+            if tls_checker is None:
+                return True
+            tls_active = bool(tls_checker())
+            is_ssl = isinstance(self.connection, ssl.SSLSocket)
+            if tls_active and not is_ssl:
+                self.close_connection = True
+                self.send_response(426)
+                self._security_headers()
+                self.send_header("Upgrade", "TLS/1.2")
+                self.send_header("Connection", "close")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return False
+            if not tls_active and is_ssl:
+                self.close_connection = True
+            return True
 
         def _handle(self, send_body: bool) -> None:
+            self._req_count += 1
+            if self._req_count >= _MAX_KEEPALIVE_REQUESTS:
+                self.close_connection = True
+            if self.headers.get("Transfer-Encoding") or (self.headers.get("Content-Length") or "0").strip() not in {"", "0"}:
+                self.close_connection = True
+            if not self._enforce_tls_transport():
+                return
             parsed = urlsplit(self.path)
             req_path = parsed.path
-            entry: tuple[Path, str, str, str, float] | None = None
+            entry: tuple[Path, str, str, str, int, int, str] | None = None
             if registry_reloader is not None:
                 entry = registry_reloader.resolve_entry(req_path)
             elif hmac.compare_digest(req_path, expected_path):
-                entry = (data_dir, "default", "relay-box", "", 0.0)
+                entry = default_entry
 
             if entry is not None:
-                base_dir, sub_id, display_name, expires_at, limit_gb = entry
-                fmt_values = parse_qs(parsed.query).get("format", [])
-                raw_fmt = (fmt_values[0] if fmt_values else "").strip().lower()
-                if raw_fmt:
-                    fmt_key = raw_fmt
-                else:
-                    fmt_key = detect_format_from_ua(self.headers.get("User-Agent", ""))
-                if fmt_key not in FORMAT_SPECS:
+                base_dir, sub_id, safe_id, profile_title_hdr, total_bytes, expire_ts, display_name = entry
+                raw_fmt = ""
+                if parsed.query:
+                    fmt_values = parse_qs(parsed.query).get("format", [])
+                    raw_fmt = (fmt_values[0] if fmt_values else "").strip().lower()
+                fmt_key = raw_fmt or detect_format_from_ua(self.headers.get("User-Agent", ""))
+                spec = FORMAT_SPECS.get(fmt_key)
+                if spec is None:
                     self.send_response(400)
+                    self._security_headers()
                     self.send_header("Content-Length", "0")
+                    if self.close_connection:
+                        self.send_header("Connection", "close")
                     self.end_headers()
                     return
-                filename, content_type, ext = FORMAT_SPECS[fmt_key]
+                filename, content_type, ext = spec
                 target_path = sub_path if (base_dir == data_dir and filename == "sub.txt") else (base_dir / filename)
-                payload = payload_cache.read(target_path)
-                if payload is None:
+                cached = payload_cache.read_bundle(target_path)
+                if cached is None:
                     self.send_response(404)
+                    self._security_headers()
                     self.send_header("Content-Length", "0")
+                    if self.close_connection:
+                        self.send_header("Connection", "close")
                     self.end_headers()
                     return
-                safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", sub_id) or "default"
-                up_bytes, down_bytes = 0, 0
-                try:
-                    up_bytes, down_bytes = get_sub_month_usage(data_dir, sub_id)
-                except Exception:
-                    pass
-                total_bytes = int(limit_gb * 1024 * 1024 * 1024) if limit_gb > 0 else 0
-                expire_ts = 0
-                if expires_at:
-                    try:
-                        exp_dt = parse_expires_at(expires_at)
-                        expire_ts = int(exp_dt.timestamp()) if exp_dt is not None else 0
-                    except ValueError:
-                        expire_ts = 0
-                self.send_response(200)
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(payload)))
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Vary", "User-Agent")
-                self.send_header("Profile-Update-Interval", "24")
-                self.send_header("Profile-Title", _encode_profile_title(display_name))
-                self.send_header(
-                    "Subscription-Userinfo",
-                    f"upload={up_bytes}; download={down_bytes}; total={total_bytes}; expire={expire_ts}",
+                raw_payload, gz_payload, payload_digest = cached
+                up_bytes, down_bytes = usage_cache.get(sub_id)
+                userinfo_val = (
+                    f"upload={up_bytes}; download={down_bytes}; total={total_bytes}; expire={expire_ts}"
                 )
+                use_gzip = gz_payload is not None and accepts_gzip(self.headers.get("Accept-Encoding"))
+                etag_raw = f"{payload_digest}|{userinfo_val}|{display_name}".encode("utf-8")
+                etag_base = hashlib.sha256(etag_raw).hexdigest()[:16]
+                etag = f'"{etag_base}-gz"' if use_gzip else f'"{etag_base}"'
+                if etag_matches(self.headers.get("If-None-Match"), etag):
+                    self.send_response(304)
+                    self._security_headers()
+                    self.send_header("ETag", etag)
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Vary", "User-Agent, Accept-Encoding")
+                    if self.close_connection:
+                        self.send_header("Connection", "close")
+                    self.end_headers()
+                    return
+                body = gz_payload if use_gzip and gz_payload is not None else raw_payload
+                self.send_response(200)
+                self._security_headers()
+                self.send_header("Content-Type", content_type)
+                if use_gzip:
+                    self.send_header("Content-Encoding", "gzip")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Vary", "User-Agent, Accept-Encoding")
+                self.send_header("Profile-Update-Interval", "24")
+                self.send_header("Profile-Title", profile_title_hdr)
+                self.send_header("Subscription-Userinfo", userinfo_val)
                 self.send_header(
                     "Content-Disposition",
                     f'attachment; filename="relay-box-{safe_id}.{ext}"',
                 )
+                if self.close_connection:
+                    self.send_header("Connection", "close")
                 self.end_headers()
                 if send_body:
-                    self.wfile.write(payload)
+                    self.wfile.write(body)
                 return
 
             self.send_response(404)
+            self._security_headers()
             self.send_header("Content-Length", "0")
+            if self.close_connection:
+                self.send_header("Connection", "close")
             self.end_headers()
 
         def do_GET(self) -> None:
@@ -450,6 +604,8 @@ def main() -> int:
     parser.add_argument("--key", type=Path, default=None, help="Override TLS private key path")
     parser.add_argument("--check-interval", type=float, default=2.0, help="TLS cert/toggle reload check interval (s)")
     args = parser.parse_args()
+
+    from app.settings import get_data_dir
 
     data_dir = get_data_dir(args.data_dir)
     public_inbound_path = data_dir / "public_inbound.json"

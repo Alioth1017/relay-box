@@ -952,8 +952,10 @@ sys.exit(0)
             sig_mock.assert_called_once()
 
         # Probe passes credentials via stdin (not argv) and parses latency/egress IP
+        import app.admin_helpers as admin_helpers_mod
+
         mock_proc = mock.Mock(returncode=0, stdout="198.51.100.42\n", stderr="")
-        with mock.patch.object(admin_srv_mod.subprocess, "run", return_value=mock_proc) as run_mock:
+        with mock.patch.object(admin_helpers_mod.subprocess, "run", return_value=mock_proc) as run_mock:
             code, probed, _ = self.client.request("POST", "/api/probe", {"tags": ["us"]})
             self.assertEqual(code, 200, msg=probed)
             self.assertTrue(probed["results"]["us"]["ok"])
@@ -2041,6 +2043,483 @@ sys.exit(0)
             "PUT", "/api/proxies/select", {"group": "bad-group", "candidate": "x"}
         )
         self.assertEqual(code, 400)
+
+    def test_phase23_telemetry_no_double_count_status_selector_backup_hy2_and_gzip(self) -> None:
+        if not self.sb_bin.exists():
+            self.skipTest(f"sing-box binary not found at {self.sb_bin}")
+        import gzip
+        import http.client
+        from unittest import mock
+        from app.quota_store import get_sub_month_usage
+
+        self._login()
+
+        # Upload self-signed cert so public_hy2_enabled can be enabled
+        cert_file = self.data_dir / "p23_full.pem"
+        key_file = self.data_dir / "p23_key.pem"
+        subprocess.run(
+            [
+                "openssl",
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-keyout",
+                str(key_file),
+                "-out",
+                str(cert_file),
+                "-days",
+                "1",
+                "-subj",
+                "/CN=relay.mydomain.org",
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        code, _, _ = self.client.request(
+            "PUT",
+            "/api/tls/upload",
+            {
+                "fullchain_pem": cert_file.read_text(encoding="utf-8"),
+                "privkey_pem": key_file.read_text(encoding="utf-8"),
+            },
+        )
+        self.assertEqual(code, 200)
+
+        us_file = self.data_dir / "us_p23.txt"
+        us_file.write_text(
+            "anytls://p1@192.0.2.81:443?sni=a.example.com#US-1\n"
+            "anytls://p2@192.0.2.82:443?sni=b.example.com#US-2\n",
+            encoding="utf-8",
+        )
+        settings = {
+            "domain": "relay.mydomain.org",
+            "acme_email": "ops@mydomain.org",
+            "sni": "www.apple.com",
+            "public_vless_port": 20820,
+            "sub_port": 20880,
+            "lan_auto_port": 20810,
+            "lan_auto_remark": "relay-auto",
+            "public_hy2_enabled": True,
+            "public_hy2_port": 20821,
+            "regions": [
+                {
+                    "tag": "us",
+                    "remark": "relay-US",
+                    "lan_port": 20811,
+                    "sub_url": us_file.as_uri(),
+                    "protocols": ["anytls"],
+                    "top_n": 2,
+                }
+            ],
+        }
+        code, res, _ = self.client.request("PUT", "/api/settings", {"settings": settings})
+        self.assertEqual(code, 200, msg=res)
+
+        # GET /api/status resolves selector upstream server/port
+        code, st, _ = self.client.request("GET", "/api/status")
+        self.assertEqual(code, 200)
+        us_up = next(u for u in st["upstreams"] if u["tag"] == "us")
+        self.assertEqual(us_up["server"], "192.0.2.81")
+        self.assertEqual(us_up["server_port"], 443)
+        self.assertIn("selector", us_up["protocol"])
+
+        # GET /api/export labels interleaved VLESS + Hysteria2 share links accurately
+        code, exp, _ = self.client.request("GET", "/api/export")
+        self.assertEqual(code, 200)
+        links = exp["share_links"]
+        self.assertEqual(len(links), 4)
+        self.assertEqual(
+            [(x["tag"], x["protocol"]) for x in links],
+            [
+                ("auto", "vless"),
+                ("auto", "hysteria2"),
+                ("us", "vless"),
+                ("us", "hysteria2"),
+            ],
+        )
+
+        # GET /api/telemetry must NOT write or double-count sub_usage in metrics.db
+        with (
+            mock.patch(
+                "app.admin_server.clash_get_connections",
+                return_value={
+                    "uploadTotal": 5000,
+                    "downloadTotal": 9000,
+                    "connections": [
+                        {"id": "c1", "upload": 1234, "download": 5678, "metadata": {"user": "sub_12345678:us"}},
+                    ],
+                },
+            ),
+            mock.patch("app.admin_server.clash_get_proxies", return_value={"proxies": {}}),
+        ):
+            code, tel, _ = self.client.request("GET", "/api/telemetry")
+            self.assertEqual(code, 200)
+            self.assertTrue(tel["available"])
+        self.assertEqual(get_sub_month_usage(self.data_dir, "sub_12345678"), (0, 0))
+
+        # Backup & restore preserves hy2_users, expires_at, traffic_limit_gb, disabled_reason
+        code, created, _ = self.client.request(
+            "POST",
+            "/api/subscriptions",
+            {
+                "name": "QuotaSub",
+                "include_auto": False,
+                "regions": ["us"],
+                "enabled": True,
+                "expires_at": "2031-06-15",
+                "traffic_limit_gb": 12.5,
+            },
+        )
+        self.assertEqual(code, 201, msg=created)
+        code, backup, _ = self.client.request("GET", "/api/backup")
+        self.assertEqual(code, 200)
+        orig_pub = backup["public_inbound"]
+        orig_sub = orig_pub["subscriptions"][0]
+        orig_sub["disabled_reason"] = "quota_exceeded"
+        orig_sub["enabled"] = False
+        code, r_res, _ = self.client.request("POST", "/api/backup/restore", {"backup": backup})
+        self.assertEqual(code, 200, msg=r_res)
+        restored_pub = json.loads((self.data_dir / "public_inbound.json").read_text(encoding="utf-8"))
+        self.assertEqual(restored_pub["hy2_users"], orig_pub["hy2_users"])
+        restored_sub = restored_pub["subscriptions"][0]
+        self.assertEqual(restored_sub["hy2_users"], orig_sub["hy2_users"])
+        self.assertEqual(restored_sub["expires_at"], "2031-06-15T23:59:59Z")
+        self.assertEqual(restored_sub["traffic_limit_gb"], 12.5)
+        self.assertEqual(restored_sub["disabled_reason"], "quota_exceeded")
+
+        # Static ETag / 304 + gzip and JSON gzip
+        port = self.server.server_address[1]
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("GET", "/app.js", headers={"Accept-Encoding": "gzip"})
+            r_js = conn.getresponse()
+            js_gz = r_js.read()
+            self.assertEqual(r_js.status, 200)
+            self.assertEqual(r_js.getheader("Content-Encoding"), "gzip")
+            etag = r_js.getheader("ETag")
+            self.assertTrue(etag)
+            self.assertIn("switchTab", gzip.decompress(js_gz).decode("utf-8"))
+
+            conn.request("GET", "/app.js", headers={"If-None-Match": etag, "Accept-Encoding": "gzip"})
+            r_304 = conn.getresponse()
+            r_304.read()
+            self.assertEqual(r_304.status, 304)
+            self.assertIsNone(r_304.getheader("Content-Length"))
+
+            # Weak W/<etag> match also returns 304 without Content-Length
+            conn.request("GET", "/app.js", headers={"If-None-Match": f"W/{etag}", "Accept-Encoding": "gzip"})
+            r_304w = conn.getresponse()
+            r_304w.read()
+            self.assertEqual(r_304w.status, 304)
+            self.assertIsNone(r_304w.getheader("Content-Length"))
+
+            # Accept-Encoding: gzip;q=0 must NOT return gzip
+            conn.request("GET", "/app.js", headers={"Accept-Encoding": "gzip;q=0"})
+            r_q0 = conn.getresponse()
+            raw_q0 = r_q0.read()
+            self.assertEqual(r_q0.status, 200)
+            self.assertIsNone(r_q0.getheader("Content-Encoding"))
+            self.assertIn(b"switchTab", raw_q0)
+
+            conn.request(
+                "GET",
+                "/api/export",
+                headers={
+                    "Cookie": self.client.cookie,
+                    "Accept-Encoding": "gzip",
+                },
+            )
+            r_exp = conn.getresponse()
+            exp_gz = r_exp.read()
+            self.assertEqual(r_exp.status, 200)
+            self.assertEqual(r_exp.getheader("Content-Encoding"), "gzip")
+            self.assertTrue(json.loads(gzip.decompress(exp_gz).decode("utf-8"))["ready"])
+
+            # Reusing a plain HTTP/1.1 keep-alive connection after TLS activates returns 426
+            self.server.set_admin_https(True)
+            try:
+                conn.request("GET", "/api/me", headers={"Cookie": self.client.cookie})
+                r_426 = conn.getresponse()
+                r_426.read()
+                self.assertEqual(r_426.status, 426)
+            finally:
+                self.server.set_admin_https(False)
+        finally:
+            conn.close()
+
+    def test_perf_caches_invalidation_and_selector_probe(self) -> None:
+        import gzip
+        import http.client
+        import socket
+        from app.admin_helpers import tcp_open_many
+        from app.cli import _http_status
+
+        if not self.sb_bin.exists():
+            self.skipTest(f"sing-box binary not found at {self.sb_bin}")
+
+        # Seed a minimal config via /api/settings
+        sub_file = self.data_dir / "perf_up.txt"
+        sub_file.write_text(
+            "anytls://pw@192.0.2.30:8443?sni=perf.example.com&insecure=1#Perf-US\n",
+            encoding="utf-8",
+        )
+        self._login()
+        code, resp, _ = self.client.request(
+            "PUT",
+            "/api/settings",
+            {
+                "domain": "relay.example.com",
+                "sni": "www.apple.com",
+                "public_vless_port": 20820,
+                "sub_port": 20880,
+                "lan_auto_port": 20810,
+                "lan_auto_remark": "relay-auto",
+                "regions": [
+                    {
+                        "tag": "us",
+                        "enabled": True,
+                        "remark": "relay-US",
+                        "lan_port": 20811,
+                        "sub_url": sub_file.as_uri(),
+                        "protocols": ["anytls"],
+                    }
+                ],
+            },
+        )
+        self.assertEqual(code, 200, msg=resp)
+
+        port = self.server.server_address[1]
+        # tcp_open_many accurately detects open admin port and closed ephemeral port
+        closed_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        closed_sock.bind(("127.0.0.1", 0))
+        closed_port = closed_sock.getsockname()[1]
+        closed_sock.close()
+        probe_res = tcp_open_many("127.0.0.1", [port, closed_port], timeout=0.5)
+        self.assertTrue(probe_res[port])
+        self.assertFalse(probe_res[closed_port])
+
+        # _http_status works over raw socket HTTP
+        self.assertEqual(_http_status(f"http://127.0.0.1:{port}/api/me", timeout=2.0), 200)
+        self.assertEqual(_http_status(f"http://127.0.0.1:{port}/no-such-route", timeout=2.0), 404)
+
+        # /api/export cache returns identical data and invalidates when public_inbound.json changes
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("GET", "/api/export", headers={"Cookie": self.client.cookie, "Accept-Encoding": "gzip"})
+            r1 = conn.getresponse()
+            d1 = json.loads(gzip.decompress(r1.read()).decode("utf-8"))
+            self.assertEqual(r1.status, 200)
+            self.assertEqual(r1.getheader("Content-Encoding"), "gzip")
+
+            conn.request("GET", "/api/export", headers={"Cookie": self.client.cookie, "Accept-Encoding": "gzip"})
+            r2 = conn.getresponse()
+            d2 = json.loads(gzip.decompress(r2.read()).decode("utf-8"))
+            self.assertEqual(r2.status, 200)
+            self.assertEqual(d1["public_sub_url"], d2["public_sub_url"])
+
+            pub_path = self.data_dir / "public_inbound.json"
+            pub_obj = json.loads(pub_path.read_text(encoding="utf-8"))
+            pub_obj["sub_token"] = "RotatedCacheToken1234567890"
+            pub_path.write_text(json.dumps(pub_obj, indent=2), encoding="utf-8")
+
+            conn.request("GET", "/api/export", headers={"Cookie": self.client.cookie, "Accept-Encoding": "gzip"})
+            r3 = conn.getresponse()
+            d3 = json.loads(gzip.decompress(r3.read()).decode("utf-8"))
+            self.assertEqual(r3.status, 200)
+            self.assertIn("RotatedCacheToken1234567890", d3["public_sub_url"])
+        finally:
+            conn.close()
+
+        # /api/logs cache invalidates immediately when relay.log grows
+        from app.settings import get_log_file
+
+        log_path = get_log_file()
+        old_log_bytes = log_path.read_bytes() if log_path.is_file() else None
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            log_path.write_text("line-one\nline-two\n", encoding="utf-8")
+            c1, l1, _ = self.client.request("GET", "/api/logs?tail=200")
+            self.assertEqual(c1, 200)
+            self.assertEqual(l1["lines"], ["line-one", "line-two"])
+            log_path.write_text("line-one\nline-two\nline-three\n", encoding="utf-8")
+            c2, l2, _ = self.client.request("GET", "/api/logs?tail=200")
+            self.assertEqual(c2, 200)
+            self.assertEqual(l2["lines"], ["line-one", "line-two", "line-three"])
+        finally:
+            if old_log_bytes is None:
+                log_path.unlink(missing_ok=True)
+            else:
+                log_path.write_bytes(old_log_bytes)
+
+        # Immutable icon cache header
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("GET", "/favicon.svg")
+            ri = conn.getresponse()
+            ri.read()
+            self.assertEqual(ri.status, 200)
+            self.assertIn("max-age=86400", ri.getheader("Cache-Control", ""))
+        finally:
+            conn.close()
+
+    def test_security_audit_host_origin_revocation_headers_and_secrets(self) -> None:
+        import http.client
+        import os
+        import threading
+        import app.sub_server as sub_srv_mod
+        from app.admin_auth import verify_password
+
+        port = self.server.server_address[1]
+        # 1. Overlength password rejected immediately without PBKDF2
+        self.assertFalse(verify_password(self.data_dir, "A" * 300))
+
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            # 2. DNS rebinding blocked with 421 Misdirected Request
+            conn.request("GET", "/api/me", headers={"Host": "evil.example.com"})
+            r_reb = conn.getresponse()
+            r_reb.read()
+            self.assertEqual(r_reb.status, 421)
+        finally:
+            conn.close()
+
+        # 3. ADMIN_ALLOWED_HOSTS allowlists explicit reverse-proxy hostname
+        old_allowed = os.environ.get("ADMIN_ALLOWED_HOSTS")
+        os.environ["ADMIN_ALLOWED_HOSTS"] = "panel.internal.test"
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                conn.request("GET", "/api/me", headers={"Host": "panel.internal.test:20890"})
+                r_ok = conn.getresponse()
+                r_ok.read()
+                self.assertEqual(r_ok.status, 200)
+                csp = r_ok.getheader("Content-Security-Policy", "")
+                self.assertIn("frame-ancestors 'none'", csp)
+                self.assertIn("base-uri 'none'", csp)
+                self.assertIn("object-src 'none'", csp)
+                self.assertTrue(r_ok.getheader("Permissions-Policy"))
+            finally:
+                conn.close()
+        finally:
+            if old_allowed is None:
+                os.environ.pop("ADMIN_ALLOWED_HOSTS", None)
+            else:
+                os.environ["ADMIN_ALLOWED_HOSTS"] = old_allowed
+
+        # 4. Cross-origin login & Sec-Fetch-Site: cross-site rejected with 403 (closing keep-alive to prevent desync)
+        for bad_hdrs in (
+            {"Content-Type": "application/json", "Origin": "https://evil.example.com"},
+            {"Content-Type": "application/json", "Sec-Fetch-Site": "cross-site"},
+        ):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                conn.request("POST", "/api/login", body=json.dumps({"password": "wrong"}), headers=bad_hdrs)
+                r_bad = conn.getresponse()
+                r_bad.read()
+                self.assertEqual(r_bad.status, 403, msg=bad_hdrs)
+            finally:
+                conn.close()
+
+        # 5. Server-side session revocation on logout, no gzip on /api/backup and /api/auth,
+        #    and safe HTTP/1.1 keep-alive reuse when POST sends JSON body "{}"
+        self._login()
+        saved_cookie = self.client.cookie
+        saved_csrf = self.client.csrf
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            for secret_ep in ("/api/backup", "/api/auth"):
+                conn.request(
+                    "GET",
+                    secret_ep,
+                    headers={"Cookie": saved_cookie, "Accept-Encoding": "gzip"},
+                )
+                rs = conn.getresponse()
+                rs.read()
+                self.assertEqual(rs.status, 200)
+                self.assertIsNone(rs.getheader("Content-Encoding"), secret_ep)
+        finally:
+            conn.close()
+
+        conn_doc = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn_doc.request(
+                "POST",
+                "/api/doctor",
+                body="{}",
+                headers={
+                    "Cookie": saved_cookie,
+                    "X-CSRF-Token": saved_csrf,
+                    "Content-Type": "application/json",
+                },
+            )
+            r_doc = conn_doc.getresponse()
+            r_doc.read()
+            self.assertEqual(r_doc.status, 200)
+            self.assertEqual(r_doc.getheader("Connection"), "close")
+            conn_doc.request("GET", "/api/me", headers={"Cookie": saved_cookie})
+            r_me = conn_doc.getresponse()
+            r_me.read()
+            self.assertEqual(r_me.status, 200)
+        finally:
+            conn_doc.close()
+
+        conn_out = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn_out.request(
+                "POST",
+                "/api/logout",
+                body="{}",
+                headers={
+                    "Cookie": saved_cookie,
+                    "X-CSRF-Token": saved_csrf,
+                    "Content-Type": "application/json",
+                },
+            )
+            r_out = conn_out.getresponse()
+            r_out.read()
+            self.assertEqual(r_out.status, 200)
+            # Replaying old cookie after logout on the same HTTPConnection MUST return 401 (never 501)
+            conn_out.request("GET", "/api/settings", headers={"Cookie": saved_cookie})
+            r_replay = conn_out.getresponse()
+            r_replay.read()
+            self.assertEqual(r_replay.status, 401)
+        finally:
+            conn_out.close()
+
+        # 6. sub_server emits full security headers on 200 and 404
+        (self.data_dir / "sub.txt").write_text("YWJj\n", encoding="utf-8")
+        reloader = sub_srv_mod.CertReloader(
+            self.data_dir / "certs" / "missing.pem",
+            self.data_dir / "certs" / "missing.key",
+        )
+        sub_srv = sub_srv_mod.ReusableThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            sub_srv_mod.make_handler("/sub/sec_hdr_tok_1234", self.data_dir / "sub.txt"),
+            reloader,
+        )
+        sub_port = sub_srv.server_address[1]
+        t = threading.Thread(target=sub_srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            c = http.client.HTTPConnection("127.0.0.1", sub_port, timeout=5)
+            try:
+                for p, exp_status in (("/sub/sec_hdr_tok_1234", 200), ("/missing", 404)):
+                    c.request("GET", p)
+                    rr = c.getresponse()
+                    rr.read()
+                    self.assertEqual(rr.status, exp_status)
+                    self.assertEqual(rr.getheader("X-Content-Type-Options"), "nosniff")
+                    self.assertEqual(rr.getheader("X-Frame-Options"), "DENY")
+                    self.assertEqual(rr.getheader("Referrer-Policy"), "no-referrer")
+                    self.assertEqual(rr.getheader("Content-Security-Policy"), "default-src 'none'")
+            finally:
+                c.close()
+        finally:
+            sub_srv.shutdown()
+            sub_srv.server_close()
 
 
 if __name__ == "__main__":

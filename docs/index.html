@@ -7,9 +7,9 @@
   <meta name="theme-color" content="#0b847a" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#051118" media="(prefers-color-scheme: dark)">
   <title>relay-box: Multi-region sing-box relay &amp; subscription hub</title>
-  <meta name="description" content="Self-hosted sing-box relay gateway with multi-protocol subscription parsing, single-port VLESS + Reality routing, built-in AliDNS HTTPS, and a standalone Web Admin console.">
+  <meta name="description" content="Self-hosted sing-box relay gateway with concurrent multi-protocol parsing, VLESS + Reality / Hysteria2 routing, detour exit chaining, 8-provider DNS-01 HTTPS, live telemetry, and Web Admin.">
   <meta property="og:title" content="relay-box: Multi-region sing-box relay &amp; subscription hub">
-  <meta property="og:description" content="Self-hosted sing-box relay gateway with multi-protocol subscription parsing, single-port VLESS + Reality routing, built-in AliDNS HTTPS, and a standalone Web Admin console.">
+  <meta property="og:description" content="Self-hosted sing-box relay gateway with concurrent multi-protocol parsing, VLESS + Reality / Hysteria2 routing, detour exit chaining, 8-provider DNS-01 HTTPS, live telemetry, and Web Admin.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://alioth1017.github.io/relay-box/">
   <meta property="og:image" content="https://alioth1017.github.io/relay-box/assets/icon-512.png">
@@ -113,7 +113,7 @@
       <div class="hero-backdrop" aria-hidden="true"></div>
       <div class="hero-inner">
         <h1 class="hero-title" data-i18n="hero.title">One host for every region and subscription</h1>
-        <p class="hero-subtitle" data-i18n="hero.subtitle">Self-hosted sing-box relay gateway with multi-protocol subscription parsing, single-port VLESS + Reality routing, built-in AliDNS HTTPS, and a standalone Web Admin console.</p>
+        <p class="hero-subtitle" data-i18n="hero.subtitle">Self-hosted sing-box relay gateway with VLESS + Reality / Hysteria2 routing, static exit chaining, 8-provider DNS-01 HTTPS, live telemetry with quotas, and a standalone Web Admin console.</p>
         <div class="hero-cta-row">
           <a class="cta-primary" href="#deploy" data-i18n="hero.cta">Quick deploy</a>
         </div>
@@ -165,7 +165,7 @@
               <g class="topo-node" data-node="public">
                 <rect x="24" y="34" width="212" height="48" rx="10"></rect>
                 <text x="40" y="55" class="node-title" data-i18n="svg.client_public">Public clients</text>
-                <text x="40" y="72" class="node-meta mono">VLESS + Reality :20820</text>
+                <text x="40" y="72" class="node-meta mono">VLESS + Reality / Hy2</text>
               </g>
               <g class="topo-node" data-node="lan">
                 <rect x="24" y="98" width="212" height="48" rx="10"></rect>
@@ -206,7 +206,7 @@
               </g>
               <g class="topo-node" data-node="sub admin">
                 <rect x="712" y="166" width="224" height="48" rx="10"></rect>
-                <text x="728" y="187" class="node-title" data-i18n="svg.right_acme">AliDNS auto-HTTPS</text>
+                <text x="728" y="187" class="node-title" data-i18n="svg.right_acme">8-provider DNS-01 HTTPS</text>
                 <text x="728" y="204" class="node-meta mono">acme.sh · LE / ZeroSSL</text>
               </g>
               <g class="topo-node" data-node="admin">
@@ -230,20 +230,20 @@
 
         <div class="editorial-grid">
           <article class="editorial-item">
-            <h3 data-i18n="cap.1_title">Multi-protocol aggregation with fail-safe cache</h3>
-            <p data-i18n="cap.1_body">Parses Base64 share links, plain URIs, Clash/Mihomo YAML, native sing-box JSON, and local files. Supports per-region regex filtering, protocol priority, local cache fallback, and reloads sing-box only when config.json changes.</p>
+            <h3 data-i18n="cap.1_title">Concurrent aggregation, routing &amp; exit chaining</h3>
+            <p data-i18n="cap.1_body">Prefetches Base64, URI, Clash YAML, and sing-box JSON feeds concurrently with cache fallback. Chain regions through static socks/http exit nodes, route domains for auto traffic, and switch top_n candidates online.</p>
           </article>
           <article class="editorial-item">
-            <h3 data-i18n="cap.2_title">Single-port VLESS + Reality and isolated subscriptions</h3>
-            <p data-i18n="cap.2_body">Expose one TCP 20820 entry that routes traffic by UUID to any region or auto urltest group. Create multiple custom downstream subscriptions with dedicated UUIDs so pausing or deleting one revokes access immediately.</p>
+            <h3 data-i18n="cap.2_title">VLESS + Reality, optional Hysteria2 &amp; quotas</h3>
+            <p data-i18n="cap.2_body">Expose single-port TCP 20820 plus optional UDP 20821 (Hysteria2) with isolated credentials. Auto-adapt subscription format by User-Agent, enforce expiry and monthly traffic caps via sqlite3 WAL, and auto-revoke on breach.</p>
           </article>
           <article class="editorial-item">
-            <h3 data-i18n="cap.3_title">Built-in AliDNS HTTPS without extra sidecars</h3>
-            <p data-i18n="cap.3_body">Bundles acme.sh (dns_ali) inside the container with zero sidecar setup. Issue Let's Encrypt or ZeroSSL certificates (including wildcards) from the browser, auto-renew 30 days early, and toggle HTTPS separately for subscriptions and admin.</p>
+            <h3 data-i18n="cap.3_title">8-provider DNS-01 HTTPS &amp; Webhook alerts</h3>
+            <p data-i18n="cap.3_body">Bundles acme.sh for AliDNS, Cloudflare, Tencent, DNSPod, Route53, Huawei, GoDaddy, and Namecheap with auto-renewal and separate HTTPS toggles. SSRF-safe alerts support Telegram, Bark, Feishu, WeCom, DingTalk, and Webhooks.</p>
           </article>
           <article class="editorial-item">
             <h3 data-i18n="cap.4_title">Hardened security defaults out of the box</h3>
-            <p data-i18n="cap.4_body">Admin console binds to 127.0.0.1:20890 by default with HttpOnly SameSite=Strict cookies, CSRF checks, progressive brute-force lockout, cap_drop: ALL, and redacted logs. Reality private keys never leave the server.</p>
+            <p data-i18n="cap.4_body">Binds admin to 127.0.0.1:20890 and clash_api to loopback 20891 with random secrets, HttpOnly SameSite=Strict cookies, CSRF, brute-force lockout, private/CGNAT IP rejection on public inbounds, cap_drop: ALL, and redacted logs.</p>
           </article>
         </div>
       </div>
@@ -275,12 +275,12 @@
                 <div class="mock-body">
                   <div class="mock-kv-grid">
                     <div class="mock-kv">
-                      <span class="mock-label" data-i18n="mock.dash_k1">Processes</span>
-                      <strong class="mock-val mono">sing-box · sub_server · admin</strong>
+                      <span class="mock-label" data-i18n="mock.dash_k1">Live telemetry</span>
+                      <strong class="mock-val mono">↑ 1.2 MB/s · ↓ 8.4 MB/s · 24 conns</strong>
                     </div>
                     <div class="mock-kv">
                       <span class="mock-label" data-i18n="mock.dash_k2">Public entry</span>
-                      <strong class="mock-val mono">0.0.0.0:20820 (Reality)</strong>
+                      <strong class="mock-val mono">:20820 Reality · :20821 Hy2</strong>
                     </div>
                     <div class="mock-kv">
                       <span class="mock-label" data-i18n="mock.dash_k3">TLS certificate</span>
@@ -326,7 +326,7 @@
                     <div class="mock-row mock-row-wide">
                       <strong class="mono">us</strong>
                       <span class="mono muted">:20813</span>
-                      <span class="mono">sub_url · Clash YAML / Base64</span>
+                      <span class="mono">top_n=2 · detour: res-us</span>
                     </div>
                   </div>
                   <p class="mock-footnote" data-i18n="mock.reg_note">Runs sing-box check under a cross-process sync_lock before saving, and rolls back atomically on error without dropping active traffic.</p>
@@ -350,13 +350,13 @@
                     </div>
                     <div class="mock-row mock-row-wide">
                       <strong data-i18n="mock.sub_team">Team shared feed</strong>
-                      <span class="mono muted">jp, sg (UUID #2)</span>
-                      <span data-i18n="mock.sub_active">Active with SVG QR code</span>
+                      <span class="mono muted">jp, sg · 12.4 / 100 GB</span>
+                      <span data-i18n="mock.sub_active">Active · Userinfo &amp; QR</span>
                     </div>
                     <div class="mock-row mock-row-wide">
                       <strong data-i18n="mock.sub_guest">Guest temporary feed</strong>
-                      <span class="mono muted">us (UUID #3)</span>
-                      <span data-i18n="mock.sub_paused">Paused, client disconnected</span>
+                      <span class="mono muted">us · exp 2027-01-31</span>
+                      <span data-i18n="mock.sub_paused">Auto-pauses on expiry/cap</span>
                     </div>
                   </div>
                   <p class="mock-footnote" data-i18n="mock.sub_note">Each custom subscription uses a unique VLESS UUID. Destructive key and token rotation controls stay collapsed by default to avoid accidental outages.</p>
@@ -369,7 +369,7 @@
               <div class="panel-frame">
                 <div class="mock-chrome">
                   <span class="mock-url mono">http://127.0.0.1:20890/#tls</span>
-                  <span class="mock-view-name" data-i18n="console.mock_tls_title">AliDNS issuance and independent HTTPS toggles</span>
+                  <span class="mock-view-name" data-i18n="console.mock_tls_title">8-provider DNS-01 issuance &amp; independent HTTPS</span>
                 </div>
                 <div class="mock-body">
                   <div class="mock-kv-grid">
@@ -511,12 +511,12 @@ docker compose exec relay relay-cli doctor</code></pre>
             <p data-i18n="proto.formats_body">Base64 share links (URL-safe and padding-tolerant), plain URI lists, native sing-box JSON, Clash / Mihomo YAML, and local file:// paths.</p>
           </div>
           <div class="protocol-col">
-            <h3 data-i18n="proto.outbound_title">Outbound protocols</h3>
-            <p class="mono" data-i18n="proto.outbound_body">anytls, vless (Reality / TLS, tcp / ws / grpc / http / httpupgrade), hysteria2, tuic, trojan, vmess, shadowsocks (SIP002 &amp; legacy)</p>
+            <h3 data-i18n="proto.outbound_title">Outbound &amp; routing</h3>
+            <p class="mono" data-i18n="proto.outbound_body">anytls, vless, hysteria2, tuic, trojan, vmess, shadowsocks + static socks/http detour exits &amp; domain route_rules</p>
           </div>
           <div class="protocol-col">
             <h3 data-i18n="proto.public_title">Public inbound</h3>
-            <p data-i18n="proto.public_body">VLESS + Reality + Vision on a single port, routed per region or auto urltest group by user UUID.</p>
+            <p data-i18n="proto.public_body">VLESS + Reality + Vision (TCP 20820) and optional Hysteria2 (UDP 20821), isolated per subscription.</p>
           </div>
           <div class="protocol-col">
             <h3 data-i18n="proto.lan_title">LAN inbound</h3>
@@ -551,6 +551,12 @@ docker compose exec relay relay-cli doctor</code></pre>
                 <td data-i18n="ports.r1_note">Single public proxy entry shared by all regions</td>
               </tr>
               <tr>
+                <th scope="row" class="mono">UDP 20821</th>
+                <td data-i18n="ports.r5_proto">Hysteria2 (optional QUIC/H3)</td>
+                <td class="expose-optional" data-i18n="ports.r5_expose">Optional</td>
+                <td data-i18n="ports.r5_note">Off by default; requires TLS cert and uncommenting UDP mapping</td>
+              </tr>
+              <tr>
                 <th scope="row" class="mono">TCP 20880</th>
                 <td data-i18n="ports.r2_proto">Subscription HTTP/HTTPS server</td>
                 <td class="expose-optional" data-i18n="ports.r2_expose">Optional</td>
@@ -580,7 +586,7 @@ docker compose exec relay relay-cli doctor</code></pre>
       <div class="footer-brand">
         <img src="./assets/icon.svg" alt="" width="24" height="24" decoding="async">
         <span class="footer-wordmark">relay-box</span>
-        <span class="footer-meta mono">v0.5.3 · MIT License</span>
+        <span class="footer-meta mono">v0.8.0 · MIT License</span>
       </div>
       <nav class="footer-links" aria-label="Project links">
         <a href="https://github.com/Alioth1017/relay-box" target="_blank" rel="noopener noreferrer">GitHub</a>

@@ -1406,8 +1406,10 @@ class TestUXUpgradesCore(unittest.TestCase):
         # Only 1 shared urltest outbound
         urltests = [o for o in cfg["outbounds"] if o.get("type") == "urltest"]
         self.assertEqual(len(urltests), 1)
-        # Route rule for sub_aaaa1111:auto points to shared "auto"
-        auto_rule = next(r for r in cfg["route"]["rules"] if r.get("auth_user") == ["sub_aaaa1111:auto"])
+        # Route rule for sub_aaaa1111:auto points to shared "auto" (grouped auth_user rule)
+        auto_rule = next(
+            r for r in cfg["route"]["rules"] if "sub_aaaa1111:auto" in (r.get("auth_user") or [])
+        )
         self.assertEqual(auto_rule["outbound"], "auto")
 
         if sb_bin.exists():
@@ -1756,7 +1758,10 @@ proxies:
             # LogTee creates log files with 0600 permissions
             log_path = data_dir / "relay.log"
             tee = LogTee(log_path=log_path)
-            tee.write("hello security test")
+            try:
+                tee.write("hello security test")
+            finally:
+                tee.close()
             mode = stat.S_IMODE(os.stat(log_path).st_mode)
             self.assertEqual(mode, 0o600)
 
@@ -1930,7 +1935,7 @@ class TestV06Features(unittest.TestCase):
             ["auto", "us"],
         )
         rules = cfg["route"]["rules"]
-        self.assertEqual(rules[0], {"action": "sniff"})
+        self.assertEqual(rules[0], {"action": "sniff", "timeout": "300ms"})
         self.assertEqual(rules[1], {"inbound": [PUBLIC_INBOUND_TAG], "ip_is_private": True, "action": "reject"})
         self.assertEqual(rules[2]["action"], "reject")
         self.assertIn("169.254.0.0/16", rules[2]["ip_cidr"])
@@ -2763,6 +2768,624 @@ class TestV08Features(unittest.TestCase):
             sb_sub_obj = json.loads(sb_sub_path.read_text(encoding="utf-8"))
             self.assertTrue(any(o.get("type") == "hysteria2" for o in sb_sub_obj["outbounds"]))
             validate_and_write_config(sb_sub_obj, data_dir / "client_check.json", sb_bin)
+
+
+class TestSecurityAndPerfPhase23(unittest.TestCase):
+    """Regression tests for Phase 2 security/bugfixes and Phase 3 performance optimizations."""
+
+    def test_ssrf_guards_masquerade_exit_notifier_and_namecheap(self) -> None:
+        from app.dns_providers import _validate_namecheap_sourceip
+        from app.notifier import validate_webhook_url
+        from app.settings import validate_settings_dict
+
+        base = {
+            "domain": "relay.example.com",
+            "sni": "www.apple.com",
+            "public_vless_port": 20820,
+            "sub_port": 20880,
+            "lan_auto_port": 20810,
+            "lan_auto_remark": "auto",
+            "regions": [
+                {"tag": "us", "lan_port": 20811, "remark": "US", "sub_url": "https://example.com/sub"},
+            ],
+        }
+        for bad_masq in (
+            "https://127.0.0.1:20890",
+            "https://localhost",
+            "https://169.254.169.254",
+            "https://10.0.0.1",
+            "https://100.64.0.1",
+            "https://metadata.google.internal",
+        ):
+            with self.assertRaises(ValueError, msg=f"Should reject masquerade {bad_masq}"):
+                validate_settings_dict({**base, "public_hy2_masquerade": bad_masq})
+
+        # IPv6 AWS IMDSv2 rejected in exit_nodes
+        with self.assertRaises(ValueError):
+            validate_settings_dict(
+                {
+                    **base,
+                    "exit_nodes": [
+                        {"id": "res-v6", "type": "socks", "server": "fd00:ec2::254", "server_port": 1080}
+                    ],
+                }
+            )
+
+        # CGNAT rejected by notifier
+        with self.assertRaises(ValueError):
+            validate_webhook_url("https://100.64.0.1/hook", allow_private=False)
+
+        # Namecheap lookup URL rejects localhost / private / metadata IPs
+        for bad_nc in ("https://127.0.0.1/ip", "https://localhost/ip", "https://169.254.169.254/latest"):
+            with self.assertRaises(ValueError, msg=f"Should reject {bad_nc}"):
+                _validate_namecheap_sourceip(bad_nc)
+        self.assertEqual(_validate_namecheap_sourceip("https://ifconfig.co/ip"), "https://ifconfig.co/ip")
+
+    def test_prefetch_enforces_allowed_file_root(self) -> None:
+        from app.builder import sync_once
+        from app.settings import get_sing_box_bin
+
+        sb_bin = get_sing_box_bin()
+        if not sb_bin.exists():
+            self.skipTest("sing-box binary not found")
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            secret_file = data_dir / "settings.json"
+            good_sub = data_dir / "good.txt"
+            good_sub.write_text("anytls://p@198.51.100.1:443?sni=a.example.com#US\n", encoding="utf-8")
+            settings = {
+                "domain": "relay.example.com",
+                "sni": "www.apple.com",
+                "public_vless_port": 20820,
+                "sub_port": 20880,
+                "lan_auto_port": 20810,
+                "lan_auto_remark": "auto",
+                "regions": [
+                    {"tag": "us", "lan_port": 20811, "remark": "US", "sub_url": good_sub.as_uri(), "protocols": ["anytls"]},
+                    {"tag": "jp", "lan_port": 20812, "remark": "JP", "sub_url": secret_file.as_uri(), "protocols": ["anytls"]},
+                ],
+            }
+            secret_file.write_text(json.dumps(settings), encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                sync_once(data_dir, sb_bin)
+
+    def test_clash_yaml_fast_slice_and_anchor_fallback(self) -> None:
+        from app.parsers.clash_yaml import parse_clash_yaml
+
+        rules_block = "\n".join(f"  - DOMAIN-SUFFIX,site{i}.example.com,DIRECT" for i in range(5000))
+        yaml_text = (
+            "mixed-port: 7890\n"
+            "proxies:\n"
+            "  - name: US-Fast\n"
+            "    type: anytls\n"
+            "    server: 198.51.100.11\n"
+            "    port: 443\n"
+            "    password: pw1\n"
+            "    sni: a.example.com\n"
+            "  - name: JP-Fast\n"
+            "    type: ss\n"
+            "    server: 198.51.100.12\n"
+            "    port: 8388\n"
+            "    cipher: aes-128-gcm\n"
+            "    password: pw2\n"
+            "rules:\n"
+            f"{rules_block}\n"
+            "  - MATCH,DIRECT\n"
+        )
+        nodes = parse_clash_yaml(yaml_text)
+        self.assertEqual([n.remark for n in nodes], ["US-Fast", "JP-Fast"])
+
+        # Anchor/alias fallback must work identically
+        anchored_yaml = (
+            "p_defaults: &defaults\n"
+            "  type: anytls\n"
+            "  password: pw\n"
+            "  sni: a.example.com\n"
+            "proxies:\n"
+            "  - <<: *defaults\n"
+            "    name: Anchored-US\n"
+            "    server: 198.51.100.20\n"
+            "    port: 443\n"
+        )
+        a_nodes = parse_clash_yaml(anchored_yaml)
+        self.assertEqual(len(a_nodes), 1)
+        self.assertEqual(a_nodes[0].remark, "Anchored-US")
+
+    def test_write_if_changed_cert_cache_and_log_tee(self) -> None:
+        import os
+        import subprocess
+        import time
+        from unittest import mock
+        from app.acme_manager import parse_cert_info
+        from app.builder import write_secure_file_if_changed
+        from app.settings import redact_sensitive_text
+        from app.supervisor import LOG_MAX_BYTES, LogTee
+
+        # Redaction fast-path parity
+        plain = "+0800 2026-12-25 02:00:00 INFO inbound/mixed[in-auto]: accepted connection"
+        self.assertEqual(redact_sensitive_text(plain), plain)
+        self.assertIn("/sub/<redacted>", redact_sensitive_text("GET /sub/secret12345 -> 200"))
+        self.assertIn("<redacted>", redact_sensitive_text("https://user:pass@proxy.example.com:8080"))
+        self.assertIn("<redacted>", redact_sensitive_text("Authorization: Bearer topsecret"))
+        self.assertIn("<redacted>", redact_sensitive_text("Cookie: relay_session=abc123; Path=/"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            target = d / "sub.txt"
+            self.assertTrue(write_secure_file_if_changed(target, "hello\n"))
+            mtime1 = target.stat().st_mtime_ns
+            time.sleep(0.02)
+            self.assertFalse(write_secure_file_if_changed(target, "hello\n"))
+            self.assertEqual(target.stat().st_mtime_ns, mtime1)
+            self.assertTrue(write_secure_file_if_changed(target, "world\n"))
+
+            # Cert info cache calls openssl only once for unchanged cert
+            certs_dir = d / "certs"
+            certs_dir.mkdir()
+            subprocess.run(
+                [
+                    "openssl",
+                    "req",
+                    "-x509",
+                    "-newkey",
+                    "rsa:2048",
+                    "-nodes",
+                    "-keyout",
+                    str(certs_dir / "privkey.pem"),
+                    "-out",
+                    str(certs_dir / "fullchain.pem"),
+                    "-days",
+                    "30",
+                    "-subj",
+                    "/CN=cache.example.com",
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            with mock.patch("app.acme_manager.subprocess.run", wraps=subprocess.run) as m_run:
+                info1 = parse_cert_info(d)
+                info2 = parse_cert_info(d)
+            self.assertTrue(info1["installed"])
+            self.assertEqual(info1["subject"], info2["subject"])
+            self.assertEqual(m_run.call_count, 1)
+
+            # LogTee persistent handle writes, redacts, and rotates above LOG_MAX_BYTES
+            log_path = d / "relay.log"
+            tee = LogTee(log_path)
+            try:
+                tee.write("GET /sub/live_secret_token -> 200")
+                big = "x" * 1024
+                for _ in range((LOG_MAX_BYTES // 1024) + 10):
+                    tee.write(big)
+            finally:
+                tee.close()
+            self.assertTrue(log_path.is_file())
+            self.assertLessEqual(log_path.stat().st_size, LOG_MAX_BYTES + 2048)
+
+            # sub_server ETag / 304 and WAL usage cache invalidation
+            import http.client
+            import threading
+            import app.sub_server as sub_srv_mod
+            from app.quota_store import add_sub_usage_bytes
+
+            pub_path = d / "public_inbound.json"
+            pub_path.write_text(
+                json.dumps({"sub_port": 20880, "sub_token": "tok_etag_test_1234", "subscriptions": []}),
+                encoding="utf-8",
+            )
+            (d / "sub.txt").write_text("YWJj\n", encoding="utf-8")
+            add_sub_usage_bytes(d, "default", 10, 20)
+            reloader = sub_srv_mod.SubRegistryReloader(pub_path, d, check_interval=0.0)
+            cert_reloader = sub_srv_mod.CertReloader(certs_dir / "missing.pem", certs_dir / "missing.key")
+            srv = sub_srv_mod.ReusableThreadingHTTPServer(
+                ("127.0.0.1", 0),
+                sub_srv_mod.make_handler("", d / "sub.txt", registry_reloader=reloader),
+                cert_reloader,
+            )
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                c.request("GET", "/sub/tok_etag_test_1234")
+                r1 = c.getresponse()
+                r1.read()
+                self.assertEqual(r1.status, 200)
+                etag1 = r1.getheader("ETag")
+                self.assertTrue(etag1)
+                self.assertIn("upload=10; download=20;", r1.getheader("Subscription-Userinfo", ""))
+                c.close()
+
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                c.request("GET", "/sub/tok_etag_test_1234", headers={"If-None-Match": etag1})
+                r2 = c.getresponse()
+                self.assertEqual(r2.status, 304)
+                self.assertEqual(r2.read(), b"")
+                c.close()
+
+                add_sub_usage_bytes(d, "default", 50, 100)
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                c.request("GET", "/sub/tok_etag_test_1234", headers={"If-None-Match": etag1})
+                r3 = c.getresponse()
+                r3.read()
+                self.assertEqual(r3.status, 200)
+                self.assertIn("upload=60; download=120;", r3.getheader("Subscription-Userinfo", ""))
+                c.close()
+
+                etag3 = r3.getheader("ETag")
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                c.request("GET", "/sub/tok_etag_test_1234", headers={"If-None-Match": f"W/{etag3}"})
+                r4 = c.getresponse()
+                self.assertEqual(r4.status, 304)
+                self.assertIsNone(r4.getheader("Content-Length"))
+                self.assertEqual(r4.read(), b"")
+                c.close()
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_round1_review_regressions_localhost_bom_zero_db_and_clash_pool(self) -> None:
+        import http.server
+        import os
+        import stat
+        import threading
+        from app import clash_client
+        from app.dns_providers import _validate_namecheap_sourceip
+        from app.fetcher import _validate_remote_url_target
+        from app.notifier import validate_webhook_url
+        from app.parsers.clash_yaml import parse_clash_yaml
+        from app.quota_store import METRICS_DB_FILENAME, TrafficCollector, get_all_sub_usage
+        from app.settings import validate_settings_dict
+
+        base = {
+            "domain": "relay.example.com",
+            "sni": "www.apple.com",
+            "public_vless_port": 20820,
+            "sub_port": 20880,
+            "lan_auto_port": 20810,
+            "lan_auto_remark": "auto",
+            "regions": [
+                {"tag": "us", "lan_port": 20811, "remark": "US", "sub_url": "https://example.com/sub"},
+            ],
+        }
+        # *.localhost and masquerade userinfo rejected everywhere
+        for bad_masq in ("https://foo.localhost", "https://user:pass@example.com"):
+            with self.assertRaises(ValueError, msg=bad_masq):
+                validate_settings_dict({**base, "public_hy2_masquerade": bad_masq})
+        with self.assertRaises(ValueError):
+            validate_settings_dict(
+                {**base, "exit_nodes": [{"id": "e1", "type": "socks", "server": "foo.localhost", "server_port": 1080}]}
+            )
+        with self.assertRaises(ValueError):
+            validate_webhook_url("https://foo.localhost/hook", allow_private=False)
+        with self.assertRaises(ValueError):
+            _validate_namecheap_sourceip("https://foo.localhost/ip")
+        with self.assertRaises(ValueError):
+            _validate_remote_url_target("http://foo.localhost:20890/api/me", allow_proxy=False)
+
+        # UTF-8 BOM + quoted "rules": key handled cleanly by fast slicer
+        bom_yaml = (
+            "\ufeffmixed-port: 7890\n"
+            "proxies:\n"
+            "  - name: BOM-US\n"
+            "    type: anytls\n"
+            "    server: 198.51.100.55\n"
+            "    port: 443\n"
+            "    password: pw\n"
+            "    sni: a.example.com\n"
+            '"rules":\n'
+            "  - MATCH,DIRECT\n"
+        )
+        nodes = parse_clash_yaml(bom_yaml)
+        self.assertEqual([n.remark for n in nodes], ["BOM-US"])
+
+        # 0-byte metrics.db does not throw; WAL/SHM chmod 0600 after writes
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            db_path = d / METRICS_DB_FILENAME
+            db_path.write_bytes(b"")
+            self.assertEqual(get_all_sub_usage(d), {})
+            col = TrafficCollector()
+            col.record_connections_snapshot(
+                d,
+                {
+                    "uploadTotal": 100,
+                    "downloadTotal": 200,
+                    "connections": [{"id": "c1", "upload": 10, "download": 20, "metadata": {"user": "sub_12345678:us"}}],
+                },
+                now_ts=1700000000.0,
+            )
+            self.assertEqual(stat.S_IMODE(os.stat(db_path).st_mode), 0o600)
+            for suffix in ("-wal", "-shm"):
+                p = d / f"{METRICS_DB_FILENAME}{suffix}"
+                if p.is_file():
+                    self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600)
+
+        # clash_client bounded pool reuses socket across calls and closes cleanly
+        class _KeepAliveHandler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            def do_GET(self):
+                body = b'{"uploadTotal":1,"downloadTotal":2,"connections":[]}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def log_message(self, fmt, *args):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _KeepAliveHandler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            r1 = clash_client.get_connections(port, "sec")
+            r2 = clash_client.get_connections(port, "sec")
+            self.assertEqual(r1["uploadTotal"], 1)
+            self.assertEqual(r2["downloadTotal"], 2)
+            with clash_client._POOL_LOCK:
+                self.assertEqual(len(clash_client._IDLE_CONNS.get(port, [])), 1)
+            clash_client._close_all_conns()
+            with clash_client._POOL_LOCK:
+                self.assertEqual(len(clash_client._IDLE_CONNS), 0)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_perf_pool_sub_gzip_settings_cache_and_singbox_tuning(self) -> None:
+        import concurrent.futures
+        import gzip
+        import http.client
+        import os
+        import subprocess
+        import threading
+        import app.sub_server as sub_srv_mod
+        from app.builder import build_config
+        from app.http_utils import PooledHTTPServer
+        from app.parsers.models import ParsedNode
+        from app.settings import default_settings_template, load_settings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            # 1. load_settings cache isolation + env invalidation
+            sp = d / "settings.json"
+            tpl = default_settings_template()
+            tpl["regions"][0]["sub_url"] = "https://example.com/sub"
+            sp.write_text(json.dumps(tpl, indent=2), encoding="utf-8")
+            s1 = load_settings(sp)
+            s1["domain"] = "mutated.local"
+            s2 = load_settings(sp)
+            self.assertEqual(s2["domain"], tpl["domain"])
+
+            old_admin_port = os.environ.get("ADMIN_PORT")
+            os.environ["ADMIN_PORT"] = "20811"
+            try:
+                with self.assertRaises(ValueError):
+                    load_settings(sp)
+            finally:
+                if old_admin_port is None:
+                    os.environ.pop("ADMIN_PORT", None)
+                else:
+                    os.environ["ADMIN_PORT"] = old_admin_port
+
+            # 2. sub_server PooledHTTPServer + HTTP/1.1 keep-alive + gzip + variant ETag
+            pub_path = d / "public_inbound.json"
+            pub_path.write_text(
+                json.dumps(
+                    {
+                        "sub_port": 20880,
+                        "sub_token": "tok_gz_perf_123456",
+                        "subscriptions": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            big_payload = ("vless://11111111-1111-1111-1111-111111111111@example.net:443#Node\n" * 20)
+            (d / "sub.txt").write_text(big_payload, encoding="utf-8")
+            reloader = sub_srv_mod.SubRegistryReloader(pub_path, d, check_interval=0.0)
+            cert_reloader = sub_srv_mod.CertReloader(d / "missing.pem", d / "missing.key")
+            srv = sub_srv_mod.ReusableThreadingHTTPServer(
+                ("127.0.0.1", 0),
+                sub_srv_mod.make_handler("", d / "sub.txt", registry_reloader=reloader),
+                cert_reloader,
+            )
+            self.assertIsInstance(srv, PooledHTTPServer)
+            self.assertGreaterEqual(srv.request_queue_size, 64)
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                # Keep-alive reuse across plain & gzip variants
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                c.request("GET", "/sub/tok_gz_perf_123456", headers={"Accept-Encoding": "identity"})
+                r_raw = c.getresponse()
+                raw_body = r_raw.read()
+                self.assertEqual(r_raw.status, 200)
+                self.assertIsNone(r_raw.getheader("Content-Encoding"))
+                self.assertIn("Accept-Encoding", r_raw.getheader("Vary", ""))
+                etag_raw = r_raw.getheader("ETag")
+
+                c.request("GET", "/sub/tok_gz_perf_123456", headers={"Accept-Encoding": "gzip"})
+                r_gz = c.getresponse()
+                gz_body = r_gz.read()
+                self.assertEqual(r_gz.status, 200)
+                self.assertEqual(r_gz.getheader("Content-Encoding"), "gzip")
+                self.assertEqual(gzip.decompress(gz_body), raw_body)
+                etag_gz = r_gz.getheader("ETag")
+                self.assertNotEqual(etag_raw, etag_gz)
+
+                c.request(
+                    "GET",
+                    "/sub/tok_gz_perf_123456",
+                    headers={"Accept-Encoding": "gzip", "If-None-Match": etag_gz},
+                )
+                r_304 = c.getresponse()
+                self.assertEqual(r_304.status, 304)
+                self.assertEqual(r_304.read(), b"")
+                c.close()
+
+                # Concurrent burst across pooled workers
+                def _hit(_i: int) -> int:
+                    hc = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                    try:
+                        hc.request("GET", "/sub/tok_gz_perf_123456", headers={"Accept-Encoding": "gzip"})
+                        rr = hc.getresponse()
+                        rr.read()
+                        return rr.status
+                    finally:
+                        hc.close()
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
+                    statuses = list(pool.map(_hit, range(48)))
+                self.assertTrue(all(st == 200 for st in statuses), statuses)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+            # 3. build_config sing-box 1.14.9 data-plane tuning (0 errors, 0 warnings)
+            pub_cfg = {
+                "domain": "relay.example.com",
+                "vless_port": 20820,
+                "sub_port": 20880,
+                "sub_token": "tok_test_1234",
+                "sni": "www.apple.com",
+                "private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                "public_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+                "short_id": "deadbeef",
+                "users": {"auto": "11111111-1111-1111-1111-111111111111", "us": "22222222-2222-2222-2222-222222222222"},
+                "hy2_users": {},
+                "subscriptions": [],
+            }
+            node = ParsedNode(
+                protocol="vless",
+                remark="US-1",
+                outbound={
+                    "type": "vless",
+                    "server": "198.51.100.10",
+                    "server_port": 443,
+                    "uuid": "33333333-3333-3333-3333-333333333333",
+                },
+            )
+            cfg = build_config(
+                [{"username": "relay", "password": "pw"}],
+                {"us": node},
+                pub_cfg,
+                s2["regions"],
+                s2,
+                ["auto", "us"],
+                cache_file_path=d / "cache" / "sing-box-cache.db",
+            )
+            self.assertEqual(cfg["dns"]["cache_capacity"], 8192)
+            self.assertEqual(cfg["route"]["rules"][0], {"action": "sniff", "timeout": "300ms"})
+            self.assertTrue(all(ib.get("reuse_addr") is True for ib in cfg["inbounds"]))
+            auto_ob = next(o for o in cfg["outbounds"] if o.get("tag") == "auto")
+            self.assertEqual(auto_ob.get("idle_timeout"), "30m")
+            self.assertTrue(cfg["experimental"]["cache_file"]["enabled"])
+
+            sb_bin = Path("/usr/local/bin/sing-box")
+            if sb_bin.is_file():
+                cfg_file = d / "tuned.json"
+                cfg_file.write_text(json.dumps(cfg), encoding="utf-8")
+                pr = subprocess.run([str(sb_bin), "check", "-c", str(cfg_file)], capture_output=True, text=True)
+                self.assertEqual(pr.returncode, 0, msg=pr.stdout + pr.stderr)
+                self.assertNotIn("WARN", pr.stdout + pr.stderr)
+
+    def test_security_audit_parsers_ssrf_redaction_crlf_and_perms(self) -> None:
+        import os
+        import stat
+        from app.cli import _http_status
+        from app.fetcher import SENSITIVE_DATA_FILES
+        from app.notifier import validate_webhook_url
+        from app.parsers.clash_yaml import parse_clash_yaml
+        from app.parsers.models import sanitize_ss_plugin_opts
+        from app.parsers.singbox_json import parse_singbox_json
+        from app.parsers.uri import parse_uri_line
+        from app.settings import redact_sensitive_text, validate_proxy_url
+        from app.version import GITHUB_RELEASES_URL, _sanitize_release_url
+
+        # 1. Upstream parsers reject loopback / metadata / unsafe plugin_opts
+        for bad_host in ("127.0.0.1", "[::1]", "localhost", "foo.localhost", "169.254.169.254", "metadata.google.internal"):
+            with self.assertRaises(ValueError, msg=bad_host):
+                parse_uri_line(f"vless://11111111-1111-1111-1111-111111111111@{bad_host}:443#bad")
+        with self.assertRaises(ValueError):
+            sanitize_ss_plugin_opts("obfs=http;cmd=`id`")
+
+        sb_out = parse_singbox_json(
+            {
+                "outbounds": [
+                    {"type": "vless", "tag": "bad-meta", "server": "169.254.169.254", "server_port": 80, "uuid": "u"},
+                    {"type": "vless", "tag": "bad-bool", "server": "198.51.100.10", "server_port": True, "uuid": "u"},
+                    {"type": "vless", "tag": "ok", "server": "198.51.100.10", "server_port": 443, "uuid": "u"},
+                ]
+            }
+        )
+        self.assertEqual([n.remark for n in sb_out], ["ok"])
+
+        yaml_out = parse_clash_yaml(
+            "proxies:\n"
+            "  - { name: bad-lb, type: anytls, server: 127.0.0.1, port: 443, password: pw }\n"
+            "  - { name: ok-jp, type: anytls, server: 198.51.100.20, port: 443, password: pw }\n"
+        )
+        self.assertEqual([n.remark for n in yaml_out], ["ok-jp"])
+
+        # 2. validate_proxy_url blocks metadata/link-local/unspecified/admin-port, allows local proxy port
+        self.assertEqual(validate_proxy_url("socks5h://127.0.0.1:10808"), "socks5h://127.0.0.1:10808")
+        for bad_proxy in (
+            "http://169.254.169.254:80",
+            "http://metadata.google.internal:80",
+            "http://0.0.0.0:10808",
+            "http://127.0.0.1:20890",
+        ):
+            with self.assertRaises(ValueError, msg=bad_proxy):
+                validate_proxy_url(bad_proxy)
+
+        # 3. validate_webhook_url blocks metadata & userinfo even with allow_private=True
+        for bad_wh in (
+            "http://169.254.169.254/latest/meta-data",
+            "http://metadata.google.internal/hook",
+            "http://user:pass@192.168.1.5/hook",
+            "http://127.0.0.1:20890/api/me",
+        ):
+            with self.assertRaises(ValueError, msg=bad_wh):
+                validate_webhook_url(bad_wh, allow_private=True)
+
+        # 4. Telegram bot token redaction
+        tg = "https://api.telegram.org/bot123456789:ABCDEFghijklmnopQRSTuvwxyz1234/sendMessage"
+        self.assertNotIn("ABCDEFghijklmnop", redact_sensitive_text(tg))
+        self.assertIn("/bot<redacted>/sendMessage", redact_sensitive_text(tg))
+
+        # 5. cli._http_status rejects CRLF injection URLs
+        self.assertEqual(_http_status("http://127.0.0.1:20890/api/me\r\nX-Injected: 1"), 0)
+
+        # 6. version._sanitize_release_url pins to official repo
+        self.assertEqual(_sanitize_release_url("https://github.com/evil/other/releases/tag/v9"), GITHUB_RELEASES_URL)
+        self.assertTrue(
+            _sanitize_release_url("https://github.com/Alioth1017/relay-box/releases/tag/v0.8.0").endswith("v0.8.0")
+        )
+
+        # 7. sing-box-cache.db listed as sensitive & sync_once enforces cache dir 0700
+        self.assertIn("sing-box-cache.db", SENSITIVE_DATA_FILES)
+        sb_bin = Path("/usr/local/bin/sing-box")
+        if sb_bin.is_file():
+            with tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                up = d / "up.txt"
+                up.write_text("anytls://pw@198.51.100.30:443?sni=a.example.com#US-1\n", encoding="utf-8")
+                s = {
+                    "domain": "relay.example.com",
+                    "sni": "www.apple.com",
+                    "public_vless_port": 20820,
+                    "sub_port": 20880,
+                    "lan_auto_port": 20810,
+                    "lan_auto_remark": "relay-auto",
+                    "regions": [
+                        {"tag": "us", "lan_port": 20811, "remark": "US", "sub_url": up.as_uri(), "protocols": ["anytls"]}
+                    ],
+                }
+                (d / "settings.json").write_text(json.dumps(s), encoding="utf-8")
+                sync_once(d, sb_bin)
+                self.assertEqual(stat.S_IMODE(os.stat(d / "cache").st_mode), 0o700)
 
 
 if __name__ == "__main__":

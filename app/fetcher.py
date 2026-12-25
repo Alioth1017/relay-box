@@ -49,6 +49,7 @@ SENSITIVE_DATA_FILES = {
     "metrics.db",
     "metrics.db-wal",
     "metrics.db-shm",
+    "sing-box-cache.db",
     "baremetal.env",
     "settings.json",
     "config.json",
@@ -63,11 +64,20 @@ SENSITIVE_DATA_DIRS = {"certs", "acme", "cache", "subs", ".runtime"}
 
 def _check_resolved_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address, port: int) -> bool:
     norm_ip = getattr(ip_obj, "ipv4_mapped", None) or ip_obj
-    if norm_ip in _METADATA_IPS or norm_ip.is_link_local:
-        raise ValueError(f"Blocked request to metadata/link-local IP: {norm_ip}")
-    if (norm_ip.is_loopback or norm_ip.is_unspecified) and get_admin_enabled() and port == get_admin_port():
-        raise ValueError("Blocked request targeting local Admin Console port")
-    return bool(norm_ip.is_loopback or norm_ip.is_unspecified)
+    if (
+        norm_ip in _METADATA_IPS
+        or norm_ip.is_link_local
+        or norm_ip.is_unspecified
+        or norm_ip.is_multicast
+        or norm_ip.is_reserved
+    ):
+        raise ValueError(f"Blocked request to metadata/link-local/unspecified IP: {norm_ip}")
+    if norm_ip.is_loopback:
+        if get_admin_enabled() and port == get_admin_port():
+            raise ValueError("Blocked request targeting local Admin Console port")
+        if port == 20891:
+            raise ValueError("Blocked request targeting local clash_api port")
+    return bool(norm_ip.is_loopback)
 
 
 def _validate_remote_url_target(url: str, *, allow_proxy: bool = False) -> None:
@@ -82,7 +92,7 @@ def _validate_remote_url_target(url: str, *, allow_proxy: bool = False) -> None:
         raise ValueError(f"Blocked request to metadata host: {host!r}")
 
     port = parsed.port if parsed.port is not None else (443 if scheme == "https" else 80)
-    if host == "localhost" and get_admin_enabled() and port == get_admin_port():
+    if (host == "localhost" or host.endswith(".localhost")) and get_admin_enabled() and port == get_admin_port():
         raise ValueError("Blocked request targeting local Admin Console port")
     try:
         ip_obj = ipaddress.ip_address(host)
@@ -329,10 +339,41 @@ def fetch_text(
         raise RuntimeError(redact_sensitive_text(str(exc))) from None
 
 
-def save_region_cache(cache_dir: Path, tag: str, nodes: list[ParsedNode]) -> None:
-    """Atomically cache parsed nodes for a region with 0600 permissions."""
+def _encode_nodes_cache(nodes: list[ParsedNode]) -> bytes:
+    serialized = json.dumps([n.to_dict() for n in nodes], ensure_ascii=False, separators=(",", ":")) + "\n"
+    return serialized.encode("utf-8")
+
+
+def save_region_cache(
+    cache_dir: Path,
+    tag: str,
+    nodes: list[ParsedNode],
+    *,
+    pre_encoded: bytes | None = None,
+) -> None:
+    """Atomically cache parsed nodes for a region with 0600 permissions (skipping unchanged writes)."""
     cache_path = cache_dir / f"{tag}.json"
-    _write_secure_json(cache_path, [n.to_dict() for n in nodes])
+    encoded = pre_encoded if pre_encoded is not None else _encode_nodes_cache(nodes)
+    if cache_path.is_file():
+        try:
+            if cache_path.read_bytes() == encoded:
+                if (cache_path.stat().st_mode & 0o777) != 0o600:
+                    os.chmod(cache_path, 0o600)
+                return
+        except OSError:
+            pass
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{cache_path.name}.", dir=str(cache_path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        os.chmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(encoded)
+        os.replace(tmp_path, cache_path)
+        os.chmod(cache_path, 0o600)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def load_region_cache(cache_dir: Path, tag: str) -> list[ParsedNode] | None:
@@ -358,6 +399,7 @@ def fetch_region_nodes(
     user_agent: str = "v2rayN/7.0",
     proxy_url: str = "",
     url_memo: dict[str, list[ParsedNode]] | None = None,
+    encoded_memo: dict[str, bytes] | None = None,
 ) -> tuple[list[ParsedNode], bool]:
     """Fetch and parse nodes for a region, falling back to cache on error.
 
@@ -366,7 +408,11 @@ def fetch_region_nodes(
     memo_key = sub_url.strip()
     if url_memo is not None and memo_key in url_memo:
         nodes = url_memo[memo_key]
-        save_region_cache(cache_dir, tag, nodes)
+        pre_encoded = encoded_memo.get(memo_key) if encoded_memo is not None else None
+        if pre_encoded is None and encoded_memo is not None:
+            pre_encoded = _encode_nodes_cache(nodes)
+            encoded_memo[memo_key] = pre_encoded
+        save_region_cache(cache_dir, tag, nodes, pre_encoded=pre_encoded)
         return nodes, False
 
     try:
@@ -393,7 +439,11 @@ def fetch_region_nodes(
             f"Failed to fetch/parse subscription for region '{tag}' and no cache exists: {safe_exc}"
         ) from None
 
+    pre_encoded = None
     if url_memo is not None:
         url_memo[memo_key] = nodes
-    save_region_cache(cache_dir, tag, nodes)
+    if encoded_memo is not None:
+        pre_encoded = _encode_nodes_cache(nodes)
+        encoded_memo[memo_key] = pre_encoded
+    save_region_cache(cache_dir, tag, nodes, pre_encoded=pre_encoded)
     return nodes, False

@@ -184,12 +184,20 @@ html, body {
 }
 
 body {
+  position: relative;
+}
+
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
   background-image:
     radial-gradient(1080px 620px at 0% -12%, var(--aurora-1), transparent 62%),
     radial-gradient(980px 600px at 104% -8%, var(--aurora-2), transparent 60%),
     radial-gradient(1020px 740px at 92% 112%, var(--aurora-3), transparent 64%),
     var(--bg-wash);
-  background-attachment: fixed;
 }
 
 ::selection {
@@ -1410,6 +1418,14 @@ input:focus, select:focus, textarea:focus {
   box-shadow: 0 6px 22px color-mix(in srgb, var(--accent) 7%, transparent);
   border-radius: var(--radius);
   padding: 1.1rem 1.25rem;
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 260px;
+}
+
+@supports not (content-visibility: auto) {
+  .region-card {
+    contain: layout style paint;
+  }
 }
 
 .region-card-head {
@@ -1598,6 +1614,14 @@ details.global-advanced-box {
 
 details.panel-disclosure {
   padding: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 64px;
+}
+
+@supports not (content-visibility: auto) {
+  details.panel-disclosure {
+    contain: layout style paint;
+  }
 }
 
 .panel-disclosure-summary {
@@ -2037,6 +2061,7 @@ details.danger-disclosure-inline summary {
   overscroll-behavior: contain;
   white-space: pre-wrap;
   word-break: break-word;
+  contain: layout style;
 }
 
 .log-line { display: block; }
@@ -2065,6 +2090,7 @@ dialog::backdrop {
   color: var(--text);
   box-shadow: var(--shadow-lg);
   max-height: 88vh;
+  contain: layout style;
 }
 
 .modal-dialog.modal-lg { width: min(780px, calc(100vw - 2rem)); }
@@ -2112,7 +2138,8 @@ dialog::backdrop {
   line-height: 0;
 }
 
-.qr-frame svg {
+.qr-frame svg,
+.qr-frame img {
   width: 100%;
   height: auto;
   aspect-ratio: 1 / 1;
@@ -2455,6 +2482,14 @@ dialog::backdrop {
   gap: 0.7rem;
   container-type: inline-size;
   min-inline-size: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 280px;
+}
+
+@supports not (content-visibility: auto) {
+  .custom-sub-card {
+    contain: layout style paint;
+  }
 }
 
 .custom-subs-empty {

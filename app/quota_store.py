@@ -15,8 +15,30 @@ from typing import Any
 METRICS_DB_FILENAME = "metrics.db"
 SAMPLE_RETENTION_SECONDS = 24 * 3600
 USAGE_RETENTION_MONTHS = 12
+PRUNE_INTERVAL_SECONDS = 900.0
 _SUB_PREFIX_RE = re.compile(r"^(sub_[a-f0-9]{8}):")
 _BYTES_PER_GB = 1024 * 1024 * 1024
+_SCHEMA_LOCK = threading.Lock()
+_INITIALIZED_DBS: set[tuple[str, int, int]] = set()
+_READ_CACHE_LOCK = threading.Lock()
+_USAGE_CACHE: dict[
+    tuple[str, tuple[int, int, int] | None, tuple[int, int, int] | None, str],
+    dict[str, dict[str, int]],
+] = {}
+_SAMPLES_CACHE: dict[
+    tuple[str, tuple[int, int, int] | None, tuple[int, int, int] | None, int],
+    list[dict[str, Any]],
+] = {}
+
+
+def _stat_sig(path: Path) -> tuple[int, int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    if st.st_size == 0:
+        return None
+    return (int(st.st_mtime_ns), int(st.st_size), int(st.st_ino))
 
 
 def current_month_key(now: datetime | None = None) -> str:
@@ -69,41 +91,105 @@ def normalize_traffic_limit_gb(value: Any) -> float:
     return round(num, 2)
 
 
+def _chmod_db_sidecars(db_path: Path) -> None:
+    for suffix in ("", "-wal", "-shm"):
+        p = db_path if not suffix else db_path.with_name(db_path.name + suffix)
+        if p.is_file():
+            try:
+                os.chmod(p, 0o600)
+            except OSError:
+                pass
+
+
+def _db_key(db_path: Path) -> tuple[str, int, int] | None:
+    try:
+        st = db_path.stat()
+    except OSError:
+        return None
+    if st.st_size == 0:
+        return None
+    return (str(db_path.resolve()), int(st.st_dev), int(st.st_ino))
+
+
+def _ensure_db_initialized(db_path: Path) -> sqlite3.Connection | None:
+    key = _db_key(db_path)
+    if key is not None:
+        with _SCHEMA_LOCK:
+            if key in _INITIALIZED_DBS:
+                return None
+    conn = sqlite3.connect(str(db_path), timeout=3.0)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA busy_timeout=3000;")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS traffic_samples (
+                ts INTEGER PRIMARY KEY,
+                up_bps INTEGER NOT NULL,
+                down_bps INTEGER NOT NULL,
+                active_conns INTEGER NOT NULL,
+                total_up INTEGER NOT NULL,
+                total_down INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sub_usage (
+                sub_id TEXT NOT NULL,
+                month_key TEXT NOT NULL,
+                upload_bytes INTEGER NOT NULL DEFAULT 0,
+                download_bytes INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (sub_id, month_key)
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_sub_usage_month ON sub_usage (month_key)"
+        )
+        _chmod_db_sidecars(db_path)
+        new_key = _db_key(db_path)
+        if new_key is not None:
+            with _SCHEMA_LOCK:
+                if len(_INITIALIZED_DBS) > 64:
+                    _INITIALIZED_DBS.clear()
+                _INITIALIZED_DBS.add(new_key)
+        return conn
+    except BaseException:
+        conn.close()
+        raise
+
+
 def _connect_db(data_dir: Path) -> sqlite3.Connection:
     data_dir.mkdir(parents=True, exist_ok=True)
     db_path = data_dir / METRICS_DB_FILENAME
+    conn = _ensure_db_initialized(db_path)
+    if conn is not None:
+        return conn
     conn = sqlite3.connect(str(db_path), timeout=3.0)
-    conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA synchronous=NORMAL;")
     conn.execute("PRAGMA busy_timeout=3000;")
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS traffic_samples (
-            ts INTEGER PRIMARY KEY,
-            up_bps INTEGER NOT NULL,
-            down_bps INTEGER NOT NULL,
-            active_conns INTEGER NOT NULL,
-            total_up INTEGER NOT NULL,
-            total_down INTEGER NOT NULL
-        )
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS sub_usage (
-            sub_id TEXT NOT NULL,
-            month_key TEXT NOT NULL,
-            upload_bytes INTEGER NOT NULL DEFAULT 0,
-            download_bytes INTEGER NOT NULL DEFAULT 0,
-            updated_at TEXT NOT NULL,
-            PRIMARY KEY (sub_id, month_key)
-        )
-        """
-    )
-    try:
-        os.chmod(db_path, 0o600)
-    except OSError:
-        pass
+    return conn
+
+
+def _connect_read_db(data_dir: Path) -> sqlite3.Connection | None:
+    db_path = data_dir / METRICS_DB_FILENAME
+    if not db_path.is_file():
+        return None
+    key = _db_key(db_path)
+    if key is None:
+        return None
+    with _SCHEMA_LOCK:
+        initialized = key in _INITIALIZED_DBS
+    if not initialized:
+        init_conn = _ensure_db_initialized(db_path)
+        if init_conn is not None:
+            init_conn.close()
+    conn = sqlite3.connect(str(db_path), timeout=2.0)
+    conn.execute("PRAGMA busy_timeout=2000;")
+    conn.execute("PRAGMA query_only=ON;")
     return conn
 
 
@@ -139,7 +225,42 @@ class TrafficCollector:
         self._last_sample_ts: float | None = None
         self._last_total_up: int | None = None
         self._last_total_down: int | None = None
+        self._last_prune_ts: float = 0.0
         self._conn_watermarks: dict[str, tuple[int, int, str]] = {}
+
+    def compute_live_rates(
+        self,
+        conn_payload: dict[str, Any],
+        *,
+        now_ts: float | None = None,
+    ) -> dict[str, Any]:
+        """Compute live throughput rates in memory without writing to SQLite or sub_usage."""
+        ts_float = now_ts if now_ts is not None else time.time()
+        total_up = max(0, int(conn_payload.get("uploadTotal") or 0))
+        total_down = max(0, int(conn_payload.get("downloadTotal") or 0))
+        conns_raw = conn_payload.get("connections")
+        active_conns = len(conns_raw) if isinstance(conns_raw, list) else 0
+        with self._lock:
+            if self._last_sample_ts is None or self._last_total_up is None or self._last_total_down is None:
+                up_bps = 0
+                down_bps = 0
+            else:
+                dt = max(1.0, ts_float - self._last_sample_ts)
+                d_up = total_up - self._last_total_up if total_up >= self._last_total_up else total_up
+                d_down = total_down - self._last_total_down if total_down >= self._last_total_down else total_down
+                up_bps = max(0, int(round(d_up / dt)))
+                down_bps = max(0, int(round(d_down / dt)))
+            self._last_sample_ts = ts_float
+            self._last_total_up = total_up
+            self._last_total_down = total_down
+        return {
+            "ts": int(ts_float),
+            "up_bps": up_bps,
+            "down_bps": down_bps,
+            "active_conns": active_conns,
+            "total_up": total_up,
+            "total_down": total_down,
+        }
 
     def record_connections_snapshot(
         self,
@@ -160,6 +281,7 @@ class TrafficCollector:
         active_conns = len(conns)
 
         sub_deltas: dict[str, list[int]] = {}
+        should_prune = False
         with self._lock:
             if self._last_sample_ts is None or self._last_total_up is None or self._last_total_down is None:
                 up_bps = 0
@@ -173,6 +295,9 @@ class TrafficCollector:
             self._last_sample_ts = ts_float
             self._last_total_up = total_up
             self._last_total_down = total_down
+            if self._last_prune_ts == 0.0 or abs(ts_float - self._last_prune_ts) >= PRUNE_INTERVAL_SECONDS:
+                self._last_prune_ts = ts_float
+                should_prune = True
 
             seen_ids: set[str] = set()
             for item in conns:
@@ -227,9 +352,11 @@ class TrafficCollector:
                         """,
                         (sub_id, month, du, dd, updated_at),
                     )
-                _prune_old_rows(conn, ts_int, now_dt)
+                if should_prune:
+                    _prune_old_rows(conn, ts_int, now_dt)
         finally:
             conn.close()
+        _chmod_db_sidecars(data_dir / METRICS_DB_FILENAME)
 
         return {
             "ts": ts_int,
@@ -243,10 +370,19 @@ class TrafficCollector:
 
 def get_recent_samples(data_dir: Path, limit: int = 30) -> list[dict[str, Any]]:
     db_path = data_dir / METRICS_DB_FILENAME
-    if not db_path.is_file():
+    db_sig = _stat_sig(db_path)
+    if db_sig is None:
         return []
     lim = max(1, min(240, int(limit)))
-    conn = _connect_db(data_dir)
+    wal_sig = _stat_sig(data_dir / f"{METRICS_DB_FILENAME}-wal")
+    cache_key = (str(db_path.resolve()), db_sig, wal_sig, lim)
+    with _READ_CACHE_LOCK:
+        cached = _SAMPLES_CACHE.get(cache_key)
+    if cached is not None:
+        return [dict(r) for r in cached]
+    conn = _connect_read_db(data_dir)
+    if conn is None:
+        return []
     try:
         rows = conn.execute(
             """
@@ -260,7 +396,7 @@ def get_recent_samples(data_dir: Path, limit: int = 30) -> list[dict[str, Any]]:
     finally:
         conn.close()
     rows.reverse()
-    return [
+    result = [
         {
             "ts": int(r[0]),
             "up_bps": int(r[1]),
@@ -271,6 +407,11 @@ def get_recent_samples(data_dir: Path, limit: int = 30) -> list[dict[str, Any]]:
         }
         for r in rows
     ]
+    with _READ_CACHE_LOCK:
+        if len(_SAMPLES_CACHE) >= 32:
+            _SAMPLES_CACHE.clear()
+        _SAMPLES_CACHE[cache_key] = result
+    return [dict(r) for r in result]
 
 
 def get_sub_month_usage(
@@ -278,11 +419,10 @@ def get_sub_month_usage(
     sub_id: str,
     month_key: str | None = None,
 ) -> tuple[int, int]:
-    db_path = data_dir / METRICS_DB_FILENAME
-    if not db_path.is_file():
+    conn = _connect_read_db(data_dir)
+    if conn is None:
         return (0, 0)
     mk = month_key or current_month_key()
-    conn = _connect_db(data_dir)
     try:
         row = conn.execute(
             "SELECT upload_bytes, download_bytes FROM sub_usage WHERE sub_id = ? AND month_key = ?",
@@ -297,10 +437,19 @@ def get_sub_month_usage(
 
 def get_all_sub_usage(data_dir: Path, month_key: str | None = None) -> dict[str, dict[str, int]]:
     db_path = data_dir / METRICS_DB_FILENAME
-    if not db_path.is_file():
+    db_sig = _stat_sig(db_path)
+    if db_sig is None:
         return {}
     mk = month_key or current_month_key()
-    conn = _connect_db(data_dir)
+    wal_sig = _stat_sig(data_dir / f"{METRICS_DB_FILENAME}-wal")
+    cache_key = (str(db_path.resolve()), db_sig, wal_sig, mk)
+    with _READ_CACHE_LOCK:
+        cached = _USAGE_CACHE.get(cache_key)
+    if cached is not None:
+        return {k: dict(v) for k, v in cached.items()}
+    conn = _connect_read_db(data_dir)
+    if conn is None:
+        return {}
     try:
         rows = conn.execute(
             "SELECT sub_id, upload_bytes, download_bytes FROM sub_usage WHERE month_key = ?",
@@ -308,7 +457,7 @@ def get_all_sub_usage(data_dir: Path, month_key: str | None = None) -> dict[str,
         ).fetchall()
     finally:
         conn.close()
-    return {
+    result = {
         str(r[0]): {
             "upload_bytes": int(r[1]),
             "download_bytes": int(r[2]),
@@ -316,6 +465,11 @@ def get_all_sub_usage(data_dir: Path, month_key: str | None = None) -> dict[str,
         }
         for r in rows
     }
+    with _READ_CACHE_LOCK:
+        if len(_USAGE_CACHE) >= 32:
+            _USAGE_CACHE.clear()
+        _USAGE_CACHE[cache_key] = result
+    return {k: dict(v) for k, v in result.items()}
 
 
 def add_sub_usage_bytes(
@@ -344,6 +498,65 @@ def add_sub_usage_bytes(
             )
     finally:
         conn.close()
+    _chmod_db_sidecars(data_dir / METRICS_DB_FILENAME)
+
+
+def _find_governance_breaches(
+    subs: list[Any],
+    usage_map: dict[str, dict[str, int]],
+    now_dt: datetime,
+) -> list[tuple[dict[str, Any], str, str]]:
+    breaches: list[tuple[dict[str, Any], str, str]] = []
+    for sub in subs:
+        if not isinstance(sub, dict) or not sub.get("enabled", True):
+            continue
+        sub_id = str(sub.get("id") or "")
+        sub_name = str(sub.get("name") or sub_id)
+        reason = ""
+        detail = ""
+
+        exp_raw = str(sub.get("expires_at") or "").strip()
+        if exp_raw:
+            try:
+                exp_dt = parse_expires_at(exp_raw)
+            except ValueError:
+                exp_dt = None
+            if exp_dt is not None and now_dt >= exp_dt:
+                reason = "expired"
+                detail = f"Subscription '{sub_name}' ({sub_id}) expired at {exp_raw}."
+
+        if not reason:
+            try:
+                limit_gb = float(sub.get("traffic_limit_gb") or 0.0)
+            except (TypeError, ValueError):
+                limit_gb = 0.0
+            if limit_gb > 0:
+                used = usage_map.get(sub_id, {}).get("total_bytes", 0)
+                limit_bytes = int(limit_gb * _BYTES_PER_GB)
+                if used >= limit_bytes:
+                    reason = "quota_exceeded"
+                    used_gb = used / _BYTES_PER_GB
+                    detail = (
+                        f"Subscription '{sub_name}' ({sub_id}) exceeded monthly quota "
+                        f"({used_gb:.2f} / {limit_gb:.2f} GB)."
+                    )
+        if reason:
+            breaches.append((sub, reason, detail))
+    return breaches
+
+
+def _has_governed_subscriptions(subs: list[Any]) -> bool:
+    for sub in subs:
+        if not isinstance(sub, dict) or not sub.get("enabled", True):
+            continue
+        if str(sub.get("expires_at") or "").strip():
+            return True
+        try:
+            if float(sub.get("traffic_limit_gb") or 0.0) > 0:
+                return True
+        except (TypeError, ValueError):
+            pass
+    return False
 
 
 def enforce_subscription_governance(
@@ -361,8 +574,20 @@ def enforce_subscription_governance(
         return []
     now_dt = now or datetime.now(timezone.utc)
     mk = current_month_key(now_dt)
-    disabled_events: list[dict[str, Any]] = []
 
+    # Lock-free pre-check avoids acquiring sync_lock when no subscription is due for pausing.
+    try:
+        pre_pub = json.loads(pub_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    pre_subs = pre_pub.get("subscriptions")
+    if not isinstance(pre_subs, list) or not pre_subs or not _has_governed_subscriptions(pre_subs):
+        return []
+    pre_usage = get_all_sub_usage(data_dir, month_key=mk)
+    if not _find_governance_breaches(pre_subs, pre_usage, now_dt):
+        return []
+
+    disabled_events: list[dict[str, Any]] = []
     with sync_lock(data_dir):
         try:
             pub = json.loads(pub_path.read_text(encoding="utf-8"))
@@ -372,59 +597,30 @@ def enforce_subscription_governance(
         if not isinstance(subs, list) or not subs:
             return []
         usage_map = get_all_sub_usage(data_dir, month_key=mk)
+        breaches = _find_governance_breaches(subs, usage_map, now_dt)
+        if not breaches:
+            return []
 
-        changed = False
-        for sub in subs:
-            if not isinstance(sub, dict) or not sub.get("enabled", True):
-                continue
-            sub_id = str(sub.get("id") or "")
-            sub_name = str(sub.get("name") or sub_id)
-            reason = ""
-            detail = ""
+        for sub, reason, detail in breaches:
+            sub["enabled"] = False
+            sub["disabled_reason"] = reason
+            disabled_events.append(
+                {
+                    "id": str(sub.get("id") or ""),
+                    "name": str(sub.get("name") or sub.get("id") or ""),
+                    "reason": reason,
+                    "detail": detail,
+                }
+            )
 
-            exp_raw = str(sub.get("expires_at") or "").strip()
-            if exp_raw:
-                try:
-                    exp_dt = parse_expires_at(exp_raw)
-                except ValueError:
-                    exp_dt = None
-                if exp_dt is not None and now_dt >= exp_dt:
-                    reason = "expired"
-                    detail = f"Subscription '{sub_name}' ({sub_id}) expired at {exp_raw}."
-
-            if not reason:
-                try:
-                    limit_gb = float(sub.get("traffic_limit_gb") or 0.0)
-                except (TypeError, ValueError):
-                    limit_gb = 0.0
-                if limit_gb > 0:
-                    used = usage_map.get(sub_id, {}).get("total_bytes", 0)
-                    limit_bytes = int(limit_gb * _BYTES_PER_GB)
-                    if used >= limit_bytes:
-                        reason = "quota_exceeded"
-                        used_gb = used / _BYTES_PER_GB
-                        detail = (
-                            f"Subscription '{sub_name}' ({sub_id}) exceeded monthly quota "
-                            f"({used_gb:.2f} / {limit_gb:.2f} GB)."
-                        )
-
-            if reason:
-                sub["enabled"] = False
-                sub["disabled_reason"] = reason
-                changed = True
-                disabled_events.append(
-                    {"id": sub_id, "name": sub_name, "reason": reason, "detail": detail}
-                )
-
-        if changed:
-            write_secure_file(pub_path, json.dumps(pub, indent=2, ensure_ascii=False) + "\n")
-            sync_once(data_dir, sing_box_bin)
-            for ev in disabled_events:
-                dispatch_event_async(
-                    data_dir,
-                    "sub_governance",
-                    f"Subscription auto-paused ({ev['reason']})",
-                    ev["detail"],
-                    dedupe_key=f"{ev['id']}:{ev['reason']}",
-                )
+        write_secure_file(pub_path, json.dumps(pub, indent=2, ensure_ascii=False) + "\n")
+        sync_once(data_dir, sing_box_bin)
+        for ev in disabled_events:
+            dispatch_event_async(
+                data_dir,
+                "sub_governance",
+                f"Subscription auto-paused ({ev['reason']})",
+                ev["detail"],
+                dedupe_key=f"{ev['id']}:{ev['reason']}",
+            )
     return disabled_events

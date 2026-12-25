@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from typing import Any
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from app.parsers.models import (
     ALLOWED_SS_PLUGINS,
@@ -14,8 +14,10 @@ from app.parsers.models import (
     decode_base64_flexible,
     is_truthy,
     parse_bandwidth_mbps,
+    sanitize_ss_plugin_opts,
     split_csv,
     strip_ctrl_chars,
+    validate_outbound_server,
 )
 
 SUPPORTED_URI_SCHEMES = (
@@ -30,23 +32,35 @@ SUPPORTED_URI_SCHEMES = (
 )
 
 
-def _qs_first(qs: dict[str, list[str]], *keys: str, default: str = "") -> str:
+def _parse_query_lower(query: str) -> dict[str, str]:
+    """Parse URL query string once into lowercase-keyed dict keeping first non-empty value."""
+    if not query:
+        return {}
+    out: dict[str, str] = {}
+    for k, v in parse_qsl(query, keep_blank_values=True):
+        if v == "":
+            continue
+        kl = k.lower()
+        if kl not in out:
+            out[kl] = v
+    return out
+
+
+def _qs_first(qs: dict[str, str], *keys: str, default: str = "") -> str:
     for key in keys:
-        vals = qs.get(key)
-        if vals and vals[0] != "":
-            return vals[0]
-        # Fallback case-insensitive match
-        key_low = key.lower()
-        for existing_k, existing_v in qs.items():
-            if existing_k.lower() == key_low and existing_v and existing_v[0] != "":
-                return existing_v[0]
+        val = qs.get(key)
+        if val:
+            return val
+        val_low = qs.get(key.lower())
+        if val_low:
+            return val_low
     return default
 
 
-def _parse_insecure(qs: dict[str, list[str]]) -> bool:
-    for k in ("insecure", "allowInsecure", "allow_insecure"):
-        val = _qs_first(qs, k)
-        if val != "":
+def _parse_insecure(qs: dict[str, str]) -> bool:
+    for k in ("insecure", "allowinsecure", "allow_insecure"):
+        val = qs.get(k)
+        if val:
             return is_truthy(val)
     return False
 
@@ -55,6 +69,7 @@ def _extract_host_port(parsed) -> tuple[str, int]:
     host = parsed.hostname
     if not host:
         raise ValueError("Missing host")
+    host = validate_outbound_server(host)
     port = parsed.port
     if port is None or not (1 <= port <= 65535):
         raise ValueError(f"Invalid or missing port: {port!r}")
@@ -76,7 +91,7 @@ def _parse_anytls(line: str) -> ParsedNode:
     password = _extract_full_userinfo(parsed)
     if not password:
         raise ValueError("anytls URI missing password")
-    qs = parse_qs(parsed.query, keep_blank_values=True)
+    qs = _parse_query_lower(parsed.query)
     remark = unquote(parsed.fragment) if parsed.fragment else f"{host}:{port}"
 
     tls_cfg = build_tls_config(
@@ -102,7 +117,7 @@ def _parse_vless(line: str) -> ParsedNode:
     uuid_str = _extract_full_userinfo(parsed)
     if not uuid_str:
         raise ValueError("vless URI missing UUID")
-    qs = parse_qs(parsed.query, keep_blank_values=True)
+    qs = _parse_query_lower(parsed.query)
     remark = unquote(parsed.fragment) if parsed.fragment else f"{host}:{port}"
 
     security = _qs_first(qs, "security").lower()
@@ -139,7 +154,7 @@ def _parse_vless(line: str) -> ParsedNode:
         network=net_type,
         path=unquote(_qs_first(qs, "path")),
         host=_qs_first(qs, "host"),
-        service_name=unquote(_qs_first(qs, "serviceName", "service_name")),
+        service_name=unquote(_qs_first(qs, "servicename", "service_name")),
     )
     if transport:
         outbound["transport"] = transport
@@ -153,7 +168,7 @@ def _parse_hysteria2(line: str) -> ParsedNode:
     password = _extract_full_userinfo(parsed)
     if not password:
         raise ValueError("hysteria2 URI missing password")
-    qs = parse_qs(parsed.query, keep_blank_values=True)
+    qs = _parse_query_lower(parsed.query)
     remark = unquote(parsed.fragment) if parsed.fragment else f"{host}:{port}"
 
     tls_cfg = build_tls_config(
@@ -196,7 +211,7 @@ def _parse_tuic(line: str) -> ParsedNode:
     uuid_str, password = userinfo.split(":", 1)
     if not uuid_str:
         raise ValueError("tuic URI missing uuid")
-    qs = parse_qs(parsed.query, keep_blank_values=True)
+    qs = _parse_query_lower(parsed.query)
     remark = unquote(parsed.fragment) if parsed.fragment else f"{host}:{port}"
 
     tls_cfg = build_tls_config(
@@ -229,7 +244,7 @@ def _parse_trojan(line: str) -> ParsedNode:
     password = _extract_full_userinfo(parsed)
     if not password:
         raise ValueError("trojan URI missing password")
-    qs = parse_qs(parsed.query, keep_blank_values=True)
+    qs = _parse_query_lower(parsed.query)
     remark = unquote(parsed.fragment) if parsed.fragment else f"{host}:{port}"
 
     security = _qs_first(qs, "security", default="tls").lower()
@@ -255,7 +270,7 @@ def _parse_trojan(line: str) -> ParsedNode:
         network=_qs_first(qs, "type", "net", default="tcp"),
         path=unquote(_qs_first(qs, "path")),
         host=_qs_first(qs, "host"),
-        service_name=unquote(_qs_first(qs, "serviceName", "service_name")),
+        service_name=unquote(_qs_first(qs, "servicename", "service_name")),
     )
     if transport:
         outbound["transport"] = transport
@@ -273,9 +288,7 @@ def _parse_vmess(line: str) -> ParsedNode:
     if not isinstance(obj, dict):
         raise ValueError("vmess payload must be a JSON object")
 
-    host = str(obj.get("add") or "").strip()
-    if not host:
-        raise ValueError("vmess missing 'add'")
+    host = validate_outbound_server(str(obj.get("add") or ""))
     port = int(obj.get("port") or 0)
     if not (1 <= port <= 65535):
         raise ValueError(f"vmess invalid port: {port}")
@@ -330,7 +343,7 @@ def _parse_vmess(line: str) -> ParsedNode:
 def _parse_shadowsocks(line: str) -> ParsedNode:
     parsed = urlsplit(line)
     remark = unquote(parsed.fragment) if parsed.fragment else ""
-    qs = parse_qs(parsed.query, keep_blank_values=True)
+    qs = _parse_query_lower(parsed.query)
 
     method = ""
     password = ""
@@ -381,7 +394,7 @@ def _parse_shadowsocks(line: str) -> ParsedNode:
             clean_name = plugin_name.strip()
             if clean_name.lower() in ALLOWED_SS_PLUGINS:
                 outbound["plugin"] = clean_name
-                clean_opts = strip_ctrl_chars(plugin_opts).strip()
+                clean_opts = sanitize_ss_plugin_opts(plugin_opts)
                 if clean_opts:
                     outbound["plugin_opts"] = clean_opts
         else:
@@ -397,20 +410,23 @@ def parse_uri_line(line: str) -> ParsedNode | None:
     stripped = line.strip()
     if not stripped or stripped.startswith("#"):
         return None
-    lowered = stripped.lower()
+    raw_scheme, sep, _ = stripped.partition("://")
+    if not sep:
+        return None
+    scheme = raw_scheme.lower()
 
-    if lowered.startswith("anytls://"):
+    if scheme == "anytls":
         return _parse_anytls(stripped)
-    if lowered.startswith("vless://"):
+    if scheme == "vless":
         return _parse_vless(stripped)
-    if lowered.startswith("hysteria2://") or lowered.startswith("hy2://"):
+    if scheme in ("hysteria2", "hy2"):
         return _parse_hysteria2(stripped)
-    if lowered.startswith("tuic://"):
+    if scheme == "tuic":
         return _parse_tuic(stripped)
-    if lowered.startswith("trojan://"):
+    if scheme == "trojan":
         return _parse_trojan(stripped)
-    if lowered.startswith("vmess://"):
+    if scheme == "vmess":
         return _parse_vmess(stripped)
-    if lowered.startswith("ss://"):
+    if scheme == "ss":
         return _parse_shadowsocks(stripped)
     return None

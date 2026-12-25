@@ -10,7 +10,9 @@ from app.parsers.models import (
     ParsedNode,
     SUPPORTED_PROTOCOLS,
     normalize_protocol,
+    sanitize_ss_plugin_opts,
     strip_ctrl_chars,
+    validate_outbound_server,
 )
 
 
@@ -83,16 +85,33 @@ def parse_singbox_json(data: dict[str, Any]) -> list[ParsedNode]:
             continue
         if not item.get("server") or not item.get("server_port"):
             continue
+        raw_port = item.get("server_port")
+        if isinstance(raw_port, bool) or not isinstance(raw_port, int) or not (1 <= raw_port <= 65535):
+            continue
+        try:
+            safe_server = validate_outbound_server(str(item["server"]))
+        except ValueError:
+            continue
 
         cloned = copy.deepcopy(item)
-        remark = str(cloned.pop("tag", "") or f"{cloned['server']}:{cloned['server_port']}")
+        remark = strip_ctrl_chars(str(cloned.pop("tag", "") or f"{safe_server}:{raw_port}"))
         cloned = _sanitize_outbound(cloned)
+        cloned["server"] = safe_server
+        cloned["server_port"] = raw_port
         cloned["type"] = protocol
+        for cred_key in ("password", "uuid", "method"):
+            if isinstance(cloned.get(cred_key), str):
+                cloned[cred_key] = strip_ctrl_chars(cloned[cred_key])
         if protocol == "shadowsocks" and "plugin" in cloned:
             plugin_name = str(cloned.get("plugin") or "").strip().lower()
             if plugin_name not in ALLOWED_SS_PLUGINS:
                 cloned.pop("plugin", None)
                 cloned.pop("plugin_opts", None)
+            elif isinstance(cloned.get("plugin_opts"), str):
+                try:
+                    cloned["plugin_opts"] = sanitize_ss_plugin_opts(cloned["plugin_opts"])
+                except ValueError:
+                    cloned.pop("plugin_opts", None)
         nodes.append(ParsedNode(protocol=protocol, remark=remark, outbound=cloned))
 
     return nodes

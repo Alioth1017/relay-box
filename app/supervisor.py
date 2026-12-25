@@ -54,47 +54,95 @@ def redact_log_line(line: str) -> str:
 
 
 class LogTee:
-    """Thread-safe logger writing to stdout (for docker logs) and a bounded ring file."""
+    """Thread-safe logger writing to stdout and a persistent bounded ring file handle."""
 
     def __init__(self, log_path: Path | None = None) -> None:
         self.log_path = log_path if log_path is not None else get_log_file()
         self._lock = threading.Lock()
+        self._fh = None
+        self._size = 0
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
+
+    def _ensure_open_unlocked(self) -> None:
+        if self._fh is not None:
+            return
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(self.log_path, flags, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            self._size = os.fstat(fd).st_size
+            self._fh = os.fdopen(fd, "ab", buffering=0)
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def _close_unlocked(self) -> None:
+        fh = self._fh
+        self._fh = None
+        if fh is not None:
+            try:
+                fh.close()
+            except OSError:
+                pass
+
+    def close(self) -> None:
+        with self._lock:
+            self._close_unlocked()
+
+    def __del__(self) -> None:
+        try:
+            self._close_unlocked()
+        except Exception:
+            pass
 
     def write(self, text: str) -> None:
         safe = redact_log_line(text.rstrip("\r\n"))
         if not safe:
             return
         line = safe + "\n"
+        encoded = line.encode("utf-8", errors="replace")
         with self._lock:
             sys.stdout.write(line)
             sys.stdout.flush()
             try:
-                flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
-                fd = os.open(self.log_path, flags, 0o600)
-                os.fchmod(fd, 0o600)
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    f.write(line)
-                if self.log_path.stat().st_size > LOG_MAX_BYTES:
+                self._ensure_open_unlocked()
+                if self._fh is not None:
+                    self._fh.write(encoded)
+                    self._size += len(encoded)
+                if self._size > LOG_MAX_BYTES:
                     self._truncate_unlocked()
             except OSError:
-                pass
+                self._close_unlocked()
 
     def _truncate_unlocked(self) -> None:
+        self._close_unlocked()
         try:
             lines = self.log_path.read_text(encoding="utf-8", errors="replace").splitlines()
-            trimmed = "\n".join(lines[-LOG_KEEP_LINES:]) + "\n"
+            kept_lines = lines[-LOG_KEEP_LINES:]
+            max_keep_bytes = LOG_MAX_BYTES // 2
+            kept_rev: list[str] = []
+            total_bytes = 0
+            for ln in reversed(kept_lines):
+                ln_bytes = len(ln.encode("utf-8", errors="replace")) + 1
+                if kept_rev and (total_bytes + ln_bytes) > max_keep_bytes:
+                    break
+                kept_rev.append(ln)
+                total_bytes += ln_bytes
+            kept_rev.reverse()
+            trimmed = "\n".join(kept_rev) + ("\n" if kept_rev else "")
+            trimmed_bytes = trimmed.encode("utf-8", errors="replace")
             fd, tmp_name = tempfile.mkstemp(prefix=".relay.log.", dir=str(self.log_path.parent))
             tmp_path = Path(tmp_name)
             try:
                 os.chmod(fd, 0o600)
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    f.write(trimmed)
+                with os.fdopen(fd, "wb") as f:
+                    f.write(trimmed_bytes)
                 os.replace(tmp_path, self.log_path)
+                self._size = len(trimmed_bytes)
             except BaseException:
                 tmp_path.unlink(missing_ok=True)
         except OSError:
-            pass
+            self._size = 0
 
 
 def _write_state(state: dict[str, Any]) -> None:
@@ -226,16 +274,19 @@ class ManagedProcess:
 
 def _ensure_data_dirs(data_dir: Path) -> None:
     data_dir.mkdir(parents=True, exist_ok=True)
-    (data_dir / "cache").mkdir(parents=True, exist_ok=True)
+    cache_dir = data_dir / "cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
     certs_dir = data_dir / "certs"
     certs_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(certs_dir, 0o700)
-    except OSError:
-        pass
+    for d in (cache_dir, certs_dir):
+        try:
+            os.chmod(d, 0o700)
+        except OSError:
+            pass
 
 
 def main() -> int:
+    os.umask(0o077)
     data_dir = get_data_dir()
     sing_box_bin = get_sing_box_bin()
     admin_enabled = get_admin_enabled()
@@ -497,7 +548,19 @@ def main() -> int:
 
     collector = TrafficCollector()
 
+    def _file_sig(path: Path) -> tuple[int, int] | None:
+        try:
+            st = path.stat()
+            return (int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            return None
+
     def _telemetry_loop() -> None:
+        cached_settings_sig: tuple[int, int] | None = None
+        cached_clash_port = 0
+        cached_secret_sig: tuple[int, int] | None = None
+        cached_clash_secret = ""
+        clash_secret_path = data_dir / "clash_api.json"
         if stop_event.wait(timeout=10.0):
             return
         while not stop_event.is_set():
@@ -505,13 +568,19 @@ def main() -> int:
                 in_setup = bool(state["setup_mode"])
             if not in_setup:
                 try:
-                    from app.settings import load_settings
+                    s_sig = _file_sig(settings_path)
+                    if s_sig != cached_settings_sig:
+                        from app.settings import load_settings
 
-                    s = load_settings(data_dir / "settings.json")
-                    c_port = int(s.get("clash_api_port", 0) or 0)
-                    if c_port > 0:
-                        c_secret = load_or_create_clash_api_secret(data_dir)
-                        snap = clash_get_connections(c_port, c_secret)
+                        s = load_settings(settings_path)
+                        cached_clash_port = int(s.get("clash_api_port", 0) or 0)
+                        cached_settings_sig = s_sig
+                    if cached_clash_port > 0:
+                        c_sig = _file_sig(clash_secret_path)
+                        if c_sig != cached_secret_sig or not cached_clash_secret:
+                            cached_clash_secret = load_or_create_clash_api_secret(data_dir)
+                            cached_secret_sig = _file_sig(clash_secret_path)
+                        snap = clash_get_connections(cached_clash_port, cached_clash_secret)
                         collector.record_connections_snapshot(data_dir, snap)
                 except Exception:
                     pass
@@ -611,6 +680,7 @@ def main() -> int:
             except OSError:
                 pass
         logger.write("[supervisor] Shutdown complete")
+        logger.close()
 
     return 0
 

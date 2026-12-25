@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import ipaddress
 import json
 import os
@@ -10,12 +11,13 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from app.builder import write_secure_file
-from app.settings import redact_sensitive_text
+from app.settings import get_admin_enabled, get_admin_port, redact_sensitive_text
 
 NOTIFICATIONS_FILENAME = "notifications.json"
 DEFAULT_COOLDOWN_MINUTES = 60
@@ -37,8 +39,16 @@ EVENT_KEYS = (
 CHANNEL_KEYS = ("telegram", "bark", "feishu", "wecom", "dingtalk", "webhook")
 
 _METADATA_HOSTS = {"metadata.google.internal", "metadata.goog"}
+_METADATA_IPS = {
+    ipaddress.ip_address("169.254.169.254"),
+    ipaddress.ip_address("169.254.170.2"),
+    ipaddress.ip_address("fd00:ec2::254"),
+}
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 _cooldown_lock = threading.Lock()
 _last_sent_at: dict[tuple[str, str], float] = {}
+_notify_pool_lock = threading.Lock()
+_notify_pool: ThreadPoolExecutor | None = None
 
 
 def _allow_private_webhook() -> bool:
@@ -91,7 +101,8 @@ def _mask_url(url: str) -> str:
 def _is_forbidden_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     norm = getattr(ip_obj, "ipv4_mapped", None) or ip_obj
     return bool(
-        norm.is_private
+        (isinstance(norm, ipaddress.IPv4Address) and norm in _CGNAT_NET)
+        or norm.is_private
         or norm.is_loopback
         or norm.is_link_local
         or norm.is_multicast
@@ -119,14 +130,24 @@ def validate_webhook_url(url: str, *, allow_private: bool | None = None) -> str:
         if scheme != "https":
             raise ValueError("Webhook URL must use https://")
 
+    if parsed.username or parsed.password:
+        raise ValueError("Webhook URL must not embed userinfo credentials")
     host = (parsed.hostname or "").strip().lower().rstrip(".")
     if not host:
         raise ValueError("Webhook URL is missing a hostname")
     if host in _METADATA_HOSTS:
         raise ValueError(f"Blocked webhook target metadata host: {host!r}")
+    eff_port = parsed.port if parsed.port is not None else (443 if scheme == "https" else 80)
+
+    def _check_always_forbidden(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
+        norm = getattr(ip_obj, "ipv4_mapped", None) or ip_obj
+        if norm in _METADATA_IPS or norm.is_link_local or norm.is_unspecified or norm.is_multicast:
+            raise ValueError(f"Blocked webhook target metadata/link-local IP: {ip_obj}")
+        if norm.is_loopback and get_admin_enabled() and eff_port == get_admin_port():
+            raise ValueError("Blocked webhook target pointing to local Admin Console port")
 
     if not allow_private:
-        if host == "localhost":
+        if host == "localhost" or host.endswith(".localhost"):
             raise ValueError("Blocked webhook target: localhost")
         try:
             ip_obj = ipaddress.ip_address(host)
@@ -148,6 +169,27 @@ def validate_webhook_url(url: str, *, allow_private: bool | None = None) -> str:
                     continue
                 if _is_forbidden_ip(resolved):
                     raise ValueError(f"Blocked webhook host resolving to private/local IP: {resolved}")
+    else:
+        if (host == "localhost" or host.endswith(".localhost")) and get_admin_enabled() and eff_port == get_admin_port():
+            raise ValueError("Blocked webhook target pointing to local Admin Console port")
+        try:
+            ip_obj = ipaddress.ip_address(host)
+        except ValueError:
+            ip_obj = None
+        if ip_obj is not None:
+            _check_always_forbidden(ip_obj)
+        else:
+            try:
+                infos = socket.getaddrinfo(host, None)
+            except OSError:
+                infos = []
+            for info in infos:
+                addr_str = str(info[4][0]).split("%", 1)[0]
+                try:
+                    resolved = ipaddress.ip_address(addr_str)
+                except ValueError:
+                    continue
+                _check_always_forbidden(resolved)
     return val
 
 
@@ -451,6 +493,26 @@ def dispatch_event(
     return results
 
 
+def _get_notify_pool() -> ThreadPoolExecutor:
+    global _notify_pool
+    with _notify_pool_lock:
+        if _notify_pool is None:
+            _notify_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="notify")
+        return _notify_pool
+
+
+def _shutdown_notify_pool() -> None:
+    global _notify_pool
+    with _notify_pool_lock:
+        pool = _notify_pool
+        _notify_pool = None
+    if pool is not None:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+atexit.register(_shutdown_notify_pool)
+
+
 def dispatch_event_async(
     data_dir: Path,
     event_type: str,
@@ -459,15 +521,19 @@ def dispatch_event_async(
     *,
     dedupe_key: str = "",
 ) -> None:
-    """Fire-and-forget daemon thread dispatch so control-plane paths never stall."""
-    t = threading.Thread(
-        target=dispatch_event,
-        args=(data_dir, event_type, title, body),
-        kwargs={"dedupe_key": dedupe_key, "force": False},
-        name=f"notify-{event_type}",
-        daemon=True,
-    )
-    t.start()
+    """Fire-and-forget bounded worker dispatch so control-plane paths never stall or spawn storms."""
+    try:
+        _get_notify_pool().submit(
+            dispatch_event,
+            data_dir,
+            event_type,
+            title,
+            body,
+            dedupe_key=dedupe_key,
+            force=False,
+        )
+    except RuntimeError:
+        pass
 
 
 def send_test_notification(data_dir: Path) -> dict[str, dict[str, Any]]:

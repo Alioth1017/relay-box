@@ -6,6 +6,7 @@ import ipaddress
 import json
 import os
 import re
+import socket
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,13 @@ MAX_CRED_LEN = 512
 _PLACEHOLDER_PREFIXES = ("PASTE_YOUR_", "YOUR_", "REPLACE_")
 _SAFE_FIELD_RE = re.compile(r"^[^\r\n\x00]+$")
 _SIMPLE_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:/+=@~-]+$")
+_METADATA_HOSTS = {"metadata.google.internal", "metadata.goog"}
+_METADATA_IPS = {
+    ipaddress.ip_address("169.254.169.254"),
+    ipaddress.ip_address("169.254.170.2"),
+    ipaddress.ip_address("fd00:ec2::254"),
+}
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 
 
 @dataclass(frozen=True)
@@ -189,24 +197,69 @@ def _validate_namecheap_sourceip(value: str) -> str:
         raise ValueError("NAMECHEAP_SOURCEIP must not contain whitespace or control characters")
     try:
         ip_obj = ipaddress.ip_address(val)
+    except ValueError:
+        ip_obj = None
+    if ip_obj is not None:
         if not isinstance(ip_obj, ipaddress.IPv4Address):
             raise ValueError("NAMECHEAP_SOURCEIP IP literal must be IPv4")
         return val
-    except ValueError as exc:
-        if "IPv4" in str(exc):
-            raise
     parsed = urlsplit(val)
-    if parsed.scheme.lower() != "https" or not parsed.hostname:
+    if parsed.username or parsed.password:
+        raise ValueError("NAMECHEAP_SOURCEIP lookup URL must not embed userinfo credentials")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if parsed.scheme.lower() != "https" or not host:
         raise ValueError("NAMECHEAP_SOURCEIP must be an IPv4 address or https:// lookup URL")
+    if host == "localhost" or host.endswith(".localhost") or host in _METADATA_HOSTS:
+        raise ValueError("NAMECHEAP_SOURCEIP lookup URL must not target localhost/metadata hosts")
+    try:
+        ip_obj = ipaddress.ip_address(host)
+    except ValueError:
+        ip_obj = None
+    if ip_obj is not None:
+        norm = getattr(ip_obj, "ipv4_mapped", None) or ip_obj
+        if (
+            norm in _METADATA_IPS
+            or (isinstance(norm, ipaddress.IPv4Address) and norm in _CGNAT_NET)
+            or norm.is_private
+            or norm.is_loopback
+            or norm.is_link_local
+            or norm.is_unspecified
+            or norm.is_reserved
+            or norm.is_multicast
+        ):
+            raise ValueError(
+                "NAMECHEAP_SOURCEIP lookup URL must not target private/loopback/link-local/metadata/CGNAT IP"
+            )
+    else:
+        try:
+            infos = socket.getaddrinfo(host, None)
+        except OSError:
+            infos = []
+        for info in infos:
+            addr_str = str(info[4][0]).split("%", 1)[0]
+            try:
+                resolved = ipaddress.ip_address(addr_str)
+            except ValueError:
+                continue
+            norm = getattr(resolved, "ipv4_mapped", None) or resolved
+            if (
+                norm in _METADATA_IPS
+                or (isinstance(norm, ipaddress.IPv4Address) and norm in _CGNAT_NET)
+                or norm.is_private
+                or norm.is_loopback
+                or norm.is_link_local
+                or norm.is_unspecified
+                or norm.is_reserved
+                or norm.is_multicast
+            ):
+                raise ValueError(
+                    "NAMECHEAP_SOURCEIP lookup URL host resolves to private/loopback/link-local/metadata/CGNAT IP"
+                )
     return val
 
 
 def _validate_field_value(spec: DnsProviderSpec, field: DnsFieldSpec, raw: str) -> str:
-    val = str(raw or "")
-    if not field.secret:
-        val = val.strip()
-    else:
-        val = val.strip()
+    val = str(raw or "").strip()
     if not val:
         return ""
     if len(val) > MAX_CRED_LEN or not _SAFE_FIELD_RE.match(val):

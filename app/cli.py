@@ -8,27 +8,62 @@ import os
 import signal
 import socket
 import ssl
-import subprocess
 import sys
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any
 
-from app.acme_manager import is_admin_https_active, is_sub_https_active
-from app.admin_auth import clear_admin_lockout
-from app.builder import print_summary, sync_once
-from app.settings import (
-    curl_escape,
-    format_url_host,
-    get_admin_enabled,
-    get_admin_port,
-    get_data_dir,
-    get_pid_file,
-    get_sing_box_bin,
-    get_state_file,
-    load_settings,
-)
+
+def get_data_dir(cli_override: Path | None = None) -> Path:
+    if cli_override is not None:
+        return cli_override.expanduser().resolve()
+    env_dir = os.environ.get("RELAY_DATA_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser().resolve()
+    docker_default = Path("/data")
+    if docker_default.exists():
+        return docker_default
+    return (Path(__file__).resolve().parent.parent / "data").resolve()
+
+
+def get_admin_enabled() -> bool:
+    val = os.environ.get("ADMIN_ENABLED", "true").strip().lower()
+    return val not in {"0", "false", "no", "off"}
+
+
+def get_admin_port() -> int:
+    raw = os.environ.get("ADMIN_PORT", "20890").strip() or "20890"
+    port = int(raw)
+    if not (1 <= port <= 65535):
+        raise ValueError(f"ADMIN_PORT must be between 1 and 65535, got {port}")
+    return port
+
+
+def get_runtime_dir() -> Path:
+    env_dir = os.environ.get("RELAY_RUNTIME_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser().resolve()
+    return Path("/tmp")
+
+
+def get_pid_file() -> Path:
+    return get_runtime_dir() / "relay-supervisor.pid"
+
+
+def get_state_file() -> Path:
+    return get_runtime_dir() / "relay-state.json"
+
+
+def _is_https_toggle_active(data_dir: Path, toggle_key: str) -> bool:
+    if not _has_tls_certs(data_dir):
+        return False
+    state_path = data_dir / "tls_state.json"
+    if not state_path.is_file():
+        return False
+    try:
+        raw = json.loads(state_path.read_text(encoding="utf-8"))
+        return bool(isinstance(raw, dict) and raw.get(toggle_key, False))
+    except (OSError, json.JSONDecodeError):
+        return False
 
 
 def _read_supervisor_pid() -> int | None:
@@ -73,24 +108,67 @@ def _tcp_open(host: str, port: int, timeout: float = 2.0) -> bool:
 
 
 def _http_status(url: str, *, insecure: bool = False, timeout: float = 5.0) -> int:
-    ctx = None
-    if url.startswith("https://") and insecure:
-        ctx = ssl._create_unverified_context()
-    req = urllib.request.Request(url, method="GET")
-    opener = urllib.request.build_opener(
-        urllib.request.ProxyHandler({}),
-        *([] if ctx is None else [urllib.request.HTTPSHandler(context=ctx)]),
-    )
-    try:
-        with opener.open(req, timeout=timeout) as resp:
-            return int(resp.status)
-    except urllib.error.HTTPError as exc:
-        try:
-            return int(exc.code)
-        finally:
-            exc.close()
-    except Exception:
+    if not url or "\x00" in url or any(ch.isspace() for ch in url):
         return 0
+    is_https = url.startswith("https://")
+    if not is_https and not url.startswith("http://"):
+        return 0
+    rest = url.split("://", 1)[1]
+    authority, sep, path_part = rest.partition("/")
+    path = f"/{path_part}" if sep else "/"
+    path = path.split("#", 1)[0] or "/"
+    if authority.startswith("["):
+        end_b = authority.find("]")
+        if end_b == -1:
+            return 0
+        host = authority[1:end_b]
+        after = authority[end_b + 1 :]
+        port = int(after[1:]) if after.startswith(":") else (443 if is_https else 80)
+        host_hdr = authority
+    elif ":" in authority:
+        host, port_s = authority.rsplit(":", 1)
+        try:
+            port = int(port_s)
+        except ValueError:
+            return 0
+        host_hdr = authority
+    else:
+        host = authority
+        port = 443 if is_https else 80
+        host_hdr = host
+    if not host or not (1 <= port <= 65535):
+        return 0
+
+    sock: socket.socket | None = None
+    try:
+        sock = socket.create_connection((host, port), timeout=timeout)
+        sock.settimeout(timeout)
+        if is_https:
+            ctx = ssl._create_unverified_context() if insecure else ssl.create_default_context()
+            sock = ctx.wrap_socket(sock, server_hostname=host)
+        req = (
+            f"GET {path} HTTP/1.1\r\n"
+            f"Host: {host_hdr}\r\n"
+            "Connection: close\r\n"
+            "\r\n"
+        ).encode("latin-1")
+        sock.sendall(req)
+        data = sock.recv(512)
+        if not data:
+            return 0
+        first_line = data.split(b"\r\n", 1)[0].decode("latin-1", errors="ignore")
+        parts = first_line.split()
+        if len(parts) >= 2 and parts[0].startswith("HTTP/") and parts[1].isdigit():
+            return int(parts[1])
+        return 0
+    except OSError:
+        return 0
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
 
 
 def run_doctor_checks(
@@ -100,6 +178,11 @@ def run_doctor_checks(
     lang: str = "zh-CN",
 ) -> list[dict[str, Any]]:
     """Execute the 6-step relay health check and return structured results."""
+    import subprocess
+
+    from app.acme_manager import is_sub_https_active
+    from app.settings import curl_escape, load_settings
+
     is_en = lang.lower().startswith("en")
 
     def _msg(zh: str, en: str) -> str:
@@ -445,6 +528,9 @@ def run_doctor_checks(
 
 
 def cmd_sync(args: argparse.Namespace) -> int:
+    from app.builder import print_summary, sync_once
+    from app.settings import get_sing_box_bin
+
     data_dir = get_data_dir(args.data_dir)
     sing_box_bin = get_sing_box_bin()
     result = sync_once(data_dir, sing_box_bin)
@@ -464,6 +550,11 @@ def cmd_sync(args: argparse.Namespace) -> int:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
+    import subprocess
+
+    from app.acme_manager import is_admin_https_active, is_sub_https_active
+    from app.settings import format_url_host, load_settings
+
     data_dir = get_data_dir(args.data_dir)
     state = _read_state()
     pid = _read_supervisor_pid()
@@ -557,6 +648,16 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _parse_port_fast(val: Any) -> int | None:
+    if isinstance(val, bool) or isinstance(val, float):
+        return None
+    try:
+        port = int(val)
+    except (TypeError, ValueError):
+        return None
+    return port if 1 <= port <= 65535 else None
+
+
 def cmd_healthcheck(args: argparse.Namespace) -> int:
     data_dir = get_data_dir(args.data_dir)
     settings_path = data_dir / "settings.json"
@@ -567,7 +668,7 @@ def cmd_healthcheck(args: argparse.Namespace) -> int:
     if _is_setup_mode(data_dir):
         if not admin_enabled or _read_supervisor_pid() is None:
             return 1
-        a_scheme = "https" if is_admin_https_active(data_dir) else "http"
+        a_scheme = "https" if _is_https_toggle_active(data_dir, "admin_https") else "http"
         code = _http_status(
             f"{a_scheme}://127.0.0.1:{admin_port}/api/me",
             insecure=(a_scheme == "https"),
@@ -576,22 +677,29 @@ def cmd_healthcheck(args: argparse.Namespace) -> int:
         return 0 if code == 200 else 1
 
     try:
-        settings = load_settings(settings_path)
+        raw_settings = json.loads(settings_path.read_text(encoding="utf-8"))
+        if not isinstance(raw_settings, dict):
+            return 1
+        auto_port = _parse_port_fast(raw_settings.get("lan_auto_port"))
+        vless_port = _parse_port_fast(raw_settings.get("public_vless_port"))
+        sub_port = _parse_port_fast(raw_settings.get("sub_port"))
+        if auto_port is None or vless_port is None or sub_port is None:
+            return 1
     except Exception:
         return 1
 
-    if not _tcp_open("127.0.0.1", int(settings["lan_auto_port"]), timeout=2.0):
+    if not _tcp_open("127.0.0.1", auto_port, timeout=2.0):
         return 1
-    if not _tcp_open("127.0.0.1", int(settings["public_vless_port"]), timeout=2.0):
+    if not _tcp_open("127.0.0.1", vless_port, timeout=2.0):
         return 1
 
-    scheme = "https" if is_sub_https_active(data_dir) else "http"
-    code = _http_status(f"{scheme}://127.0.0.1:{settings['sub_port']}/", insecure=True, timeout=3.0)
+    scheme = "https" if _is_https_toggle_active(data_dir, "sub_https") else "http"
+    code = _http_status(f"{scheme}://127.0.0.1:{sub_port}/", insecure=True, timeout=3.0)
     if code != 404:
         return 1
 
     if admin_enabled:
-        a_scheme = "https" if is_admin_https_active(data_dir) else "http"
+        a_scheme = "https" if _is_https_toggle_active(data_dir, "admin_https") else "http"
         a_code = _http_status(
             f"{a_scheme}://127.0.0.1:{admin_port}/api/me",
             insecure=(a_scheme == "https"),
@@ -604,6 +712,8 @@ def cmd_healthcheck(args: argparse.Namespace) -> int:
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
+    from app.settings import get_sing_box_bin
+
     data_dir = get_data_dir(args.data_dir)
     sing_box_bin = get_sing_box_bin()
     checks = run_doctor_checks(data_dir, sing_box_bin)
@@ -624,6 +734,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def cmd_unlock_admin(args: argparse.Namespace) -> int:
+    from app.admin_auth import clear_admin_lockout
+
     data_dir = get_data_dir(args.data_dir)
     removed = clear_admin_lockout(data_dir)
     if removed:

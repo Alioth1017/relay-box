@@ -4,11 +4,22 @@ from __future__ import annotations
 
 import base64
 import binascii
+import ipaddress
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from app.settings import normalize_protocol_name
+
+_METADATA_HOSTS = frozenset({"metadata.google.internal", "metadata.goog"})
+_METADATA_IPS = frozenset(
+    {
+        ipaddress.ip_address("169.254.169.254"),
+        ipaddress.ip_address("169.254.170.2"),
+        ipaddress.ip_address("fd00:ec2::254"),
+    }
+)
+_UNSAFE_PLUGIN_OPTS_CHARS = frozenset("`$|&<>")
 
 SUPPORTED_PROTOCOLS = {
     "anytls",
@@ -25,6 +36,42 @@ ALLOWED_SS_PLUGINS = frozenset({"obfs-local", "v2ray-plugin", "obfs"})
 def strip_ctrl_chars(val: str) -> str:
     """Strip CR, LF, and NUL characters from untrusted subscription strings."""
     return val.replace("\r", "").replace("\n", "").replace("\x00", "")
+
+
+def validate_outbound_server(server: str) -> str:
+    """Validate an upstream proxy server host/IP, blocking loopback, unspecified, link-local, and metadata."""
+    clean = strip_ctrl_chars(str(server or "")).strip()
+    if not clean or len(clean) > 253 or clean.startswith("-") or any(ch.isspace() for ch in clean):
+        raise ValueError(f"Invalid outbound server host: {server!r}")
+    low = clean.lower().rstrip(".")
+    if low == "localhost" or low.endswith(".localhost") or low in _METADATA_HOSTS:
+        raise ValueError(f"Blocked outbound server host: {clean!r}")
+    unbracketed = low[1:-1] if low.startswith("[") and low.endswith("]") else low
+    try:
+        ip_obj = ipaddress.ip_address(unbracketed)
+    except ValueError:
+        return clean
+    norm = getattr(ip_obj, "ipv4_mapped", None) or ip_obj
+    if (
+        norm in _METADATA_IPS
+        or norm.is_loopback
+        or norm.is_unspecified
+        or norm.is_link_local
+        or norm.is_multicast
+        or norm.is_reserved
+    ):
+        raise ValueError(f"Blocked outbound server IP: {clean!r}")
+    return clean
+
+
+def sanitize_ss_plugin_opts(opts: str) -> str:
+    """Strip control characters and reject shell metacharacters in Shadowsocks plugin_opts."""
+    cleaned = strip_ctrl_chars(str(opts or "")).strip()
+    if any(ch in _UNSAFE_PLUGIN_OPTS_CHARS for ch in cleaned):
+        raise ValueError("Shadowsocks plugin_opts contains unsafe characters")
+    if len(cleaned) > 512:
+        raise ValueError("Shadowsocks plugin_opts exceeds 512 characters")
+    return cleaned
 
 
 @dataclass
@@ -259,6 +306,8 @@ __all__ = [
     "is_truthy",
     "normalize_protocol",
     "parse_bandwidth_mbps",
+    "sanitize_ss_plugin_opts",
     "split_csv",
     "strip_ctrl_chars",
+    "validate_outbound_server",
 ]

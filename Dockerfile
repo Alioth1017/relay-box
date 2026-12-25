@@ -34,10 +34,11 @@ COPY app/ /opt/relay-box/app/
 
 RUN test -f /opt/acme.sh/acme.sh \
     && test -f /opt/acme.sh/dnsapi/dns_ali.sh \
+    && python3 -m compileall -q /opt/relay-box/app \
     && printf '#!/bin/sh\nexec python3 -m app.cli "$@"\n' > /usr/local/bin/relay-cli \
     && chmod +x /usr/local/bin/relay-cli /usr/local/bin/sing-box /opt/acme.sh/acme.sh \
     && mkdir -p /data/cache /data/certs /data/acme \
-    && chmod 700 /data/certs /data/acme
+    && chmod 700 /data/cache /data/certs /data/acme
 
 VOLUME ["/data"]
 

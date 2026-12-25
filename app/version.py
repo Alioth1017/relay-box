@@ -241,7 +241,12 @@ def _fetch_latest_release_json(proxy_url: str, user_agent: str) -> dict[str, Any
 
 
 def _sanitize_release_url(url: Any) -> str:
-    if isinstance(url, str) and url.startswith("https://github.com/"):
+    prefix = f"https://github.com/{GITHUB_REPO}/"
+    if (
+        isinstance(url, str)
+        and url.startswith(prefix)
+        and not any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url)
+    ):
         return url
     return GITHUB_RELEASES_URL
 

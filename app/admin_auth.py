@@ -105,7 +105,7 @@ def get_password_source() -> str:
 
 def verify_password(data_dir: Path, candidate: str, *, _acquire_slot: bool = True) -> bool:
     """Verify candidate password against ADMIN_PASSWORD env var or PBKDF2 hash in admin.json."""
-    if not isinstance(candidate, str) or not candidate:
+    if not isinstance(candidate, str) or not candidate or len(candidate) > 256:
         return False
 
     def _check() -> bool:
@@ -184,6 +184,11 @@ def issue_session(session_secret: str, ttl_seconds: int = SESSION_TTL_SECONDS) -
         hashlib.sha256,
     ).hexdigest()
     return f"{payload_b64}.{sig}", csrf_token
+
+
+def hash_session_token(cookie_value: str) -> str:
+    """Return SHA-256 hex digest of a session cookie value for server-side revocation."""
+    return hashlib.sha256(cookie_value.encode("utf-8")).hexdigest()
 
 
 def verify_session(session_secret: str, cookie_value: str) -> str | None:

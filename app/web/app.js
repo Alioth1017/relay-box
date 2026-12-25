@@ -32,7 +32,18 @@
     lastDoctor: null,
     lastTls: null,
     lastTelemetry: null,
+    lastTelemetryRegionsJson: "",
     lastNotifications: null,
+    loaded: {
+      status: false,
+      telemetry: false,
+      settings: false,
+      auth: false,
+      export: false,
+      tls: false,
+      notifications: false,
+    },
+    inflight: {},
     selectedDnsProvider: null,
     versionInfo: null,
     lastConfigJson: "",
@@ -352,6 +363,24 @@
     state.setupMode = !!setupMode;
     stopLogPolling();
     stopTlsJobPolling();
+    state.loaded = {
+      status: false,
+      telemetry: false,
+      settings: false,
+      auth: false,
+      export: false,
+      tls: false,
+      notifications: false,
+    };
+    state.inflight = {};
+    state.settings = null;
+    state.authUsers = [];
+    state.exportData = null;
+    state.lastStatus = null;
+    state.lastTelemetry = null;
+    state.lastTelemetryRegionsJson = "";
+    state.lastTls = null;
+    state.lastNotifications = null;
     $("#app-shell").hidden = true;
     $("#login-view").hidden = false;
     $("#login-setup-banner").hidden = !setupMode;
@@ -364,19 +393,28 @@
     $("#login-password").focus();
   }
 
+  function runDeduped(key, fn) {
+    if (state.inflight[key]) return state.inflight[key];
+    const p = Promise.resolve()
+      .then(fn)
+      .finally(() => {
+        if (state.inflight[key] === p) delete state.inflight[key];
+      });
+    state.inflight[key] = p;
+    return p;
+  }
+
   async function showApp() {
     stopLoginLockCountdown();
     $("#login-view").hidden = true;
     $("#app-shell").hidden = false;
     $("#setup-alert").hidden = !state.setupMode;
-    await Promise.all([loadStatus(), loadTelemetry(), loadSettings(), loadAuthUsers(), loadExport(), loadTls(), loadNotifications()]);
-    loadVersion({ silent: true });
-    if (state.setupMode) {
-      switchTab("regions");
-    } else {
-      const hashTab = readTabFromHash();
-      switchTab(hashTab || state.activeTab);
+    const initialTab = state.setupMode ? "regions" : (readTabFromHash() || state.activeTab);
+    switchTab(initialTab);
+    if (initialTab !== "dashboard") {
+      loadStatus();
     }
+    loadVersion({ silent: true });
   }
 
   function switchTab(tab, { updateHash = true } = {}) {
@@ -396,8 +434,15 @@
     if (tab === "dashboard") {
       loadStatus();
       loadTelemetry();
+    } else if (tab === "regions") {
+      if (!state.loaded.settings) loadSettings();
+    } else if (tab === "global") {
+      if (!state.loaded.settings) loadSettings();
+      if (!state.loaded.auth) loadAuthUsers();
+      if (!state.loaded.notifications) loadNotifications();
+    } else if (tab === "export") {
+      loadExport();
     }
-    if (tab === "export") loadExport();
     if (tab === "tls") {
       loadTls();
       loadLogs({ scrollToBottom: true });
@@ -667,24 +712,36 @@
         downLine.setAttribute("points", toPts("down_bps"));
       }
     }
-    if (state.lastStatus) renderStatus(state.lastStatus);
-  }
-
-  async function loadTelemetry() {
-    try {
-      const data = await api("/api/telemetry");
-      state.lastTelemetry = data;
-      renderTelemetry(data);
-    } catch {}
-  }
-
-  async function loadStatus() {
-    try {
-      const data = await api("/api/status");
-      renderStatus(data);
-    } catch (err) {
-      showToast(err.message, "error");
+    const nextRegionsJson = JSON.stringify(data.regions || {});
+    if (state.lastStatus && nextRegionsJson !== state.lastTelemetryRegionsJson) {
+      state.lastTelemetryRegionsJson = nextRegionsJson;
+      renderStatus(state.lastStatus);
+    } else {
+      state.lastTelemetryRegionsJson = nextRegionsJson;
     }
+  }
+
+  function loadTelemetry() {
+    return runDeduped("telemetry", async () => {
+      try {
+        const data = await api("/api/telemetry");
+        state.lastTelemetry = data;
+        state.loaded.telemetry = true;
+        renderTelemetry(data);
+      } catch {}
+    });
+  }
+
+  function loadStatus() {
+    return runDeduped("status", async () => {
+      try {
+        const data = await api("/api/status");
+        state.loaded.status = true;
+        renderStatus(data);
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
   }
 
   function renderDoctorResults(data) {
@@ -730,21 +787,28 @@
   }
 
   /* ================= Settings & Regions ================= */
-  async function loadSettings() {
-    const data = await api("/api/settings");
-    state.settings = structuredClone(data.settings);
-    state.originalPorts = {
-      public_vless_port: state.settings.public_vless_port,
-      sub_port: state.settings.sub_port,
-      lan_auto_port: state.settings.lan_auto_port,
-    };
-    state.regionsDirty = false;
-    setGlobalDirty(false);
-    $("#regions-sticky-bar").hidden = true;
-    $("#regions-save-error").hidden = true;
-    $("#global-save-error").hidden = true;
-    renderRegions();
-    populateGlobalForm();
+  function loadSettings() {
+    return runDeduped("settings", async () => {
+      try {
+        const data = await api("/api/settings");
+        state.settings = structuredClone(data.settings);
+        state.loaded.settings = true;
+        state.originalPorts = {
+          public_vless_port: state.settings.public_vless_port,
+          sub_port: state.settings.sub_port,
+          lan_auto_port: state.settings.lan_auto_port,
+        };
+        state.regionsDirty = false;
+        setGlobalDirty(false);
+        $("#regions-sticky-bar").hidden = true;
+        $("#regions-save-error").hidden = true;
+        $("#global-save-error").hidden = true;
+        renderRegions();
+        populateGlobalForm();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
   }
 
   function markRegionsDirty() {
@@ -986,11 +1050,14 @@
         state.setupMode = false;
         setTimeout(() => {
           loadStatus();
-          loadExport();
-          loadTls();
+          if (state.loaded.export) loadExport();
+          if (state.loaded.tls) loadTls();
         }, 1200);
       } else {
-        await Promise.all([loadStatus(), loadExport(), loadTls()]);
+        const refreshes = [loadStatus()];
+        if (state.loaded.export) refreshes.push(loadExport());
+        if (state.loaded.tls) refreshes.push(loadTls());
+        await Promise.all(refreshes);
       }
       await loadSettings();
     } catch (err) {
@@ -1079,14 +1146,17 @@
   }
 
   /* ================= LAN Auth ================= */
-  async function loadAuthUsers() {
-    try {
-      const data = await api("/api/auth");
-      state.authUsers = Array.isArray(data.users) ? data.users : [];
-      renderAuthUsers();
-    } catch (err) {
-      showToast(err.message, "error");
-    }
+  function loadAuthUsers() {
+    return runDeduped("auth", async () => {
+      try {
+        const data = await api("/api/auth");
+        state.authUsers = Array.isArray(data.users) ? data.users : [];
+        state.loaded.auth = true;
+        renderAuthUsers();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
   }
 
   function renderAuthUsers() {
@@ -1296,13 +1366,16 @@
       .join("");
   }
 
-  async function loadExport() {
-    try {
-      const data = await api("/api/export");
-      renderExport(data);
-    } catch (err) {
-      showToast(err.message, "error");
-    }
+  function loadExport() {
+    return runDeduped("export", async () => {
+      try {
+        const data = await api("/api/export");
+        state.loaded.export = true;
+        renderExport(data);
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
   }
 
   function renderLanExportRows() {
@@ -1331,7 +1404,12 @@
     $("#qr-caption").textContent = uri;
     const container = $("#qr-svg-container");
     if (svgHtml) {
-      container.innerHTML = svgHtml;
+      const img = document.createElement("img");
+      img.className = "qr-img";
+      img.alt = "QR Code";
+      img.decoding = "async";
+      img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgHtml)}`;
+      container.replaceChildren(img);
     } else {
       container.innerHTML = `<p class="muted" style="padding:1rem;">${escapeHtml(t("export.qr_missing_segno"))}</p>`;
     }
@@ -1536,7 +1614,7 @@
   function startTlsJobPolling() {
     if (state.tlsJobTimer) return;
     state.tlsJobTimer = setInterval(() => {
-      loadTls();
+      if (!document.hidden) loadTls();
     }, 2000);
   }
 
@@ -1675,21 +1753,27 @@
     setMaskPlaceholder("#notify-ch-webhook-token", ch.webhook?.has_bearer_token, ch.webhook?.bearer_token_masked || "");
   }
 
-  async function loadNotifications() {
-    try {
-      const data = await api("/api/notifications");
-      state.lastNotifications = data;
-      renderNotifications(data);
-    } catch {}
+  function loadNotifications() {
+    return runDeduped("notifications", async () => {
+      try {
+        const data = await api("/api/notifications");
+        state.lastNotifications = data;
+        state.loaded.notifications = true;
+        renderNotifications(data);
+      } catch {}
+    });
   }
 
-  async function loadTls() {
-    try {
-      const data = await api("/api/tls");
-      renderTls(data);
-    } catch (err) {
-      showToast(err.message, "error");
-    }
+  function loadTls() {
+    return runDeduped("tls", async () => {
+      try {
+        const data = await api("/api/tls");
+        state.loaded.tls = true;
+        renderTls(data);
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
   }
 
   const ANSI_RE = /\x1b\[[0-9;]*m/g;
@@ -1724,15 +1808,20 @@
       const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
       const lines = (data.lines || []).map((l) => String(l).replace(ANSI_RE, ""));
       if (lines.length) {
-        state.lastLogsEmpty = null;
-        state.lastLogsLines = lines;
-        state.lastLogsText = lines.join("\n");
-        renderLogLines(el, lines);
+        const nextText = lines.join("\n");
+        if (nextText !== state.lastLogsText || state.lastLogsEmpty !== null) {
+          state.lastLogsEmpty = null;
+          state.lastLogsLines = lines;
+          state.lastLogsText = nextText;
+          renderLogLines(el, lines);
+        }
       } else {
-        state.lastLogsEmpty = "no_match";
-        state.lastLogsLines = [];
-        state.lastLogsText = "";
-        el.textContent = t("tls.logs_no_match");
+        if (state.lastLogsEmpty !== "no_match") {
+          state.lastLogsEmpty = "no_match";
+          state.lastLogsLines = [];
+          state.lastLogsText = "";
+          el.textContent = t("tls.logs_no_match");
+        }
       }
       if (scrollToBottom || nearBottom) {
         el.scrollTop = el.scrollHeight;
@@ -1745,7 +1834,7 @@
   function startLogPolling() {
     stopLogPolling();
     state.logTimer = setInterval(() => {
-      if (state.activeTab === "tls" && $("#log-auto").checked) loadLogs();
+      if (!document.hidden && state.activeTab === "tls" && $("#log-auto").checked) loadLogs();
     }, 3000);
   }
 
@@ -1810,6 +1899,13 @@
       const h = readTabFromHash();
       if (h && h !== state.activeTab && !$("#app-shell").hidden) {
         switchTab(h, { updateHash: false });
+      }
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden || $("#app-shell").hidden) return;
+      if (state.activeTab === "tls") {
+        if (state.tlsJobTimer) loadTls();
+        if (state.logTimer && $("#log-auto")?.checked) loadLogs();
       }
     });
 
@@ -2127,6 +2223,7 @@
 
     // Regions editing delegation
     $("#btn-add-region").addEventListener("click", () => {
+      if (!state.settings) return;
       const idx = (state.settings.regions || []).length + 1;
       state.settings.regions.push({
         tag: `region${idx}`,
@@ -2137,12 +2234,15 @@
         protocols: [...ALL_PROTOCOLS],
         node_regex: "",
         exclude_regex: DEFAULT_EXCLUDE_REGEX,
+        top_n: 1,
+        detour_exit: "",
       });
       markRegionsDirty();
       renderRegions();
     });
 
     $("#btn-save-regions").addEventListener("click", () => {
+      if (!state.settings) return;
       if (state.setupMode) {
         const setupDomain = $("#setup-domain").value.trim();
         if (!setupDomain || setupDomain.toLowerCase() === "relay.example.com") {
@@ -2281,6 +2381,7 @@
     );
     $("#global-form").addEventListener("submit", (e) => {
       e.preventDefault();
+      if (!state.settings) return;
       const advDetails = $("#global-advanced-details");
       if (advDetails && advDetails.querySelector(":invalid")) {
         advDetails.open = true;
@@ -3126,7 +3227,8 @@
 
     const link = $("#version-release-link");
     const safeUrl =
-      typeof info.release_url === "string" && info.release_url.startsWith("https://github.com/")
+      typeof info.release_url === "string" &&
+      info.release_url.startsWith("https://github.com/Alioth1017/relay-box/")
         ? info.release_url
         : "https://github.com/Alioth1017/relay-box/releases";
     link.href = safeUrl;

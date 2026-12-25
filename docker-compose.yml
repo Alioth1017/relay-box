@@ -25,6 +25,8 @@ services:
     ports:
       # Public VLESS-Reality single-port entry
       - "${PUBLIC_VLESS_PORT:-20820}:${PUBLIC_VLESS_PORT:-20820}/tcp"
+      # Optional public Hysteria2 UDP entry (enable in Web Admin -> Global & Auth after installing TLS cert)
+      # - "${PUBLIC_HY2_PORT:-20821}:${PUBLIC_HY2_PORT:-20821}/udp"
       # Subscription HTTP/HTTPS endpoint
       - "${SUB_PORT:-20880}:${SUB_PORT:-20880}/tcp"
       # Web Admin console (defaults to 127.0.0.1 for safety; NEVER expose directly on public Internet without TLS/VPN)

@@ -76,6 +76,16 @@ _CN_DIRECT_SUFFIXES = (
     "dingtalk.com",
 )
 _sync_tls = threading.local()
+_validated_cfg_lock = threading.Lock()
+_validated_cfg_cache: dict[
+    tuple[
+        str,
+        str,
+        tuple[int, int, int] | None,
+        tuple[tuple[str, tuple[int, int, int] | None], ...],
+    ],
+    bool,
+] = {}
 
 
 @contextlib.contextmanager
@@ -247,6 +257,21 @@ def write_secure_file(path: Path, data: str) -> None:
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
+
+
+def write_secure_file_if_changed(path: Path, data: str) -> bool:
+    """Write text atomically with 0600 perms only when contents differ from disk."""
+    encoded = data.encode("utf-8")
+    if path.is_file():
+        try:
+            if path.read_bytes() == encoded:
+                if (path.stat().st_mode & 0o777) != 0o600:
+                    os.chmod(path, 0o600)
+                return False
+        except OSError:
+            pass
+    write_secure_file(path, data)
+    return True
 
 
 def load_or_create_auth(auth_path: Path) -> list[dict[str, str]]:
@@ -461,6 +486,7 @@ def build_config(
     candidate_nodes: dict[str, list[ParsedNode]] | None = None,
     clash_api_secret: str = "",
     cert_dir: Path | None = None,
+    cache_file_path: Path | None = None,
 ) -> dict[str, Any]:
     """Build a sing-box 1.14 multi-port LAN + VLESS-Reality + optional Hysteria2 relay config."""
     auto_port = int(settings["lan_auto_port"])
@@ -477,12 +503,13 @@ def build_config(
             "tag": auto_inbound_tag,
             "listen": lan_listen,
             "listen_port": auto_port,
+            "reuse_addr": True,
             "users": users,
         }
     ]
     outbounds: list[dict[str, Any]] = []
     route_rules: list[dict[str, Any]] = [
-        {"action": "sniff"},
+        {"action": "sniff", "timeout": "300ms"},
         {"inbound": list(public_inbounds), "ip_is_private": True, "action": "reject"},
         {
             "inbound": list(public_inbounds),
@@ -511,6 +538,7 @@ def build_config(
                 "tag": inbound_tag,
                 "listen": lan_listen,
                 "listen_port": int(region["lan_port"]),
+                "reuse_addr": True,
                 "users": users,
             }
         )
@@ -579,7 +607,10 @@ def build_config(
         if public_hy2_map.get(name)
     ]
     auto_auth_users: list[str] = ["auto"]
-    custom_route_rules: list[dict[str, Any]] = []
+    users_by_outbound: dict[str, list[str]] = {
+        str(r["tag"]): [str(r["tag"])] for r in regions
+    }
+    users_by_outbound["auto"] = auto_auth_users
     for sub in public_cfg.get("subscriptions") or []:
         if not isinstance(sub, dict) or not sub.get("enabled", True):
             continue
@@ -609,11 +640,7 @@ def build_config(
             hy2_pw = str(sub_hy2.get(target) or "")
             if hy2_enabled and hy2_pw:
                 hy2_users_list.append({"name": auth_name, "password": hy2_pw})
-            if target == "auto":
-                auto_auth_users.append(auth_name)
-            custom_route_rules.append(
-                {"inbound": list(public_inbounds), "auth_user": [auth_name], "outbound": target}
-            )
+            users_by_outbound.setdefault(target, []).append(auth_name)
 
     inbounds.append(
         {
@@ -621,6 +648,7 @@ def build_config(
             "tag": PUBLIC_INBOUND_TAG,
             "listen": "0.0.0.0",
             "listen_port": int(public_cfg["vless_port"]),
+            "reuse_addr": True,
             "users": vless_users,
             "tls": {
                 "enabled": True,
@@ -654,6 +682,7 @@ def build_config(
             "tag": PUBLIC_HY2_INBOUND_TAG,
             "listen": "::",
             "listen_port": int(settings.get("public_hy2_port", 20821)),
+            "reuse_addr": True,
             "up_mbps": int(settings.get("public_hy2_up_mbps", 100)),
             "down_mbps": int(settings.get("public_hy2_down_mbps", 100)),
             "users": hy2_users_list,
@@ -678,6 +707,7 @@ def build_config(
                 "url": "https://www.gstatic.com/generate_204",
                 "interval": "3m",
                 "tolerance": 50,
+                "idle_timeout": "30m",
             },
             {"type": "direct", "tag": "direct"},
         ]
@@ -704,15 +734,27 @@ def build_config(
     route_rules.append({"inbound": [auto_inbound_tag], "outbound": "auto"})
     for region in regions:
         tag = str(region["tag"])
-        route_rules.append({"inbound": list(public_inbounds), "auth_user": [tag], "outbound": tag})
-    route_rules.append({"inbound": list(public_inbounds), "auth_user": ["auto"], "outbound": "auto"})
-    route_rules.extend(custom_route_rules)
+        route_rules.append(
+            {
+                "inbound": list(public_inbounds),
+                "auth_user": users_by_outbound[tag],
+                "outbound": tag,
+            }
+        )
+    route_rules.append(
+        {
+            "inbound": list(public_inbounds),
+            "auth_user": auto_auth_users,
+            "outbound": "auto",
+        }
+    )
 
     cfg_doc: dict[str, Any] = {
         "log": {"level": "info", "timestamp": True},
         "dns": {
             "servers": [{"type": "local", "tag": "local-dns"}],
             "final": "local-dns",
+            "cache_capacity": 8192,
         },
         "inbounds": inbounds,
         "outbounds": outbounds,
@@ -722,14 +764,20 @@ def build_config(
             "final": "auto",
         },
     }
+    experimental: dict[str, Any] = {}
+    if cache_file_path is not None:
+        experimental["cache_file"] = {
+            "enabled": True,
+            "path": str(cache_file_path),
+        }
     clash_api_port = int(settings.get("clash_api_port", 0) or 0)
     if clash_api_port > 0 and clash_api_secret:
-        cfg_doc["experimental"] = {
-            "clash_api": {
-                "external_controller": f"127.0.0.1:{clash_api_port}",
-                "secret": clash_api_secret,
-            }
+        experimental["clash_api"] = {
+            "external_controller": f"127.0.0.1:{clash_api_port}",
+            "secret": clash_api_secret,
         }
+    if experimental:
+        cfg_doc["experimental"] = experimental
     return cfg_doc
 
 
@@ -884,7 +932,8 @@ def build_clash_yaml_subscription(
         ],
         "rules": clash_rules,
     }
-    return yaml.safe_dump(doc, allow_unicode=True, sort_keys=False)
+    dumper = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
+    return yaml.dump(doc, Dumper=dumper, allow_unicode=True, sort_keys=False)
 
 
 def build_singbox_json_subscription(
@@ -1057,9 +1106,9 @@ def write_subscription_bundle(
     sub_path = target_dir / "sub.txt"
     sub_clash_path = target_dir / "sub_clash.yaml"
     sub_singbox_path = target_dir / "sub_singbox.json"
-    write_secure_file(share_links_path, plain_text)
-    write_secure_file(sub_path, b64_text)
-    write_secure_file(
+    write_secure_file_if_changed(share_links_path, plain_text)
+    write_secure_file_if_changed(sub_path, b64_text)
+    write_secure_file_if_changed(
         sub_clash_path,
         build_clash_yaml_subscription(
             public_cfg,
@@ -1070,7 +1119,7 @@ def write_subscription_bundle(
             hy2_users_override=hy2_users_override,
         ),
     )
-    write_secure_file(
+    write_secure_file_if_changed(
         sub_singbox_path,
         build_singbox_json_subscription(
             public_cfg,
@@ -1082,6 +1131,29 @@ def write_subscription_bundle(
         ),
     )
     return sub_path, share_links_path, sub_clash_path, sub_singbox_path
+
+
+def _stat_sig(path: Path) -> tuple[int, int, int] | None:
+    try:
+        st = path.stat()
+        return (int(st.st_mtime_ns), int(st.st_size), int(st.st_ino))
+    except OSError:
+        return None
+
+
+def _referenced_tls_sigs(config: dict[str, Any]) -> tuple[tuple[str, tuple[int, int, int] | None], ...]:
+    paths: set[str] = set()
+    for ib in config.get("inbounds") or []:
+        if not isinstance(ib, dict):
+            continue
+        tls_cfg = ib.get("tls")
+        if not isinstance(tls_cfg, dict):
+            continue
+        for key in ("certificate_path", "key_path"):
+            val = tls_cfg.get(key)
+            if isinstance(val, str) and val:
+                paths.add(val)
+    return tuple((p, _stat_sig(Path(p))) for p in sorted(paths))
 
 
 def validate_and_write_config(
@@ -1100,6 +1172,18 @@ def validate_and_write_config(
         if config_path.is_file()
         else ""
     )
+    cache_key = (
+        new_hash,
+        str(sing_box_bin.resolve()),
+        _stat_sig(sing_box_bin),
+        _referenced_tls_sigs(config),
+    )
+    if new_hash == old_hash and config_path.is_file():
+        with _validated_cfg_lock:
+            if cache_key in _validated_cfg_cache:
+                if (config_path.stat().st_mode & 0o777) != 0o600:
+                    os.chmod(config_path, 0o600)
+                return False
 
     config_path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".config.", suffix=".json", dir=str(config_path.parent))
@@ -1122,6 +1206,10 @@ def validate_and_write_config(
             raise RuntimeError(
                 f"sing-box check failed (exit {proc.returncode}):\n{proc.stdout}{proc.stderr}"
             )
+        with _validated_cfg_lock:
+            if len(_validated_cfg_cache) >= 16:
+                _validated_cfg_cache.clear()
+            _validated_cfg_cache[cache_key] = True
         if new_hash == old_hash:
             tmp_path.unlink(missing_ok=True)
             os.chmod(config_path, 0o600)
@@ -1150,6 +1238,10 @@ def sync_once(
     config_path = data_dir / "config.json"
     cache_dir = data_dir / "cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(cache_dir, 0o700)
+    except OSError:
+        pass
 
     with sync_lock(data_dir):
         settings = load_settings(settings_path)
@@ -1165,6 +1257,7 @@ def sync_once(
         candidate_nodes: dict[str, list[ParsedNode]] = {}
         cache_fallback_tags: list[str] = []
         url_memo: dict[str, list[ParsedNode]] = {}
+        encoded_memo: dict[str, bytes] = {}
 
         # Prefetch distinct upstream subscription URLs concurrently (bounded to 4 workers).
         timeout_sec = int(settings["fetch_timeout_seconds"])
@@ -1172,7 +1265,7 @@ def sync_once(
         proxy_url = str(settings["fetch_proxy"])
         unique_urls: list[str] = []
         for region in regions:
-            u = str(region["sub_url"])
+            u = str(region["sub_url"]).strip()
             if u and u not in unique_urls:
                 unique_urls.append(u)
 
@@ -1184,8 +1277,9 @@ def sync_once(
                         timeout=timeout_sec,
                         user_agent=user_agent,
                         proxy_url=proxy_url,
+                        allowed_file_root=data_dir,
                     )
-                    nodes = parse_subscription(raw_text)
+                    nodes = parse_subscription(raw_text, source_url=url)
                     return (url, nodes if nodes else None)
                 except Exception:
                     return (url, None)
@@ -1207,6 +1301,7 @@ def sync_once(
                 user_agent=user_agent,
                 proxy_url=proxy_url,
                 url_memo=url_memo,
+                encoded_memo=encoded_memo,
             )
             if used_cache:
                 if strict_tags and tag in strict_tags:
@@ -1232,6 +1327,7 @@ def sync_once(
             candidate_nodes=candidate_nodes,
             clash_api_secret=clash_secret,
             cert_dir=data_dir / "certs",
+            cache_file_path=cache_dir / "sing-box-cache.db",
         )
         changed = validate_and_write_config(config, config_path, sing_box_bin)
         sub_path, share_links_path, sub_clash_path, sub_singbox_path = write_subscription_bundle(
