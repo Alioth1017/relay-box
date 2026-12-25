@@ -3107,6 +3107,128 @@
     }
   }
 
+  const ALLOWED_RELEASE_LINK_PREFIX = "https://github.com/Alioth1017/relay-box/";
+
+  function appendInlineMarkdown(parent, text) {
+    const src = String(text || "");
+    const tokenRe = /(\*\*([^*\n]+)\*\*|`([^`\n]+)`|\[([^\]\n]+)\]\(([^)\s]+)\))/g;
+    let lastIndex = 0;
+    let match;
+    while ((match = tokenRe.exec(src)) !== null) {
+      if (match.index > lastIndex) {
+        parent.appendChild(document.createTextNode(src.slice(lastIndex, match.index)));
+      }
+      if (match[2] !== undefined) {
+        const strong = document.createElement("strong");
+        strong.textContent = match[2];
+        parent.appendChild(strong);
+      } else if (match[3] !== undefined) {
+        const code = document.createElement("code");
+        code.className = "rn-inline-code mono";
+        code.textContent = match[3];
+        parent.appendChild(code);
+      } else if (match[4] !== undefined && match[5] !== undefined) {
+        const href = match[5];
+        if (href.startsWith(ALLOWED_RELEASE_LINK_PREFIX)) {
+          const link = document.createElement("a");
+          link.className = "rn-link";
+          link.href = href;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.textContent = match[4];
+          parent.appendChild(link);
+        } else {
+          parent.appendChild(document.createTextNode(match[4]));
+        }
+      }
+      lastIndex = tokenRe.lastIndex;
+    }
+    if (lastIndex < src.length) {
+      parent.appendChild(document.createTextNode(src.slice(lastIndex)));
+    }
+  }
+
+  function renderSafeReleaseNotes(container, markdownText) {
+    container.replaceChildren();
+    const lines = String(markdownText || "").replace(/\r\n?/g, "\n").split("\n");
+    let currentList = null;
+    let inFence = false;
+    let fenceLines = [];
+
+    const flushList = () => {
+      currentList = null;
+    };
+    const flushFence = () => {
+      const pre = document.createElement("pre");
+      pre.className = "rn-code mono";
+      const code = document.createElement("code");
+      code.textContent = fenceLines.join("\n");
+      pre.appendChild(code);
+      container.appendChild(pre);
+      fenceLines = [];
+    };
+
+    for (const rawLine of lines) {
+      if (rawLine.trimStart().startsWith("```")) {
+        flushList();
+        if (inFence) {
+          flushFence();
+          inFence = false;
+        } else {
+          inFence = true;
+        }
+        continue;
+      }
+      if (inFence) {
+        fenceLines.push(rawLine);
+        continue;
+      }
+      const trimmed = rawLine.trim();
+      if (!trimmed) {
+        flushList();
+        continue;
+      }
+      if (/^---+$/.test(trimmed)) {
+        flushList();
+        const hr = document.createElement("hr");
+        hr.className = "rn-hr";
+        container.appendChild(hr);
+        continue;
+      }
+      const headingMatch = /^(#{2,3})\s+(.+)$/.exec(trimmed);
+      if (headingMatch) {
+        flushList();
+        const level = headingMatch[1].length === 2 ? "h4" : "h5";
+        const heading = document.createElement(level);
+        heading.className = "rn-heading";
+        appendInlineMarkdown(heading, headingMatch[2].trim());
+        container.appendChild(heading);
+        continue;
+      }
+      const listMatch = /^[-*]\s+(.+)$/.exec(trimmed);
+      if (listMatch) {
+        if (!currentList) {
+          currentList = document.createElement("ul");
+          currentList.className = "rn-list";
+          container.appendChild(currentList);
+        }
+        const li = document.createElement("li");
+        appendInlineMarkdown(li, listMatch[1]);
+        currentList.appendChild(li);
+        continue;
+      }
+      flushList();
+      const p = document.createElement("p");
+      p.className = "rn-p";
+      appendInlineMarkdown(p, trimmed);
+      container.appendChild(p);
+    }
+
+    if (inFence && fenceLines.length > 0) {
+      flushFence();
+    }
+  }
+
   function renderVersionUi() {
     const info = state.versionInfo;
     if (!info) return;
@@ -3180,10 +3302,10 @@
     const notesText = $("#version-notes-text");
     if (info.release_notes) {
       notesWrap.hidden = false;
-      notesText.textContent = info.release_notes;
+      renderSafeReleaseNotes(notesText, info.release_notes);
     } else {
       notesWrap.hidden = true;
-      notesText.textContent = "";
+      notesText.replaceChildren();
     }
 
     const commands = info.deploy_mode === "docker"

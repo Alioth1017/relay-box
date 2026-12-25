@@ -1,0 +1,152 @@
+# Changelog
+
+All notable changes to **relay-box** will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [v0.8.1] - 2026-12-25
+
+### Highlights
+Major performance, security-hardening, and reliability release covering HTTP/1.1 serving, caching, `sing-box` tuning, and keep-alive framing fixes.
+
+### Performance
+- Added stdlib `PooledHTTPServer` (`app/http_utils.py`) with bounded lazy daemon workers, `request_queue_size=128`, non-blocking `503` overload guard, and `TCP_NODELAY`.
+- Added HTTP/1.1 keep-alive, pre-gzipped payload caches, and variant-aware ETags (`Vary: User-Agent, Accept-Encoding`) across `sub_server` and `admin_server`, raising `sub_server` throughput from **141 → 1,622 req/s** and cutting common admin endpoints from **~45ms → <1ms**.
+- Replaced threaded port probes with zero-thread `selectors.DefaultSelector` in `tcp_open_many()`, and added mtime/size/inode-keyed caches for `settings.json`, `logs`, `export`, `upstreams`, and SQLite quota reads.
+- Tuned `sing-box v1.14.9` (`sniff.timeout="300ms"`, `reuse_addr=True`, `urltest.idle_timeout="30m"`, `dns.cache_capacity=8192`, persistent `cache_file`) and optimized CLI startup (`relay-cli healthcheck` ~180–200ms).
+- Pre-compiled Python bytecode in Docker image (`compileall`), switched SPA scripts to `defer`, and added `content-visibility: auto` / `contain` CSS hints.
+
+### Security
+- Added DNS-rebinding `Host` validation (`421 Misdirected Request`), `Sec-Fetch-Site: cross-site` / `Origin` enforcement (`403`) on all mutations including login/logout, and server-side session revocation on `POST /api/logout`.
+- Tightened CSP (`base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'`), added `Permissions-Policy` and TLS `HSTS`, added security headers to `sub_server`, and disabled gzip on `/api/backup` and `/api/auth`.
+- Hardened TLS context options, overlength password rejection before PBKDF2, outbound/proxy/webhook/Namecheap SSRF guards, SS plugin option sanitization, and GitHub release URL pinning.
+- Replaced SVG `innerHTML` QR rendering with non-executable `<img src="data:image/svg+xml,...">`, removed unpinned `unpkg.com` polyfill from GitHub Pages, set `chmod 700` on `cache/` + `umask(0o077)` in `supervisor`, and opened `.acme.lock` with `O_NOFOLLOW` (`0600`).
+
+### Fixed
+- Fixed HTTP/1.1 keep-alive frame desynchronization (`501 Unsupported method ('{}GET')`) when endpoints did not consume a request body by draining optional logout bodies and setting `Connection: close` whenever unread bytes remain.
+- Silenced benign `ConnectionResetError` / `BrokenPipeError` / `ConnectionAbortedError` / `TimeoutError` tracebacks on abrupt client disconnects in `PooledHTTPServer`.
+
+## [v0.8.0] - 2026-12-25
+
+### Highlights
+Added static exit detour chaining, optional public Hysteria2 UDP inbound, and scoped domain routing rules.
+
+### Added
+- Static `socks` / `http` exit nodes (`exit_nodes`) with per-region `detour_exit` chaining in Web Admin and `sing-box` config generation.
+- Optional public **Hysteria2** UDP inbound (`20821`) gated behind an installed TLS certificate, with isolated per-subscription credentials and share links.
+- Custom domain routing rules (`route_rules`) with secret redaction in `/api/config/preview` and selector validation in `/api/proxies/select`.
+
+## [v0.7.0] - 2026-12-25
+
+### Highlights
+Introduced live `clash_api` telemetry, online candidate node switching, and SQLite-backed subscription quota governance.
+
+### Added
+- Loopback-only `clash_api` client (`127.0.0.1:20891`) powering live throughput charts, connection tracking, and per-region delay probing in Web Admin.
+- `top_n` candidate selector groups enabling online node switching without restarting `sing-box`.
+- Built-in `sqlite3` WAL store (`data/metrics.db`) for subscription traffic accounting, `Subscription-Userinfo` headers, expiry dates, monthly traffic caps, and automatic disablement.
+
+## [v0.6.0] - 2026-12-24
+
+### Highlights
+Expanded DNS-01 TLS automation to 8 providers, added SSRF-safe alerting webhooks, smart UA-adaptive subscriptions, and launched the bilingual GitHub Pages site.
+
+### Added
+- Multi-provider DNS-01 registry supporting AliDNS, Cloudflare, Tencent Cloud (TC3), DNSPod, AWS Route53, Huawei Cloud, GoDaddy, and Namecheap.
+- SSRF-safe notification engine (Webhook, Telegram, Bark) with event cooldowns and test delivery in Web Admin.
+- Smart `User-Agent` format auto-detection in `sub_server` (`v2rayN`, Clash/Mihomo, `sing-box`) with LRU caching and `Profile-Title` / `ETag` headers.
+- Public-inbound private-IP blocking and optional CN direct routing templates.
+- Bilingual GitHub Pages homepage (`docs/`) defaulting to English, with automated Pages deployment workflow.
+
+### Performance
+- Concurrent upstream subscription prefetching with URL deduplication (bounded to 4 workers).
+
+## [v0.5.3] - 2026-12-20
+
+### Fixed
+- Hardened authentication concurrency with bounded auth slots and added cross-process `.sync.lock` synchronization.
+- Fixed SOCKS streaming behavior, IPv6 URL formatting, and minor runtime edge cases.
+
+## [v0.5.2] - 2026-12-20
+
+### Security
+- Added progressive per-IP and global login brute-force lockout protection with persistent lockout state and CLI unlock command.
+- Hardened SSRF checks, subscription parsers, redirect handling, log redaction, and container privilege defaults (`cap_drop: ALL`, `no-new-privileges:true`).
+
+## [v0.5.1] - 2026-12-20
+
+### Changed
+- Added the **Luminous Prism Relay** brand icon (`favicon.svg`, `favicon.ico`, `apple-touch-icon.png`).
+- Refined the Web Admin UI with the Teal-Cyan Aurora theme and balanced console layout.
+
+## [v0.5.0] - 2026-12-20
+
+### Highlights
+Major UX and subscription overhaul with isolated multi-subscription exports, opt-in subscription HTTPS, node probing, and backup/restore.
+
+### Added
+- Multi-subscription downstream exports with isolated per-subscription VLESS UUIDs and hot-reloadable registry.
+- Independent opt-in subscription HTTPS toggle (`sub_https`), decoupled from TLS certificate issuance.
+- Node probing, click-to-pick preview modal, admin password change flow, multi-format exports (`v2rayN`, Clash, `sing-box`), backup/restore, and `acme_email` persistence.
+
+### Changed
+- Streamlined console layout with unified 3-zone subscription cards, collapsible disclosures, full-width upstreams table, and full-bleed QR modal.
+
+## [v0.4.0] - 2026-12-20
+
+### Added
+- Opt-in Web Admin Console HTTPS toggle with automatic HTTP-to-HTTPS redirect when certificates are installed.
+
+### Changed
+- Removed redundant `acme` sidecar container, legacy root v2rayN SQLite scripts, duplicate templates, and dead imports/CSS/i18n keys.
+
+## [v0.3.0] - 2026-12-20
+
+### Added
+- In-console AliDNS TLS certificate issuance supporting **Let's Encrypt** (default) and **ZeroSSL**, with automatic renewal before expiry.
+
+### Fixed
+- Installed `coreutils` in the Docker image for nanosecond `SignatureNonce` required by `dns_ali.sh`.
+- Preserved `acme.sh` failure logs with AliDNS API error diagnosis and auto-fallback for placeholder `acme_email` values.
+
+## [v0.2.1] - 2026-12-20
+
+### Changed
+- Added compact GitHub badge and repository links beside the language toggle across the console and login screen.
+
+## [v0.2.0] - 2026-12-20
+
+### Added
+- Full bilingual (`en` / `zh-CN`) support across the Web Admin UI, API errors, and README documentation.
+- GitHub Release version update checker, release workflow, and in-console update dialog.
+- Deep Teal console redesign featuring topology SVG, segmented controls, inline QR codes, sticky save bar, ANSI-stripped log viewer, Setup Mode access host prompt, and mobile UX polish.
+
+### Security & Fixed
+- Hardened `fetcher`, sanitized `sing-box` JSON fields, validated domains, added admin request timeouts and secret redaction.
+- Enforced `[hidden] { display: none !important; }` so the login view hides reliably after authentication.
+
+## [v0.1.0] - 2026-12-20
+
+### Added
+- Initial release of **relay-box** (renamed from initial sing-box relay prototype).
+- Multi-protocol subscription parsing, per-region LAN mixed HTTP/SOCKS5 ports, and single-port public VLESS + Reality inbound.
+- Embedded Python Web Admin UI, Setup Mode recovery, `relay-cli`, and local file denylist / `ADMIN_PORT` collision guards.
+- Multi-arch Docker image publishing (`linux/amd64`, `linux/arm64` on GHCR), GitHub Actions CI, and cross-platform bare-metal deployment (`systemd` / `launchd`).
+
+[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v0.8.1...HEAD
+[v0.8.1]: https://github.com/Alioth1017/relay-box/compare/v0.8.0...v0.8.1
+[v0.8.0]: https://github.com/Alioth1017/relay-box/compare/v0.7.0...v0.8.0
+[v0.7.0]: https://github.com/Alioth1017/relay-box/compare/v0.6.0...v0.7.0
+[v0.6.0]: https://github.com/Alioth1017/relay-box/compare/v0.5.3...v0.6.0
+[v0.5.3]: https://github.com/Alioth1017/relay-box/compare/v0.5.2...v0.5.3
+[v0.5.2]: https://github.com/Alioth1017/relay-box/compare/v0.5.1...v0.5.2
+[v0.5.1]: https://github.com/Alioth1017/relay-box/compare/v0.5.0...v0.5.1
+[v0.5.0]: https://github.com/Alioth1017/relay-box/compare/v0.4.0...v0.5.0
+[v0.4.0]: https://github.com/Alioth1017/relay-box/compare/v0.3.0...v0.4.0
+[v0.3.0]: https://github.com/Alioth1017/relay-box/compare/v0.2.1...v0.3.0
+[v0.2.1]: https://github.com/Alioth1017/relay-box/compare/v0.2.0...v0.2.1
+[v0.2.0]: https://github.com/Alioth1017/relay-box/compare/v0.1.0...v0.2.0
+[v0.1.0]: https://github.com/Alioth1017/relay-box/releases/tag/v0.1.0

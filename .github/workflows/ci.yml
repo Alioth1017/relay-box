@@ -26,7 +26,10 @@ jobs:
           node-version: "20"
 
       - name: Python syntax check
-        run: python3 -m py_compile $(find app tests -name '*.py' | sort)
+        run: python3 -m py_compile $(find app scripts tests -name '*.py' | sort)
+
+      - name: Validate changelog and version sync
+        run: python3 scripts/extract_changelog.py --validate
 
       - name: Shell syntax check
         run: |

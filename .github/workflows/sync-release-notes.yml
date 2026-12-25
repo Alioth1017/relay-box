@@ -1,0 +1,45 @@
+name: Sync Release Notes
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Release tag to update (e.g. v0.8.1) or 'all' for every existing GitHub Release"
+        required: true
+        default: "all"
+        type: string
+
+permissions: {}
+
+jobs:
+  sync-notes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Update GitHub Release notes from CHANGELOG.md
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          if [ "$TARGET" = "all" ]; then
+            TAGS=$(gh release list --limit 100 --json tagName --jq '.[].tagName')
+          else
+            TAGS="$TARGET"
+          fi
+          for tag in $TAGS; do
+            echo "Syncing release notes for $tag..."
+            python3 scripts/extract_changelog.py --version "$tag" --output /tmp/release_notes.md
+            gh release edit "$tag" --title "relay-box $tag" --notes-file /tmp/release_notes.md
+          done
