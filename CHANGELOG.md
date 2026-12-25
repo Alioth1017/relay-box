@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.0.0] - 2026-12-25
+
 ### Added
 - **CI Live-Container E2E Smoke Test (`tests/e2e_smoke.py`)**: Automated isolated container verification covering Setup Mode, DNS-rebinding `Host` (`421`) & `Origin` (`403`) guards, Active Mode healthcheck, `/metrics`, `/sub` gzip/ETag, `/portal`, and HTTP/1.1 keep-alive logout behavior.
 - **Supply-Chain Security**: Enabled Buildx `sbom: true` and `provenance: mode=max` plus advisory Trivy (`HIGH`/`CRITICAL`) vulnerability scanning in `docker-publish.yml`, and added i18n parity + full repo mounts to `ci.yml`.
@@ -163,7 +165,8 @@ Major UX and subscription overhaul with isolated multi-subscription exports, opt
 - Embedded Python Web Admin UI, Setup Mode recovery, `relay-cli`, and local file denylist / `ADMIN_PORT` collision guards.
 - Multi-arch Docker image publishing (`linux/amd64`, `linux/arm64` on GHCR), GitHub Actions CI, and cross-platform bare-metal deployment (`systemd` / `launchd`).
 
-[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v1.0.0...HEAD
+[v1.0.0]: https://github.com/Alioth1017/relay-box/compare/v0.10.0...v1.0.0
 [v0.10.0]: https://github.com/Alioth1017/relay-box/compare/v0.9.0...v0.10.0
 [v0.9.0]: https://github.com/Alioth1017/relay-box/compare/v0.8.1...v0.9.0
 [v0.8.1]: https://github.com/Alioth1017/relay-box/compare/v0.8.0...v0.8.1
