@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.10.0] - 2026-12-25
+
 ### Added
 - **Daily Traffic Trends & Active Connection Audit**: Added `sub_daily_usage` (90-day retention) in `metrics.db`, `GET /api/telemetry/daily`, `GET /api/connections`, and `DELETE /api/connections/<id>` with search and one-click disconnect in the Web Admin console.
 - **Prometheus `/metrics` Endpoint (`app/prometheus_metrics.py`)**: Opt-in, Bearer-token-authenticated Prometheus 0.0.4 exporter covering uptime, active connections, rates, failover health, subscription quota usage, and TLS cert expiry (`GET /api/metrics/config`, `POST /api/metrics/rotate`).
@@ -153,7 +155,8 @@ Major UX and subscription overhaul with isolated multi-subscription exports, opt
 - Embedded Python Web Admin UI, Setup Mode recovery, `relay-cli`, and local file denylist / `ADMIN_PORT` collision guards.
 - Multi-arch Docker image publishing (`linux/amd64`, `linux/arm64` on GHCR), GitHub Actions CI, and cross-platform bare-metal deployment (`systemd` / `launchd`).
 
-[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v0.10.0...HEAD
+[v0.10.0]: https://github.com/Alioth1017/relay-box/compare/v0.9.0...v0.10.0
 [v0.9.0]: https://github.com/Alioth1017/relay-box/compare/v0.8.1...v0.9.0
 [v0.8.1]: https://github.com/Alioth1017/relay-box/compare/v0.8.0...v0.8.1
 [v0.8.0]: https://github.com/Alioth1017/relay-box/compare/v0.7.0...v0.8.0
