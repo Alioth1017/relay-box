@@ -23,6 +23,7 @@ from app.builder import (
     write_secure_file,
 )
 from app.clash_client import get_connections as clash_get_connections
+from app.health_guard import HealthGuard
 from app.notifier import dispatch_event_async
 from app.quota_store import TrafficCollector, enforce_subscription_governance
 from app.settings import (
@@ -595,6 +596,47 @@ def main() -> int:
             if stop_event.wait(timeout=60.0):
                 return
 
+    health_guard = HealthGuard()
+
+    def _failover_loop() -> None:
+        cached_settings_sig: tuple[int, int] | None = None
+        cached_settings: dict[str, Any] | None = None
+        cached_secret_sig: tuple[int, int] | None = None
+        cached_clash_secret = ""
+        clash_secret_path = data_dir / "clash_api.json"
+        if stop_event.wait(timeout=20.0):
+            return
+        while not stop_event.is_set():
+            sleep_sec = 60.0
+            with state_lock:
+                in_setup = bool(state["setup_mode"])
+            if not in_setup:
+                try:
+                    s_sig = _file_sig(settings_path)
+                    if s_sig != cached_settings_sig or cached_settings is None:
+                        from app.settings import load_settings
+
+                        cached_settings = load_settings(settings_path)
+                        cached_settings_sig = s_sig
+                    if cached_settings is not None:
+                        sleep_sec = float(max(15, int(cached_settings.get("failover_interval_seconds", 60) or 60)))
+                        clash_port = int(cached_settings.get("clash_api_port", 0) or 0)
+                        if cached_settings.get("failover_enabled") and clash_port > 0:
+                            c_sig = _file_sig(clash_secret_path)
+                            if c_sig != cached_secret_sig or not cached_clash_secret:
+                                cached_clash_secret = load_or_create_clash_api_secret(data_dir)
+                                cached_secret_sig = _file_sig(clash_secret_path)
+                            health_guard.check_once(
+                                data_dir,
+                                cached_settings,
+                                cached_clash_secret,
+                                log_fn=logger.write,
+                            )
+                except Exception as exc:
+                    logger.write(f"[health_guard] Check error: {exc}")
+            if stop_event.wait(timeout=sleep_sec):
+                return
+
     if admin_enabled:
         admin_server_proc.start()
     if not state["setup_mode"]:
@@ -608,6 +650,8 @@ def main() -> int:
     tls_renew_thread.start()
     telemetry_thread = threading.Thread(target=_telemetry_loop, name="telemetry-loop", daemon=True)
     telemetry_thread.start()
+    failover_thread = threading.Thread(target=_failover_loop, name="failover-loop", daemon=True)
+    failover_thread.start()
 
     try:
         while not stop_event.is_set():

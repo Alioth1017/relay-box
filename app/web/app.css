@@ -2284,6 +2284,110 @@ h5.rn-heading {
   margin: 0.7rem 0;
 }
 
+.input-with-action {
+  display: flex;
+  gap: 0.45rem;
+  align-items: center;
+}
+
+.input-with-action > input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.sni-probe-result {
+  margin-top: 0.4rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs, 0.8rem);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.sni-probe-result.is-ok {
+  border-color: var(--ok, #16a34a);
+  color: var(--ok-text, var(--ok, #15803d));
+}
+
+.sni-probe-result.is-warn {
+  border-color: var(--warn, #d97706);
+  color: var(--warn-text, var(--warn, #b45309));
+}
+
+.sni-probe-result.is-err {
+  border-color: var(--danger, #dc2626);
+  color: var(--danger-text, var(--danger, #b91c1c));
+}
+
+.adv-extra-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 0.45rem;
+  margin-top: 0.45rem;
+}
+
+.rs-chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.6rem;
+  margin-top: 0.45rem;
+  align-items: center;
+}
+
+.rs-chip-label {
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin-right: 0.25rem;
+}
+
+.failover-groups-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.6rem;
+}
+
+.failover-group-card {
+  padding: 0.6rem 0.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.84rem;
+}
+
+.failover-group-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.failover-events-wrap {
+  margin-top: 0.75rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--border);
+}
+
+.failover-events-title {
+  display: block;
+  font-size: 0.82rem;
+  margin-bottom: 0.35rem;
+}
+
+.failover-events-list {
+  margin: 0;
+  padding-left: 1.1rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.failover-events-list li {
+  margin: 0.2rem 0;
+}
+
 .upgrade-cmd-list {
   display: flex;
   flex-direction: column;

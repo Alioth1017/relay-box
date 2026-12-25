@@ -436,3 +436,166 @@ class StaticAssetCache:
         with self._lock:
             self._entries[filename] = (sig, raw, gz, etag)
         return raw, gz, etag
+
+
+_SNI_METADATA_HOSTS = {"metadata.google.internal", "metadata.goog"}
+_SNI_METADATA_IPS = {
+    ipaddress.ip_address("169.254.169.254"),
+    ipaddress.ip_address("169.254.170.2"),
+    ipaddress.ip_address("fd00:ec2::254"),
+}
+_SNI_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _is_forbidden_sni_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    norm = getattr(ip_obj, "ipv4_mapped", None) or ip_obj
+    if norm in _SNI_METADATA_IPS:
+        return True
+    if isinstance(norm, ipaddress.IPv4Address) and norm in _SNI_CGNAT_NET:
+        return True
+    return bool(
+        norm.is_private
+        or norm.is_loopback
+        or norm.is_link_local
+        or norm.is_unspecified
+        or norm.is_reserved
+        or norm.is_multicast
+    )
+
+
+def probe_reality_sni(hostname: str, timeout: float = 5.0) -> dict[str, Any]:
+    """Safely probe a candidate Reality SNI for TLS 1.3, HTTP/2 ALPN, and absence of redirects."""
+    import ssl
+    from app.settings import _validate_hostname
+
+    host = _validate_hostname(str(hostname or "").strip(), "sni")
+    host_lower = host.lower().rstrip(".")
+    if host_lower == "localhost" or host_lower.endswith(".localhost") or host_lower in _SNI_METADATA_HOSTS:
+        raise ValueError("SNI target must not be localhost or a cloud metadata host")
+
+    # Resolve & block SSRF destinations before opening any TCP socket
+    target_ip = ""
+    try:
+        lit_ip = ipaddress.ip_address(host_lower)
+    except ValueError:
+        lit_ip = None
+
+    if lit_ip is not None:
+        if _is_forbidden_sni_ip(lit_ip):
+            raise ValueError("SNI target IP must be a public routable address")
+        target_ip = str(lit_ip)
+    else:
+        try:
+            infos = socket.getaddrinfo(host_lower, 443, type=socket.SOCK_STREAM)
+        except OSError as exc:
+            return {
+                "ok": False,
+                "host": host,
+                "ip": "",
+                "tls_version": "",
+                "tls13": False,
+                "alpn": "",
+                "h2": False,
+                "latency_ms": None,
+                "status_code": None,
+                "redirect_location": "",
+                "warnings": [],
+                "error": f"DNS resolution failed: {exc}",
+            }
+        if not infos:
+            return {
+                "ok": False,
+                "host": host,
+                "ip": "",
+                "tls_version": "",
+                "tls13": False,
+                "alpn": "",
+                "h2": False,
+                "latency_ms": None,
+                "status_code": None,
+                "redirect_location": "",
+                "warnings": [],
+                "error": "DNS returned no records",
+            }
+        for info in infos:
+            cand_addr = str(info[4][0]).split("%", 1)[0]
+            try:
+                resolved_ip = ipaddress.ip_address(cand_addr)
+            except ValueError:
+                continue
+            if _is_forbidden_sni_ip(resolved_ip):
+                raise ValueError(f"SNI target resolves to a forbidden IP address ({cand_addr})")
+            if not target_ip:
+                target_ip = cand_addr
+
+    eff_timeout = max(1.0, min(10.0, float(timeout)))
+    ctx = ssl.create_default_context()
+    ctx.set_alpn_protocols(["h2", "http/1.1"])
+    warnings: list[str] = []
+    tls_version = ""
+    alpn = ""
+    status_code: int | None = None
+    redirect_location = ""
+    t0 = time.monotonic()
+    try:
+        with socket.create_connection((target_ip, 443), timeout=eff_timeout) as raw_sock:
+            with ctx.wrap_socket(raw_sock, server_hostname=host_lower) as tls_sock:
+                latency_ms = int(round((time.monotonic() - t0) * 1000))
+                tls_version = str(tls_sock.version() or "")
+                alpn = str(tls_sock.selected_alpn_protocol() or "")
+                if alpn != "h2":
+                    # Best-effort HEAD check when HTTP/1.1 is negotiated
+                    try:
+                        req = f"HEAD / HTTP/1.1\r\nHost: {host_lower}\r\nConnection: close\r\nUser-Agent: relay-box-probe/1.0\r\n\r\n"
+                        tls_sock.sendall(req.encode("ascii"))
+                        resp_head = tls_sock.recv(2048).decode("iso-8859-1", errors="replace")
+                        lines = resp_head.split("\r\n")
+                        if lines and lines[0].startswith("HTTP/"):
+                            parts = lines[0].split()
+                            if len(parts) >= 2 and parts[1].isdigit():
+                                status_code = int(parts[1])
+                        for line in lines[1:]:
+                            if line.lower().startswith("location:"):
+                                redirect_location = line.split(":", 1)[1].strip()[:256]
+                                break
+                    except OSError:
+                        pass
+    except (ssl.SSLError, OSError) as exc:
+        return {
+            "ok": False,
+            "host": host,
+            "ip": target_ip,
+            "tls_version": "",
+            "tls13": False,
+            "alpn": "",
+            "h2": False,
+            "latency_ms": None,
+            "status_code": None,
+            "redirect_location": "",
+            "warnings": [],
+            "error": str(exc),
+        }
+
+    tls13 = tls_version == "TLSv1.3"
+    h2 = alpn == "h2"
+    if not tls13:
+        warnings.append("no_tls13")
+    if not h2:
+        warnings.append("no_h2")
+    if status_code is not None and 300 <= status_code < 400:
+        warnings.append("redirect")
+
+    return {
+        "ok": tls13 and h2 and not (status_code is not None and 300 <= status_code < 400),
+        "host": host,
+        "ip": target_ip,
+        "tls_version": tls_version,
+        "tls13": tls13,
+        "alpn": alpn,
+        "h2": h2,
+        "latency_ms": latency_ms,
+        "status_code": status_code,
+        "redirect_location": redirect_location,
+        "warnings": warnings,
+        "error": "",
+    }

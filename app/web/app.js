@@ -719,6 +719,57 @@
     } else {
       state.lastTelemetryRegionsJson = nextRegionsJson;
     }
+    renderFailoverPanel(data.failover);
+  }
+
+  function renderFailoverPanel(failover) {
+    const badge = $("#failover-status-badge");
+    const listEl = $("#failover-groups-list");
+    const eventsWrap = $("#failover-events-wrap");
+    const eventsList = $("#failover-events-list");
+    if (!badge || !listEl || !eventsWrap || !eventsList) return;
+    const enabled = Boolean(failover?.enabled);
+    badge.classList.remove("badge-ok", "badge-warn");
+    badge.classList.add(enabled ? "badge-ok" : "badge-warn");
+    badge.textContent = enabled ? t("telemetry.failover_on") : t("telemetry.failover_off");
+
+    const foState = failover?.state || {};
+    const groups = Object.values(foState.groups || {});
+    if (!groups.length) {
+      listEl.innerHTML = `<p class="muted" style="margin:0;">${escapeHtml(t("telemetry.failover_empty"))}</p>`;
+    } else {
+      listEl.innerHTML = groups
+        .map((g) => {
+          const fails = Number(g.consecutive_failures || 0);
+          const delayText = g.last_delay_ms ? `${Number(g.last_delay_ms)}ms` : "--";
+          const statusCls = fails > 0 ? "badge-warn" : "badge-ok";
+          const statusText = fails > 0 ? t("telemetry.failover_fails", { count: fails }) : delayText;
+          return `
+            <div class="failover-group-card">
+              <div class="failover-group-head">
+                <strong class="mono">${escapeHtml(g.group || g.region || "--")}</strong>
+                <span class="badge mono ${statusCls}">${escapeHtml(statusText)}</span>
+              </div>
+              <span class="muted mono">${escapeHtml(g.active_candidate || "--")}</span>
+            </div>`;
+        })
+        .join("");
+    }
+
+    const events = Array.isArray(foState.recent_events) ? foState.recent_events : [];
+    if (!events.length) {
+      eventsWrap.hidden = true;
+      eventsList.innerHTML = "";
+    } else {
+      eventsWrap.hidden = false;
+      eventsList.innerHTML = events
+        .slice(0, 6)
+        .map(
+          (ev) =>
+            `<li class="mono">${escapeHtml(ev.ts || "")} · ${escapeHtml(ev.group || ev.region || "")}: ${escapeHtml(ev.from_candidate || "")} → ${escapeHtml(ev.to_candidate || "")} (${escapeHtml(String(ev.delay_ms ?? "--"))}ms)</li>`
+        )
+        .join("");
+    }
   }
 
   function loadTelemetry() {
@@ -792,6 +843,7 @@
       try {
         const data = await api("/api/settings");
         state.settings = structuredClone(data.settings);
+        state.builtinRuleSets = Array.isArray(data.builtin_rule_sets) ? data.builtin_rule_sets : [];
         state.loaded.settings = true;
         state.originalPorts = {
           public_vless_port: state.settings.public_vless_port,
@@ -968,9 +1020,22 @@
     $("#g-hy2-up").value = s.public_hy2_up_mbps ?? 100;
     $("#g-hy2-down").value = s.public_hy2_down_mbps ?? 100;
     $("#g-hy2-masquerade").value = s.public_hy2_masquerade || "";
+    $("#g-ws-enabled").checked = Boolean(s.public_ws_enabled);
+    $("#g-ws-mode").value = s.public_ws_mode === "reverse_proxy" ? "reverse_proxy" : "tls";
+    $("#g-ws-port").value = s.public_ws_port ?? 20822;
+    $("#g-ws-path").value = s.public_ws_path || "/ws";
+    $("#g-ws-host").value = s.public_ws_host || "";
+    $("#g-ws-public-port").value = s.public_ws_public_port ?? 443;
+    const wsPubPortField = $("#g-ws-pub-port-field");
+    if (wsPubPortField) wsPubPortField.hidden = $("#g-ws-mode").value !== "reverse_proxy";
+    $("#g-failover-enabled").checked = Boolean(s.failover_enabled);
+    $("#g-failover-interval").value = s.failover_interval_seconds ?? 60;
+    $("#g-failover-threshold").value = s.failover_threshold ?? 3;
+    $("#g-failover-timeout").value = s.failover_timeout_ms ?? 5000;
     $("#g-default-exclude").value = s.default_exclude_regex ?? DEFAULT_EXCLUDE_REGEX;
     renderExitNodes();
     renderRouteRules();
+    renderRuleSets();
     $("#global-port-warn").hidden = true;
   }
 
@@ -1005,8 +1070,19 @@
     s.public_hy2_up_mbps = Number($("#g-hy2-up").value) || 100;
     s.public_hy2_down_mbps = Number($("#g-hy2-down").value) || 100;
     s.public_hy2_masquerade = $("#g-hy2-masquerade").value.trim();
+    s.public_ws_enabled = $("#g-ws-enabled").checked;
+    s.public_ws_mode = $("#g-ws-mode").value === "reverse_proxy" ? "reverse_proxy" : "tls";
+    s.public_ws_port = Number($("#g-ws-port").value) || 20822;
+    s.public_ws_path = $("#g-ws-path").value.trim() || "/ws";
+    s.public_ws_host = $("#g-ws-host").value.trim();
+    s.public_ws_public_port = Number($("#g-ws-public-port").value) || 443;
+    s.failover_enabled = $("#g-failover-enabled").checked;
+    s.failover_interval_seconds = Number($("#g-failover-interval").value) || 60;
+    s.failover_threshold = Number($("#g-failover-threshold").value) || 3;
+    s.failover_timeout_ms = Number($("#g-failover-timeout").value) || 5000;
     s.default_exclude_regex = $("#g-default-exclude").value;
     s.exit_nodes = Array.isArray(state.settings?.exit_nodes) ? state.settings.exit_nodes : [];
+    s.rule_sets = Array.isArray(state.settings?.rule_sets) ? state.settings.rule_sets : [];
     s.route_rules = Array.isArray(state.settings?.route_rules) ? state.settings.route_rules : [];
     return s;
   }
@@ -1661,21 +1737,97 @@
       return;
     }
     listEl.innerHTML = exits
-      .map(
-        (ex, idx) => `
+      .map((ex, idx) => {
+        const etype = ["socks", "http", "wireguard", "uri"].includes(ex.type) ? ex.type : "socks";
+        let detailHtml = "";
+        if (etype === "wireguard") {
+          const localVal = Array.isArray(ex.local_address) ? ex.local_address.join(", ") : ex.local_address || "";
+          const resVal = Array.isArray(ex.reserved) ? ex.reserved.join(",") : ex.reserved || "";
+          detailHtml = `
+          <div class="adv-extra-grid">
+            <input type="text" class="input-sm mono" data-exit-field="server" data-idx="${idx}" value="${escapeHtml(ex.server || "")}" placeholder="engage.cloudflareclient.com">
+            <input type="number" class="input-sm mono" min="1" max="65535" data-exit-field="server_port" data-idx="${idx}" value="${escapeHtml(ex.server_port || 2408)}">
+            <input type="text" class="input-sm mono" data-exit-field="local_address" data-idx="${idx}" value="${escapeHtml(localVal)}" placeholder="${escapeHtml(t("exit.local_address"))}">
+            <input type="number" class="input-sm mono" min="576" max="1500" data-exit-field="mtu" data-idx="${idx}" value="${escapeHtml(ex.mtu || 1280)}" placeholder="${escapeHtml(t("exit.mtu"))}">
+            <input type="password" class="input-sm mono" data-exit-field="private_key" data-idx="${idx}" value="${escapeHtml(ex.private_key || "")}" placeholder="${escapeHtml(t("exit.private_key"))}">
+            <input type="text" class="input-sm mono" data-exit-field="peer_public_key" data-idx="${idx}" value="${escapeHtml(ex.peer_public_key || "")}" placeholder="${escapeHtml(t("exit.peer_public_key"))}">
+            <input type="password" class="input-sm mono" data-exit-field="pre_shared_key" data-idx="${idx}" value="${escapeHtml(ex.pre_shared_key || "")}" placeholder="${escapeHtml(t("exit.pre_shared_key"))}">
+            <input type="text" class="input-sm mono" data-exit-field="reserved" data-idx="${idx}" value="${escapeHtml(resVal)}" placeholder="${escapeHtml(t("exit.reserved"))}">
+          </div>`;
+        } else if (etype === "uri") {
+          detailHtml = `
+          <div class="adv-extra-grid">
+            <input type="text" class="input-sm mono" data-exit-field="uri" data-idx="${idx}" value="${escapeHtml(ex.uri || "")}" placeholder="${escapeHtml(t("exit.uri_placeholder"))}">
+          </div>`;
+        } else {
+          detailHtml = `
+          <div class="adv-extra-grid">
+            <input type="text" class="input-sm mono" data-exit-field="server" data-idx="${idx}" value="${escapeHtml(ex.server || "")}" placeholder="203.0.113.10">
+            <input type="number" class="input-sm mono" min="1" max="65535" data-exit-field="server_port" data-idx="${idx}" value="${escapeHtml(ex.server_port || 1080)}">
+            <input type="text" class="input-sm mono" data-exit-field="username" data-idx="${idx}" value="${escapeHtml(ex.username || "")}" placeholder="user">
+            <input type="password" class="input-sm mono" data-exit-field="password" data-idx="${idx}" value="${escapeHtml(ex.password || "")}" placeholder="pass">
+          </div>`;
+        }
+        return `
       <div class="adv-item-row" data-exit-idx="${idx}">
         <div class="adv-item-grid">
           <input type="text" class="input-sm mono" data-exit-field="id" data-idx="${idx}" value="${escapeHtml(ex.id || "")}" placeholder="res-us">
           <input type="text" class="input-sm" data-exit-field="remark" data-idx="${idx}" value="${escapeHtml(ex.remark || "")}" placeholder="US Residential">
           <select class="input-sm mono" data-exit-field="type" data-idx="${idx}">
-            <option value="socks"${ex.type === "socks" ? " selected" : ""}>socks</option>
-            <option value="http"${ex.type === "http" ? " selected" : ""}>http</option>
+            <option value="socks"${etype === "socks" ? " selected" : ""}>socks</option>
+            <option value="http"${etype === "http" ? " selected" : ""}>http</option>
+            <option value="wireguard"${etype === "wireguard" ? " selected" : ""}>${escapeHtml(t("exit.type_wireguard"))}</option>
+            <option value="uri"${etype === "uri" ? " selected" : ""}>${escapeHtml(t("exit.type_uri"))}</option>
           </select>
-          <input type="text" class="input-sm mono" data-exit-field="server" data-idx="${idx}" value="${escapeHtml(ex.server || "")}" placeholder="203.0.113.10">
-          <input type="number" class="input-sm mono" min="1" max="65535" data-exit-field="server_port" data-idx="${idx}" value="${escapeHtml(ex.server_port || 1080)}">
-          <input type="text" class="input-sm mono" data-exit-field="username" data-idx="${idx}" value="${escapeHtml(ex.username || "")}" placeholder="user">
-          <input type="password" class="input-sm mono" data-exit-field="password" data-idx="${idx}" value="${escapeHtml(ex.password || "")}" placeholder="pass">
           <button type="button" class="btn btn-danger-outline btn-sm" data-remove-exit="${idx}">${escapeHtml(t("exit.remove"))}</button>
+        </div>
+        ${detailHtml}
+      </div>`;
+      })
+      .join("");
+  }
+
+  function getAvailableRuleSets() {
+    const builtins = Array.isArray(state.builtinRuleSets) ? state.builtinRuleSets : [];
+    const custom = Array.isArray(state.settings?.rule_sets) ? state.settings.rule_sets : [];
+    return [
+      ...builtins.map((rs) => ({
+        id: rs.id,
+        label: state.lang === "en" ? rs.name_en || rs.id : rs.name_zh || rs.id,
+      })),
+      ...custom.filter((rs) => rs.id).map((rs) => ({
+        id: rs.id,
+        label: rs.name || rs.id,
+      })),
+    ];
+  }
+
+  function renderRuleSets() {
+    const listEl = $("#rule-sets-list");
+    if (!listEl) return;
+    const ruleSets = Array.isArray(state.settings?.rule_sets) ? state.settings.rule_sets : [];
+    const regionTags = (state.settings?.regions || []).map((r) => r.tag).filter(Boolean);
+    const detours = ["auto", "direct", ...regionTags];
+    if (!ruleSets.length) {
+      listEl.innerHTML = `<p class="muted" style="margin:0.35rem 0 0;">${escapeHtml(t("rules.custom_rs_empty"))}</p>`;
+      return;
+    }
+    listEl.innerHTML = ruleSets
+      .map(
+        (rs, idx) => `
+      <div class="adv-item-row" data-rs-idx="${idx}">
+        <div class="adv-extra-grid">
+          <input type="text" class="input-sm mono" data-rs-field="id" data-idx="${idx}" value="${escapeHtml(rs.id || "")}" placeholder="my-rules">
+          <input type="text" class="input-sm" data-rs-field="name" data-idx="${idx}" value="${escapeHtml(rs.name || "")}" placeholder="Custom List">
+          <input type="text" class="input-sm mono" data-rs-field="url" data-idx="${idx}" value="${escapeHtml(rs.url || "")}" placeholder="https://example.com/list.srs">
+          <select class="input-sm mono" data-rs-field="format" data-idx="${idx}">
+            <option value="binary"${rs.format !== "source" ? " selected" : ""}>binary (.srs)</option>
+            <option value="source"${rs.format === "source" ? " selected" : ""}>source (.json)</option>
+          </select>
+          <select class="input-sm mono" data-rs-field="download_detour" data-idx="${idx}">
+            ${detours.map((d) => `<option value="${escapeHtml(d)}"${(rs.download_detour || "auto") === d ? " selected" : ""}>${escapeHtml(d)}</option>`).join("")}
+          </select>
+          <button type="button" class="btn btn-danger-outline btn-sm" data-remove-rs="${idx}">${escapeHtml(t("rules.custom_rs_remove"))}</button>
         </div>
       </div>`
       )
@@ -1688,27 +1840,38 @@
     if (!listEl) return;
     const rules = Array.isArray(state.settings?.route_rules) ? state.settings.route_rules : [];
     const regionTags = (state.settings?.regions || []).map((r) => r.tag).filter(Boolean);
-    const outbounds = ["auto", "direct", ...regionTags];
+    const outbounds = ["auto", "direct", "block", ...regionTags];
+    const allRuleSets = getAvailableRuleSets();
     if (countEl) countEl.textContent = String(rules.length);
     if (!rules.length) {
       listEl.innerHTML = `<p class="muted" style="margin:0.5rem 0 0;">${escapeHtml(t("rules.empty"))}</p>`;
       return;
     }
     listEl.innerHTML = rules
-      .map(
-        (rule, idx) => `
+      .map((rule, idx) => {
+        const selectedSets = new Set(Array.isArray(rule.rule_sets) ? rule.rule_sets : []);
+        const rsHtml = allRuleSets.length
+          ? `<div class="rs-chip-group"><span class="rs-chip-label">${escapeHtml(t("rules.rule_sets_label"))}:</span>${allRuleSets
+              .map(
+                (rs) =>
+                  `<label class="checkbox-inline"><input type="checkbox" data-rule-rs="${escapeHtml(rs.id)}" data-idx="${idx}" ${selectedSets.has(rs.id) ? "checked" : ""}><span>${escapeHtml(rs.label)}</span></label>`
+              )
+              .join("")}</div>`
+          : "";
+        return `
       <div class="adv-item-row" data-rule-idx="${idx}">
         <div class="adv-rule-grid">
           <label class="checkbox-inline"><input type="checkbox" data-rule-field="enabled" data-idx="${idx}" ${rule.enabled !== false ? "checked" : ""}><span>${escapeHtml(t("rules.enable"))}</span></label>
           <input type="text" class="input-sm" data-rule-field="name" data-idx="${idx}" value="${escapeHtml(rule.name || "")}" placeholder="AI Services">
           <select class="input-sm mono" data-rule-field="outbound" data-idx="${idx}">
-            ${outbounds.map((ob) => `<option value="${escapeHtml(ob)}"${rule.outbound === ob ? " selected" : ""}>${escapeHtml(ob)}</option>`).join("")}
+            ${outbounds.map((ob) => `<option value="${escapeHtml(ob)}"${rule.outbound === ob ? " selected" : ""}>${escapeHtml(ob === "block" ? t("rules.block_option") : ob)}</option>`).join("")}
           </select>
           <input type="text" class="input-sm mono" data-rule-field="domains" data-idx="${idx}" value="${escapeHtml((rule.domains || []).join(", "))}" placeholder="${escapeHtml(t("rules.domains_placeholder"))}">
           <button type="button" class="btn btn-danger-outline btn-sm" data-remove-rule="${idx}">${escapeHtml(t("rules.remove"))}</button>
         </div>
-      </div>`
-      )
+        ${rsHtml}
+      </div>`;
+      })
       .join("");
   }
 
@@ -1726,7 +1889,7 @@
     if (privHint) privHint.hidden = !cfg.allow_private_webhook;
 
     const ev = cfg.events || {};
-    for (const k of ["sync_fallback", "sync_failed", "cert_expiring", "cert_renew_failed", "admin_lockout", "sub_governance", "update_available"]) {
+    for (const k of ["sync_fallback", "sync_failed", "cert_expiring", "cert_renew_failed", "admin_lockout", "sub_governance", "node_failover", "update_available"]) {
       const box = $(`#notify-ev-${k}`);
       if (box) box.checked = Boolean(ev[k]);
     }
@@ -2106,6 +2269,65 @@
     $("#btn-run-doctor").addEventListener("click", runDoctor);
     $("#btn-refresh-status").addEventListener("click", loadStatus);
     $("#btn-refresh-telemetry").addEventListener("click", loadTelemetry);
+    $("#btn-failover-check").addEventListener("click", async () => {
+      const btn = $("#btn-failover-check");
+      btn.disabled = true;
+      try {
+        await api("/api/failover/check", { method: "POST", body: JSON.stringify({}) });
+        await loadTelemetry();
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    $("#g-ws-mode").addEventListener("change", () => {
+      const field = $("#g-ws-pub-port-field");
+      if (field) field.hidden = $("#g-ws-mode").value !== "reverse_proxy";
+      setGlobalDirty(true);
+    });
+    $("#btn-probe-sni").addEventListener("click", async () => {
+      const sni = $("#g-sni").value.trim();
+      const box = $("#sni-probe-result");
+      const btn = $("#btn-probe-sni");
+      if (!sni || !box) return;
+      btn.disabled = true;
+      box.hidden = false;
+      box.className = "sni-probe-result";
+      box.textContent = t("global.sni_probing");
+      try {
+        const res = await api("/api/probe/sni", { method: "POST", body: JSON.stringify({ sni }) });
+        if (res.error) {
+          box.className = "sni-probe-result is-err";
+          box.textContent = t("global.sni_fail", { error: res.error });
+        } else if (res.ok) {
+          box.className = "sni-probe-result is-ok";
+          box.textContent = t("global.sni_ok", {
+            host: res.host,
+            ip: res.ip || "--",
+            tls: res.tls_version || "--",
+            alpn: res.alpn || "--",
+            ms: res.latency_ms ?? "--",
+          });
+        } else {
+          const warnLabels = (res.warnings || []).map((w) => t(`global.sni_warn_${w}`)).join(", ");
+          box.className = "sni-probe-result is-warn";
+          box.textContent = t("global.sni_warn", {
+            host: res.host,
+            ip: res.ip || "--",
+            tls: res.tls_version || "--",
+            alpn: res.alpn || "--",
+            ms: res.latency_ms ?? "--",
+            warns: warnLabels || "--",
+          });
+        }
+      } catch (err) {
+        box.className = "sni-probe-result is-err";
+        box.textContent = t("global.sni_fail", { error: err.message });
+      } finally {
+        btn.disabled = false;
+      }
+    });
 
     // Exit nodes & smart domain routing rules
     $("#btn-add-exit-node").addEventListener("click", () => {
@@ -2133,8 +2355,28 @@
       const idx = Number(el.dataset.idx);
       const ex = state.settings.exit_nodes[idx];
       if (!ex) return;
-      ex[field] = field === "server_port" ? Number(el.value) : el.value;
+      if (field === "server_port" || field === "mtu") {
+        ex[field] = Number(el.value);
+      } else if (field === "local_address") {
+        ex[field] = el.value.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+      } else if (field === "reserved") {
+        ex[field] = el.value.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean).map(Number);
+      } else {
+        ex[field] = el.value;
+      }
       setGlobalDirty(true);
+    });
+    $("#exit-nodes-list").addEventListener("change", (e) => {
+      const el = e.target;
+      if (el.dataset?.exitField !== "type" || !state.settings?.exit_nodes) return;
+      const idx = Number(el.dataset.idx);
+      const ex = state.settings.exit_nodes[idx];
+      if (!ex) return;
+      ex.type = el.value;
+      if (el.value === "wireguard" && !ex.server_port) ex.server_port = 2408;
+      if (el.value === "wireguard" && !ex.mtu) ex.mtu = 1280;
+      setGlobalDirty(true);
+      renderExitNodes();
     });
     $("#exit-nodes-list").addEventListener("click", (e) => {
       const btn = e.target.closest("button[data-remove-exit]");
@@ -2186,8 +2428,74 @@
       else rule[field] = el.value;
       setGlobalDirty(true);
     });
+    $("#btn-add-rule-set").addEventListener("click", () => {
+      if (!state.settings) return;
+      if (!Array.isArray(state.settings.rule_sets)) state.settings.rule_sets = [];
+      let n = state.settings.rule_sets.length + 1;
+      const used = new Set(state.settings.rule_sets.map((rs) => rs.id));
+      while (used.has(`custom-rs-${n}`)) n += 1;
+      state.settings.rule_sets.push({
+        id: `custom-rs-${n}`,
+        name: `Custom RS ${n}`,
+        url: "",
+        format: "binary",
+        update_interval: "24h",
+        download_detour: "auto",
+      });
+      setGlobalDirty(true);
+      renderRuleSets();
+      renderRouteRules();
+    });
+    $("#rule-sets-list").addEventListener("input", (e) => {
+      const el = e.target;
+      const field = el.dataset?.rsField;
+      if (!field || !state.settings?.rule_sets) return;
+      const rs = state.settings.rule_sets[Number(el.dataset.idx)];
+      if (!rs) return;
+      rs[field] = el.value;
+      setGlobalDirty(true);
+    });
+    $("#rule-sets-list").addEventListener("change", (e) => {
+      const el = e.target;
+      const field = el.dataset?.rsField;
+      if (!field || !state.settings?.rule_sets) return;
+      const rs = state.settings.rule_sets[Number(el.dataset.idx)];
+      if (!rs) return;
+      rs[field] = el.value;
+      setGlobalDirty(true);
+      if (field === "id" || field === "name") renderRouteRules();
+    });
+    $("#rule-sets-list").addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-remove-rs]");
+      if (!btn || !state.settings?.rule_sets) return;
+      const idx = Number(btn.dataset.removeRs);
+      const removed = state.settings.rule_sets[idx];
+      state.settings.rule_sets.splice(idx, 1);
+      if (removed?.id && Array.isArray(state.settings.route_rules)) {
+        state.settings.route_rules.forEach((r) => {
+          if (Array.isArray(r.rule_sets)) {
+            r.rule_sets = r.rule_sets.filter((id) => id !== removed.id);
+          }
+        });
+      }
+      setGlobalDirty(true);
+      renderRuleSets();
+      renderRouteRules();
+    });
+
     $("#route-rules-list").addEventListener("change", (e) => {
       const el = e.target;
+      const rsId = el.dataset?.ruleRs;
+      if (rsId && state.settings?.route_rules) {
+        const rule = state.settings.route_rules[Number(el.dataset.idx)];
+        if (!rule) return;
+        const set = new Set(Array.isArray(rule.rule_sets) ? rule.rule_sets : []);
+        if (el.checked) set.add(rsId);
+        else set.delete(rsId);
+        rule.rule_sets = Array.from(set);
+        setGlobalDirty(true);
+        return;
+      }
       const field = el.dataset?.ruleField;
       if (!field || !state.settings?.route_rules) return;
       const idx = Number(el.dataset.idx);
@@ -2916,6 +3224,7 @@
             cert_renew_failed: $("#notify-ev-cert_renew_failed").checked,
             admin_lockout: $("#notify-ev-admin_lockout").checked,
             sub_governance: $("#notify-ev-sub_governance").checked,
+            node_failover: $("#notify-ev-node_failover").checked,
             update_available: $("#notify-ev-update_available").checked,
           },
           channels: {

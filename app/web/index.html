@@ -263,6 +263,21 @@
             </div>
           </div>
 
+          <div class="panel failover-panel" id="failover-panel">
+            <div class="panel-head">
+              <div class="panel-head-title">
+                <h2 data-i18n="telemetry.failover_title">自动故障转移状态</h2>
+                <span id="failover-status-badge" class="badge badge-warn" data-i18n="telemetry.failover_off">未启用</span>
+              </div>
+              <button type="button" id="btn-failover-check" class="btn btn-secondary btn-sm" data-i18n="telemetry.failover_check">立即巡检</button>
+            </div>
+            <div id="failover-groups-list" class="failover-groups-list"></div>
+            <div id="failover-events-wrap" class="failover-events-wrap" hidden>
+              <strong class="failover-events-title" data-i18n="telemetry.failover_events_title">近期切换记录</strong>
+              <ul id="failover-events-list" class="failover-events-list"></ul>
+            </div>
+          </div>
+
           <div class="panel dashboard-upstreams-panel">
             <div class="panel-head">
               <div class="panel-head-title">
@@ -430,7 +445,11 @@
               </div>
               <div class="field">
                 <label for="g-sni" data-i18n="global.sni">Reality 伪装 SNI</label>
-                <input id="g-sni" type="text" required placeholder="www.apple.com" data-error="g-sni-err">
+                <div class="input-with-action">
+                  <input id="g-sni" type="text" required placeholder="www.apple.com" data-error="g-sni-err">
+                  <button type="button" id="btn-probe-sni" class="btn btn-secondary btn-sm" data-i18n="global.sni_probe">自检</button>
+                </div>
+                <div id="sni-probe-result" class="sni-probe-result" hidden></div>
                 <div id="g-sni-err" class="error-msg" data-i18n="global.sni_err">请填写 Reality SNI。</div>
               </div>
               <div class="field">
@@ -518,6 +537,55 @@
                 <div class="field">
                   <label for="g-hy2-masquerade" data-i18n="global.hy2_masquerade">伪装目标 URL（可选 HTTPS）</label>
                   <input id="g-hy2-masquerade" type="text" class="mono" placeholder="https://www.apple.com">
+                </div>
+                <div class="field span-2">
+                  <label class="checkbox-inline">
+                    <input id="g-ws-enabled" type="checkbox">
+                    <span data-i18n="global.ws_enabled">启用可选 VLESS + WS 公网入站（CDN 友好）</span>
+                  </label>
+                  <span class="hint" data-i18n="global.ws_hint">独立 TLS 模式需先安装有效证书；反代模式仅监听 127.0.0.1，交给 Nginx/Caddy/Cloudflare 终结 TLS。</span>
+                </div>
+                <div class="field">
+                  <label for="g-ws-mode" data-i18n="global.ws_mode">WS 接入模式</label>
+                  <select id="g-ws-mode">
+                    <option value="tls" data-i18n="global.ws_mode_tls">独立 TLS 端口</option>
+                    <option value="reverse_proxy" data-i18n="global.ws_mode_proxy">反向代理（仅本机明文）</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="g-ws-port" data-i18n="global.ws_port">WS 监听端口</label>
+                  <input id="g-ws-port" type="number" min="1" max="65535" value="20822" class="mono">
+                </div>
+                <div class="field">
+                  <label for="g-ws-path" data-i18n="global.ws_path">WS 路径</label>
+                  <input id="g-ws-path" type="text" value="/ws" placeholder="/ws" class="mono">
+                </div>
+                <div class="field" id="g-ws-host-field">
+                  <label for="g-ws-host" data-i18n="global.ws_host">WS 外部域名（可选）</label>
+                  <input id="g-ws-host" type="text" placeholder="cdn.example.com" class="mono">
+                </div>
+                <div class="field" id="g-ws-pub-port-field">
+                  <label for="g-ws-public-port" data-i18n="global.ws_public_port">WS 外部端口（反代导出用）</label>
+                  <input id="g-ws-public-port" type="number" min="1" max="65535" value="443" class="mono">
+                </div>
+                <div class="field span-2">
+                  <label class="checkbox-inline">
+                    <input id="g-failover-enabled" type="checkbox">
+                    <span data-i18n="global.failover_enabled">启用上游节点自动故障转移（Auto-Failover）</span>
+                  </label>
+                  <span class="hint" data-i18n="global.failover_hint">对 top_n > 1 的地区定时探活，连续失败后切到最快健康候选节点并保持稳定（不来回抖动回切）。</span>
+                </div>
+                <div class="field">
+                  <label for="g-failover-interval" data-i18n="global.failover_interval">巡检间隔（秒）</label>
+                  <input id="g-failover-interval" type="number" min="15" max="3600" value="60" class="mono">
+                </div>
+                <div class="field">
+                  <label for="g-failover-threshold" data-i18n="global.failover_threshold">连续失败阈值（次）</label>
+                  <input id="g-failover-threshold" type="number" min="1" max="10" value="3" class="mono">
+                </div>
+                <div class="field">
+                  <label for="g-failover-timeout" data-i18n="global.failover_timeout">探活超时（毫秒）</label>
+                  <input id="g-failover-timeout" type="number" min="500" max="15000" value="5000" class="mono">
                 </div>
                 <div class="field span-2">
                   <label for="g-default-exclude" data-i18n="global.default_exclude">默认排除节点正则</label>
@@ -611,6 +679,11 @@
                 </div>
               </div>
               <div id="route-rules-list" class="adv-item-list"></div>
+              <div class="adv-sub-head" style="margin-top:0.85rem;">
+                <strong class="notify-section-title" style="margin:0;" data-i18n="rules.custom_rs_title">自定义远程规则集（HTTPS .srs / .json）</strong>
+                <button type="button" id="btn-add-rule-set" class="btn btn-ghost btn-sm" data-i18n="rules.custom_rs_add">+ 新增规则集</button>
+              </div>
+              <div id="rule-sets-list" class="adv-item-list"></div>
             </div>
           </details>
 
@@ -642,6 +715,7 @@
                   <label class="checkbox-inline"><input id="notify-ev-cert_renew_failed" type="checkbox"><span data-i18n="notify.ev_cert_renew_failed">证书自动续期失败</span></label>
                   <label class="checkbox-inline"><input id="notify-ev-admin_lockout" type="checkbox"><span data-i18n="notify.ev_admin_lockout">后台触发防爆破锁定</span></label>
                   <label class="checkbox-inline"><input id="notify-ev-sub_governance" type="checkbox"><span data-i18n="notify.ev_sub_governance">自定义订阅到期/超额暂停</span></label>
+                  <label class="checkbox-inline"><input id="notify-ev-node_failover" type="checkbox"><span data-i18n="notify.ev_node_failover">节点自动故障转移</span></label>
                   <label class="checkbox-inline"><input id="notify-ev-update_available" type="checkbox"><span data-i18n="notify.ev_update_available">检测到新版本</span></label>
                 </div>
               </div>

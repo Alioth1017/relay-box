@@ -30,6 +30,7 @@ from app.settings import format_url_host, load_settings
 
 PUBLIC_INBOUND_TAG = "in-vless-public"
 PUBLIC_HY2_INBOUND_TAG = "in-hy2-public"
+PUBLIC_WS_INBOUND_TAG = "in-vless-ws-public"
 SUB_ID_RE = re.compile(r"^sub_[a-f0-9]{8}$")
 _TOKEN_ALPHABET = string.ascii_letters + string.digits
 SYNC_LOCK_FILENAME = ".sync.lock"
@@ -493,9 +494,15 @@ def build_config(
     lan_listen = str(settings.get("lan_listen") or "0.0.0.0").strip() or "0.0.0.0"
     auto_inbound_tag = "in-auto"
     hy2_enabled = bool(settings.get("public_hy2_enabled", False))
+    ws_enabled = bool(settings.get("public_ws_enabled", False))
+    ws_mode = str(settings.get("public_ws_mode") or "tls").strip().lower()
+    ws_path = str(settings.get("public_ws_path") or "/ws").strip()
+    ws_port = int(settings.get("public_ws_port", 20822))
     public_inbounds = [PUBLIC_INBOUND_TAG]
     if hy2_enabled:
         public_inbounds.append(PUBLIC_HY2_INBOUND_TAG)
+    if ws_enabled:
+        public_inbounds.append(PUBLIC_WS_INBOUND_TAG)
 
     inbounds: list[dict[str, Any]] = [
         {
@@ -508,6 +515,7 @@ def build_config(
         }
     ]
     outbounds: list[dict[str, Any]] = []
+    endpoints: list[dict[str, Any]] = []
     route_rules: list[dict[str, Any]] = [
         {"action": "sniff", "timeout": "300ms"},
         {"inbound": list(public_inbounds), "ip_is_private": True, "action": "reject"},
@@ -567,20 +575,54 @@ def build_config(
             outbounds.append(outbound)
 
         if exit_spec is not None:
-            exit_ob: dict[str, Any] = {
-                "type": str(exit_spec["type"]),
-                "tag": tag,
-                "server": str(exit_spec["server"]),
-                "server_port": int(exit_spec["server_port"]),
-                "detour": hop_tag,
-            }
-            if exit_spec.get("username"):
-                exit_ob["username"] = str(exit_spec["username"])
-            if exit_spec.get("password"):
-                exit_ob["password"] = str(exit_spec["password"])
-            if exit_spec["type"] == "http" and exit_spec.get("tls"):
-                exit_ob["tls"] = {"enabled": True}
-            outbounds.append(exit_ob)
+            e_type = str(exit_spec["type"]).lower()
+            if e_type == "wireguard":
+                peer_doc: dict[str, Any] = {
+                    "address": str(exit_spec["server"]),
+                    "port": int(exit_spec["server_port"]),
+                    "public_key": str(exit_spec["peer_public_key"]),
+                    "allowed_ips": ["0.0.0.0/0", "::/0"],
+                }
+                if exit_spec.get("pre_shared_key"):
+                    peer_doc["pre_shared_key"] = str(exit_spec["pre_shared_key"])
+                if exit_spec.get("reserved"):
+                    peer_doc["reserved"] = [int(x) for x in exit_spec["reserved"]]
+                endpoints.append(
+                    {
+                        "type": "wireguard",
+                        "tag": tag,
+                        "address": list(exit_spec["local_address"]),
+                        "private_key": str(exit_spec["private_key"]),
+                        "mtu": int(exit_spec.get("mtu", 1280)),
+                        "detour": hop_tag,
+                        "peers": [peer_doc],
+                    }
+                )
+            elif e_type == "uri":
+                parsed_exit_nodes = parse_subscription(str(exit_spec["uri"]))
+                if len(parsed_exit_nodes) != 1:
+                    raise ValueError(
+                        f"exit_node {exit_spec['id']!r} URI must parse to exactly 1 proxy node"
+                    )
+                exit_ob = copy.deepcopy(parsed_exit_nodes[0].outbound)
+                exit_ob["tag"] = tag
+                exit_ob["detour"] = hop_tag
+                outbounds.append(exit_ob)
+            else:
+                exit_ob = {
+                    "type": e_type,
+                    "tag": tag,
+                    "server": str(exit_spec["server"]),
+                    "server_port": int(exit_spec["server_port"]),
+                    "detour": hop_tag,
+                }
+                if exit_spec.get("username"):
+                    exit_ob["username"] = str(exit_spec["username"])
+                if exit_spec.get("password"):
+                    exit_ob["password"] = str(exit_spec["password"])
+                if e_type == "http" and exit_spec.get("tls"):
+                    exit_ob["tls"] = {"enabled": True}
+                outbounds.append(exit_ob)
 
         route_rules.append({"inbound": [inbound_tag], "outbound": tag})
 
@@ -595,6 +637,13 @@ def build_config(
             "name": name,
             "uuid": str(public_users_map[name]),
             "flow": "xtls-rprx-vision",
+        }
+        for name in user_order
+    ]
+    vless_ws_users: list[dict[str, str]] = [
+        {
+            "name": name,
+            "uuid": str(public_users_map[name]),
         }
         for name in user_order
     ]
@@ -637,6 +686,7 @@ def build_config(
                         "flow": "xtls-rprx-vision",
                     }
                 )
+                vless_ws_users.append({"name": auth_name, "uuid": uid})
             hy2_pw = str(sub_hy2.get(target) or "")
             if hy2_enabled and hy2_pw:
                 hy2_users_list.append({"name": auth_name, "password": hy2_pw})
@@ -698,6 +748,43 @@ def build_config(
             hy2_inbound["masquerade"] = masquerade
         inbounds.append(hy2_inbound)
 
+    if ws_enabled:
+        ws_inbound: dict[str, Any] = {
+            "type": "vless",
+            "tag": PUBLIC_WS_INBOUND_TAG,
+            "listen": "0.0.0.0" if ws_mode == "tls" else "127.0.0.1",
+            "listen_port": ws_port,
+            "reuse_addr": True,
+            "users": vless_ws_users,
+            "transport": {
+                "type": "ws",
+                "path": ws_path,
+                "max_early_data": 2048,
+                "early_data_header_name": "Sec-WebSocket-Protocol",
+            },
+        }
+        if ws_mode == "tls":
+            if cert_dir is None:
+                raise ValueError("Cannot enable VLESS+WS TLS inbound without certificate directory")
+            fullchain_path = cert_dir / "fullchain.pem"
+            privkey_path = cert_dir / "privkey.pem"
+            if (
+                not fullchain_path.is_file()
+                or not privkey_path.is_file()
+                or fullchain_path.stat().st_size == 0
+                or privkey_path.stat().st_size == 0
+            ):
+                raise ValueError(
+                    "Cannot enable VLESS+WS TLS inbound before a valid TLS certificate is installed"
+                )
+            ws_inbound["tls"] = {
+                "enabled": True,
+                "alpn": ["http/1.1"],
+                "certificate_path": str(fullchain_path.resolve()),
+                "key_path": str(privkey_path.resolve()),
+            }
+        inbounds.append(ws_inbound)
+
     outbounds.extend(
         [
             {
@@ -713,21 +800,40 @@ def build_config(
         ]
     )
 
-    # Smart domain routing rules apply ONLY to auto traffic (in-auto + public auto users).
-    for rule in settings.get("route_rules") or []:
-        if not isinstance(rule, dict) or not rule.get("enabled", True):
-            continue
+    # Smart domain & .srs rule-set routing rules apply ONLY to auto traffic (in-auto + public auto users).
+    from app.rulesets import build_singbox_rule_sets
+
+    enabled_route_rules = [
+        r for r in (settings.get("route_rules") or []) if isinstance(r, dict) and r.get("enabled", True)
+    ]
+    sb_rule_sets = build_singbox_rule_sets(
+        enabled_route_rules,
+        settings.get("rule_sets"),
+        active_tags,
+    )
+    for rule in enabled_route_rules:
         r_out = str(rule.get("outbound") or "").strip().lower()
         r_domains = [str(d).strip().lower() for d in (rule.get("domains") or []) if str(d).strip()]
-        if not r_domains or (r_out not in {"direct", "auto"} and r_out not in active_tags):
+        r_sets = [str(s).strip().lower() for s in (rule.get("rule_sets") or []) if str(s).strip()]
+        if (not r_domains and not r_sets) or (
+            r_out not in {"direct", "auto", "block"} and r_out not in active_tags
+        ):
             continue
-        route_rules.append({"inbound": [auto_inbound_tag], "domain_suffix": r_domains, "outbound": r_out})
+        match_fields: dict[str, Any] = {}
+        if r_domains:
+            match_fields["domain_suffix"] = r_domains
+        if r_sets:
+            match_fields["rule_set"] = r_sets
+        target_spec: dict[str, Any] = (
+            {"action": "reject"} if r_out == "block" else {"outbound": r_out}
+        )
+        route_rules.append({"inbound": [auto_inbound_tag], **match_fields, **target_spec})
         route_rules.append(
             {
                 "inbound": list(public_inbounds),
                 "auth_user": list(auto_auth_users),
-                "domain_suffix": r_domains,
-                "outbound": r_out,
+                **match_fields,
+                **target_spec,
             }
         )
 
@@ -749,6 +855,14 @@ def build_config(
         }
     )
 
+    route_doc: dict[str, Any] = {
+        "default_domain_resolver": "local-dns",
+        "rules": route_rules,
+        "final": "auto",
+    }
+    if sb_rule_sets:
+        route_doc["rule_set"] = sb_rule_sets
+
     cfg_doc: dict[str, Any] = {
         "log": {"level": "info", "timestamp": True},
         "dns": {
@@ -758,12 +872,10 @@ def build_config(
         },
         "inbounds": inbounds,
         "outbounds": outbounds,
-        "route": {
-            "default_domain_resolver": "local-dns",
-            "rules": route_rules,
-            "final": "auto",
-        },
+        "route": route_doc,
     }
+    if endpoints:
+        cfg_doc["endpoints"] = endpoints
     experimental: dict[str, Any] = {}
     if cache_file_path is not None:
         experimental["cache_file"] = {
@@ -866,6 +978,15 @@ def build_clash_yaml_subscription(
     hy2_enabled = bool(settings.get("public_hy2_enabled", False))
     hy2_map = hy2_users_override if hy2_users_override is not None else (public_cfg.get("hy2_users") or {})
     hy2_port = int(settings.get("public_hy2_port", 20821))
+    ws_enabled = bool(settings.get("public_ws_enabled", False))
+    ws_mode = str(settings.get("public_ws_mode") or "tls").strip().lower()
+    ws_host = str(settings.get("public_ws_host") or "").strip() or domain
+    ws_port = (
+        int(settings.get("public_ws_port", 20822))
+        if ws_mode == "tls"
+        else int(settings.get("public_ws_public_port", 443))
+    )
+    ws_path = str(settings.get("public_ws_path") or "/ws").strip()
     assert isinstance(users_map, dict)
 
     user_order, remark_map = _node_order_and_remarks(regions, settings, include_auto=include_auto)
@@ -908,6 +1029,27 @@ def build_clash_yaml_subscription(
                     "sni": domain,
                     "alpn": ["h3"],
                     "udp": True,
+                }
+            )
+        if ws_enabled:
+            ws_name = f"{display_name} [WS]"
+            proxy_names.append(ws_name)
+            proxies.append(
+                {
+                    "name": ws_name,
+                    "type": "vless",
+                    "server": ws_host,
+                    "port": ws_port,
+                    "uuid": str(users_map[name]),
+                    "network": "ws",
+                    "tls": True,
+                    "udp": True,
+                    "servername": ws_host,
+                    "client-fingerprint": "chrome",
+                    "ws-opts": {
+                        "path": ws_path,
+                        "headers": {"Host": ws_host},
+                    },
                 }
             )
 
@@ -956,6 +1098,15 @@ def build_singbox_json_subscription(
     hy2_enabled = bool(settings.get("public_hy2_enabled", False))
     hy2_map = hy2_users_override if hy2_users_override is not None else (public_cfg.get("hy2_users") or {})
     hy2_port = int(settings.get("public_hy2_port", 20821))
+    ws_enabled = bool(settings.get("public_ws_enabled", False))
+    ws_mode = str(settings.get("public_ws_mode") or "tls").strip().lower()
+    ws_host = str(settings.get("public_ws_host") or "").strip() or domain
+    ws_port = (
+        int(settings.get("public_ws_port", 20822))
+        if ws_mode == "tls"
+        else int(settings.get("public_ws_public_port", 443))
+    )
+    ws_path = str(settings.get("public_ws_path") or "/ws").strip()
     assert isinstance(users_map, dict)
 
     user_order, remark_map = _node_order_and_remarks(regions, settings, include_auto=include_auto)
@@ -1003,6 +1154,33 @@ def build_singbox_json_subscription(
                         "enabled": True,
                         "server_name": domain,
                         "alpn": ["h3"],
+                    },
+                }
+            )
+        if ws_enabled:
+            ws_tag = f"{tag} [WS]"
+            node_tags.append(ws_tag)
+            node_outbounds.append(
+                {
+                    "type": "vless",
+                    "tag": ws_tag,
+                    "server": ws_host,
+                    "server_port": ws_port,
+                    "uuid": str(users_map[name]),
+                    "tls": {
+                        "enabled": True,
+                        "server_name": ws_host,
+                        "utls": {
+                            "enabled": True,
+                            "fingerprint": "chrome",
+                        },
+                    },
+                    "transport": {
+                        "type": "ws",
+                        "path": ws_path,
+                        "headers": {"Host": ws_host},
+                        "max_early_data": 2048,
+                        "early_data_header_name": "Sec-WebSocket-Protocol",
                     },
                 }
             )
@@ -1065,19 +1243,28 @@ def write_subscription_bundle(
 ) -> tuple[Path, Path, Path, Path]:
     """Write v2rayN, share_links, Clash YAML, and sing-box JSON subscription files into target_dir."""
     target_dir.mkdir(parents=True, exist_ok=True)
-    users_map = users_override if users_override is not None else public_cfg["users"]
-    hy2_enabled = bool(settings.get("public_hy2_enabled", False))
-    hy2_map = hy2_users_override if hy2_users_override is not None else (public_cfg.get("hy2_users") or {})
-    hy2_port = int(settings.get("public_hy2_port", 20821))
-    assert isinstance(users_map, dict)
-    user_order, remark_map = _node_order_and_remarks(regions, settings, include_auto=include_auto)
-    filtered_order = [name for name in user_order if users_map.get(name)]
-
     domain = str(public_cfg["domain"])
     port = int(public_cfg["vless_port"])
     sni = str(public_cfg["sni"])
     pbk = str(public_cfg["public_key"])
     sid = str(public_cfg["short_id"])
+    users_map = users_override if users_override is not None else public_cfg["users"]
+    hy2_enabled = bool(settings.get("public_hy2_enabled", False))
+    hy2_map = hy2_users_override if hy2_users_override is not None else (public_cfg.get("hy2_users") or {})
+    hy2_port = int(settings.get("public_hy2_port", 20821))
+    ws_enabled = bool(settings.get("public_ws_enabled", False))
+    ws_mode = str(settings.get("public_ws_mode") or "tls").strip().lower()
+    ws_host = str(settings.get("public_ws_host") or "").strip() or domain
+    ws_port = (
+        int(settings.get("public_ws_port", 20822))
+        if ws_mode == "tls"
+        else int(settings.get("public_ws_public_port", 443))
+    )
+    ws_path = str(settings.get("public_ws_path") or "/ws").strip()
+    ws_url_host = format_url_host(ws_host)
+    assert isinstance(users_map, dict)
+    user_order, remark_map = _node_order_and_remarks(regions, settings, include_auto=include_auto)
+    filtered_order = [name for name in user_order if users_map.get(name)]
     query = urlencode(
         {
             "encryption": "none",
@@ -1090,6 +1277,17 @@ def write_subscription_bundle(
             "type": "tcp",
         }
     )
+    ws_query = urlencode(
+        {
+            "encryption": "none",
+            "security": "tls",
+            "sni": ws_host,
+            "fp": "chrome",
+            "type": "ws",
+            "host": ws_host,
+            "path": ws_path,
+        }
+    )
     url_host = format_url_host(domain)
     links: list[str] = []
     for name in filtered_order:
@@ -1098,6 +1296,10 @@ def write_subscription_bundle(
             hy2_q = urlencode({"sni": domain, "alpn": "h3"})
             links.append(
                 f"hysteria2://{quote(str(hy2_map[name]), safe='')}@{url_host}:{hy2_port}?{hy2_q}#{quote(remark_map[name] + ' [Hy2]')}"
+            )
+        if ws_enabled:
+            links.append(
+                f"vless://{users_map[name]}@{ws_url_host}:{ws_port}?{ws_query}#{quote(remark_map[name] + ' [WS]')}"
             )
     plain_text = ("\n".join(links) + "\n") if links else ""
     b64_text = (base64.b64encode(plain_text.encode("utf-8")).decode("ascii") + "\n") if plain_text else ""

@@ -53,6 +53,7 @@ from app.admin_helpers import (
     is_same_origin as _is_same_origin,
     make_qr_svg as _make_qr_svg,
     mask_secret as _mask_secret,
+    probe_reality_sni as _probe_reality_sni,
     probe_single_region as _probe_single_region,
     redact_config_obj as _redact_config_obj,
     tcp_open_many as _tcp_open_many,
@@ -92,6 +93,7 @@ from app.clash_client import (
 from app.cli import run_doctor_checks
 from app.dns_providers import get_dns_status_payload, save_dns_credentials
 from app.fetcher import fetch_text
+from app.health_guard import HealthGuard, load_failover_state
 from app.notifier import (
     dispatch_event_async,
     get_notifications_public_config,
@@ -100,6 +102,7 @@ from app.notifier import (
 )
 from app.http_utils import PooledHTTPServer, set_tcp_nodelay
 from app.parsers import parse_subscription
+from app.rulesets import BUILTIN_RULE_SETS
 from app.quota_store import (
     METRICS_DB_FILENAME,
     TrafficCollector,
@@ -238,6 +241,7 @@ class AdminState:
         self.rate_limiter = LoginRateLimiter(state_path=data_dir / ADMIN_LOCKOUT_FILE)
         self.mutation_lock = threading.Lock()
         self.collector = TrafficCollector()
+        self.health_guard = HealthGuard()
         self.cache_lock = threading.Lock()
         self.export_cache: dict[tuple[Any, ...], tuple[bytes, bytes | None]] = {}
         self.logs_cache: dict[tuple[tuple[int, int, int] | None, int, str], tuple[bytes, bytes | None]] = {}
@@ -666,6 +670,10 @@ def make_admin_handler(state: AdminState):
                     self._handle_change_password()
                 elif path == "/api/probe":
                     self._handle_probe()
+                elif path == "/api/probe/sni":
+                    self._handle_probe_sni()
+                elif path == "/api/failover/check":
+                    self._handle_failover_check()
                 elif path == "/api/reload":
                     self._handle_reload()
                 elif path == "/api/backup/restore":
@@ -974,6 +982,18 @@ def make_admin_handler(state: AdminState):
                                 "open": bool(runtime.get("sing_box_pid")),
                             }
                         )
+                    if loaded_settings.get("public_ws_enabled"):
+                        ws_port = int(loaded_settings.get("public_ws_port", 20822))
+                        ws_mode = str(loaded_settings.get("public_ws_mode") or "tls")
+                        ws_open_map = _tcp_open_many("127.0.0.1", [ws_port], timeout=0.35)
+                        ports.append(
+                            {
+                                "label": f"in-vless-ws ({'TLS' if ws_mode == 'tls' else 'proxy'})",
+                                "port": ws_port,
+                                "kind": "public",
+                                "open": ws_open_map.get(ws_port, False),
+                            }
+                        )
                 except Exception:
                     pass
 
@@ -1036,6 +1056,25 @@ def make_admin_handler(state: AdminState):
                                     "server_port": server_port,
                                 }
                             )
+                        for ep in cfg.get("endpoints", []) or []:
+                            if not isinstance(ep, dict):
+                                continue
+                            tag = str(ep.get("tag") or "")
+                            if tag not in remark_map:
+                                continue
+                            peers = ep.get("peers") if isinstance(ep.get("peers"), list) else []
+                            p0 = peers[0] if peers and isinstance(peers[0], dict) else {}
+                            ep_type = str(ep.get("type") or "wireguard")
+                            parsed_upstreams.append(
+                                {
+                                    "tag": tag,
+                                    "remark": remark_map.get(tag, tag),
+                                    "lan_port": port_map.get(tag),
+                                    "protocol": f"{ep_type} (endpoint)",
+                                    "server": str(p0.get("address") or ""),
+                                    "server_port": p0.get("port"),
+                                }
+                            )
                         upstreams = parsed_upstreams
                         with state.cache_lock:
                             state.config_upstreams_cache = (cfg_key, parsed_upstreams)
@@ -1073,10 +1112,24 @@ def make_admin_handler(state: AdminState):
                 tpl = default_settings_template()
                 if self._req_lang() == "en":
                     tpl["lan_auto_remark"] = "relay-auto"
-                self._send_json(200, {"is_default": True, "settings": tpl})
+                self._send_json(
+                    200,
+                    {
+                        "is_default": True,
+                        "settings": tpl,
+                        "builtin_rule_sets": list(BUILTIN_RULE_SETS),
+                    },
+                )
                 return
             settings = load_settings(settings_path)
-            self._send_json(200, {"is_default": False, "settings": settings})
+            self._send_json(
+                200,
+                {
+                    "is_default": False,
+                    "settings": settings,
+                    "builtin_rule_sets": list(BUILTIN_RULE_SETS),
+                },
+            )
 
         def _handle_put_settings(self) -> None:
             body = self._read_json_body()
@@ -1645,17 +1698,24 @@ def make_admin_handler(state: AdminState):
             for idx, uri in enumerate(raw_links):
                 is_hy2 = uri.lower().startswith(("hysteria2://", "hy2://"))
                 frag = unquote(urlsplit(uri).fragment).strip()
-                base_remark = frag[:-6] if (is_hy2 and frag.endswith(" [Hy2]")) else frag
+                is_ws = (not is_hy2) and frag.endswith(" [WS]")
+                if is_hy2 and frag.endswith(" [Hy2]"):
+                    base_remark = frag[:-6]
+                elif is_ws:
+                    base_remark = frag[:-5]
+                else:
+                    base_remark = frag
                 matched_tag = tag_by_remark.get(base_remark)
                 if matched_tag is None:
                     fallback_tag = user_order[idx] if idx < len(user_order) else f"node-{idx}"
                     matched_tag = fallback_tag if not frag else f"node-{idx}"
                 display_remark = frag or remark_map.get(matched_tag, matched_tag)
+                proto = "hysteria2" if is_hy2 else ("vless-ws" if is_ws else "vless")
                 share_links.append(
                     {
                         "tag": matched_tag,
                         "remark": display_remark,
-                        "protocol": "hysteria2" if is_hy2 else "vless",
+                        "protocol": proto,
                         "uri": uri,
                         "qr_svg": _make_qr_svg(uri),
                     }
@@ -1682,6 +1742,12 @@ def make_admin_handler(state: AdminState):
                     "public_key": pub["public_key"],
                     "hy2_enabled": bool(settings.get("public_hy2_enabled", False)),
                     "hy2_port": int(settings.get("public_hy2_port", 20821)),
+                    "ws_enabled": bool(settings.get("public_ws_enabled", False)),
+                    "ws_mode": str(settings.get("public_ws_mode") or "tls"),
+                    "ws_port": int(settings.get("public_ws_port", 20822)),
+                    "ws_path": str(settings.get("public_ws_path") or "/ws"),
+                    "ws_host": str(settings.get("public_ws_host") or ""),
+                    "ws_public_port": int(settings.get("public_ws_public_port", 443)),
                     "users": [u for u in user_order if u in users_map],
                 },
             }
@@ -2255,8 +2321,32 @@ def make_admin_handler(state: AdminState):
             secret = load_or_create_clash_api_secret(state.data_dir)
             return (c_port, secret, tags)
 
+        def _build_failover_summary(self) -> dict[str, Any]:
+            enabled = False
+            interval_s = 60
+            threshold = 3
+            timeout_ms = 5000
+            settings_path = state.data_dir / "settings.json"
+            if settings_path.is_file():
+                try:
+                    s = load_settings(settings_path)
+                    enabled = bool(s.get("failover_enabled", False))
+                    interval_s = int(s.get("failover_interval_seconds", 60))
+                    threshold = int(s.get("failover_threshold", 3))
+                    timeout_ms = int(s.get("failover_timeout_ms", 5000))
+                except Exception:
+                    pass
+            return {
+                "enabled": enabled,
+                "interval_seconds": interval_s,
+                "threshold": threshold,
+                "timeout_ms": timeout_ms,
+                "state": load_failover_state(state.data_dir),
+            }
+
         def _handle_get_telemetry(self) -> None:
             sub_usage = get_all_sub_usage(state.data_dir)
+            failover_summary = self._build_failover_summary()
             try:
                 c_port, c_secret, tags = self._get_clash_api_conn()
             except Exception:
@@ -2273,6 +2363,7 @@ def make_admin_handler(state: AdminState):
                         "history": get_recent_samples(state.data_dir, limit=30),
                         "regions": {},
                         "sub_usage": sub_usage,
+                        "failover": failover_summary,
                     },
                 )
                 return
@@ -2295,6 +2386,7 @@ def make_admin_handler(state: AdminState):
                         "history": get_recent_samples(state.data_dir, limit=30),
                         "regions": regions_info,
                         "sub_usage": sub_usage,
+                        "failover": failover_summary,
                     },
                 )
             except Exception:
@@ -2309,8 +2401,51 @@ def make_admin_handler(state: AdminState):
                         "history": get_recent_samples(state.data_dir, limit=30),
                         "regions": {},
                         "sub_usage": sub_usage,
+                        "failover": failover_summary,
                     },
                 )
+
+        def _handle_probe_sni(self) -> None:
+            body = self._read_json_body()
+            sni = str(body.get("sni") or "").strip()
+            if not sni:
+                raise ValueError(self._msg("请输入要检测的 SNI 域名", "Please enter an SNI hostname to probe"))
+            res = _probe_reality_sni(sni, timeout=5.0)
+            self._send_json(200, res)
+
+        def _handle_failover_check(self) -> None:
+            if state.is_setup_mode():
+                raise ValueError(
+                    self._msg(
+                        "尚未完成初始化配置，无法执行健康巡检",
+                        "Setup not complete yet; unable to run failover check",
+                    )
+                )
+            settings_path = state.data_dir / "settings.json"
+            settings = load_settings(settings_path)
+            c_port, c_secret, _ = self._get_clash_api_conn()
+            if c_port <= 0:
+                raise ValueError(
+                    self._msg(
+                        "内部 clash_api 已禁用（clash_api_port=0）",
+                        "Internal clash_api is disabled (clash_api_port=0)",
+                    )
+                )
+            if not settings.get("failover_enabled"):
+                raise ValueError(
+                    self._msg(
+                        "请先在「全局与认证」中启用自动故障转移",
+                        "Enable Auto-Failover in Global & Auth settings first",
+                    )
+                )
+            fo_state = state.health_guard.check_once(state.data_dir, settings, c_secret)
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "state": fo_state,
+                },
+            )
 
         def _handle_proxies_delay(self) -> None:
             body = self._read_json_body()

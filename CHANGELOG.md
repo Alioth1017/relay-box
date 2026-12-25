@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Auto-Failover Health Guard (`app/health_guard.py`)**: Background health checks via loopback `clash_api` for multi-candidate (`top_n > 1`) regions; switches to the fastest healthy candidate after consecutive failures, stays stable without auto-failback, persists `failover_state.json`, emits `node_failover` alerts, and adds `POST /api/failover/check` + Telemetry status panel.
+- **Native `.srs` Rule-Sets (`app/rulesets.py`)**: Built-in SagerNet binary rule-set presets (`OpenAI`, `Anthropic`, `Gemini`, `Netflix`, `Disney+`, `YouTube`, `Ads`, `CN`), SSRF-validated custom HTTPS `.srs`/`.json` rule-sets, and `"block"` (`action: reject`) routing rule target.
+- **Extended `exit_nodes` chaining**: Added **`wireguard`** (`sing-box v1.14.9` `endpoints` with `detour` chaining and full private/PSK redaction) and single-node **`uri`** static exits alongside `socks` / `http`.
+- **CDN-friendly VLESS + WS inbound**: Optional public WebSocket inbound supporting both standalone TLS (`0.0.0.0:20822`) and reverse-proxy plain WS (`127.0.0.1`) modes, with isolated multi-subscription exports across `v2rayN`, Clash, and `sing-box`.
+- **Reality SNI Self-Check**: SSRF-safe `POST /api/probe/sni` probe validating TLS 1.3, HTTP/2 ALPN, latency, and redirect status directly from the Web Admin console.
+
 ## [v0.8.1] - 2026-12-25
 
 ### Highlights

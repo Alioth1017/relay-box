@@ -147,13 +147,19 @@ class TestChangelogAndRelease(unittest.TestCase):
             root = Path(td)
             self._copy_release_fixture(root)
 
+            cl = root / "CHANGELOG.md"
+            original_cl = cl.read_text(encoding="utf-8")
+            # Normalize [Unreleased] to empty first so the test works both between and during releases
+            v081_idx = original_cl.index("## [v0.8.1]")
+            unrel_idx = original_cl.index("## [Unreleased]")
+            empty_cl = original_cl[:unrel_idx] + "## [Unreleased]\n\n" + original_cl[v081_idx:]
+            cl.write_text(empty_cl, encoding="utf-8")
+
             # Empty [Unreleased] rejected unless --allow-empty
             with self.assertRaises(ValueError):
                 rel.bump_release("0.8.2", repo_root=root, dry_run=True)
 
-            cl = root / "CHANGELOG.md"
-            original_cl = cl.read_text(encoding="utf-8")
-            seeded_cl = original_cl.replace(
+            seeded_cl = empty_cl.replace(
                 "## [Unreleased]\n\n",
                 "## [Unreleased]\n\n### Added\n- Automated changelog verification.\n\n",
                 1,

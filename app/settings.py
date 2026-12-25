@@ -295,7 +295,18 @@ def default_settings_template() -> dict[str, Any]:
         "public_hy2_up_mbps": 100,
         "public_hy2_down_mbps": 100,
         "public_hy2_masquerade": "",
+        "public_ws_enabled": False,
+        "public_ws_mode": "tls",
+        "public_ws_port": 20822,
+        "public_ws_path": "/ws",
+        "public_ws_host": "",
+        "public_ws_public_port": 443,
+        "failover_enabled": False,
+        "failover_interval_seconds": 60,
+        "failover_threshold": 3,
+        "failover_timeout_ms": 5000,
         "exit_nodes": [],
+        "rule_sets": [],
         "route_rules": [],
         "regions": [
             {
@@ -373,6 +384,41 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
     public_hy2_down_mbps = _parse_int(100 if raw_hy2_down is None or raw_hy2_down == "" else raw_hy2_down, "public_hy2_down_mbps")
     if not (1 <= public_hy2_down_mbps <= 10000):
         raise ValueError("public_hy2_down_mbps must be between 1 and 10000")
+
+    public_ws_enabled = raw.get("public_ws_enabled", False)
+    if not isinstance(public_ws_enabled, bool):
+        raise ValueError("public_ws_enabled must be a boolean")
+    public_ws_mode = str(raw.get("public_ws_mode") or "tls").strip().lower()
+    if public_ws_mode not in {"tls", "reverse_proxy"}:
+        raise ValueError("public_ws_mode must be 'tls' or 'reverse_proxy'")
+    raw_ws_port = raw.get("public_ws_port", 20822)
+    public_ws_port = _parse_port(20822 if raw_ws_port is None or raw_ws_port == "" else raw_ws_port, "public_ws_port")
+    public_ws_path = str(raw.get("public_ws_path") or "/ws").strip()
+    if not re.match(r"^/[A-Za-z0-9/_-]{1,127}$", public_ws_path):
+        raise ValueError("public_ws_path must match ^/[A-Za-z0-9/_-]{1,127}$")
+    raw_ws_host = str(raw.get("public_ws_host") or "").strip()
+    public_ws_host = _validate_hostname(raw_ws_host, "public_ws_host") if raw_ws_host else ""
+    raw_ws_pub_port = raw.get("public_ws_public_port", 443)
+    public_ws_public_port = _parse_port(
+        443 if raw_ws_pub_port is None or raw_ws_pub_port == "" else raw_ws_pub_port,
+        "public_ws_public_port",
+    )
+
+    failover_enabled = raw.get("failover_enabled", False)
+    if not isinstance(failover_enabled, bool):
+        raise ValueError("failover_enabled must be a boolean")
+    raw_fo_int = raw.get("failover_interval_seconds", 60)
+    failover_interval_seconds = _parse_int(60 if raw_fo_int is None or raw_fo_int == "" else raw_fo_int, "failover_interval_seconds")
+    if not (15 <= failover_interval_seconds <= 3600):
+        raise ValueError("failover_interval_seconds must be between 15 and 3600")
+    raw_fo_thr = raw.get("failover_threshold", 3)
+    failover_threshold = _parse_int(3 if raw_fo_thr is None or raw_fo_thr == "" else raw_fo_thr, "failover_threshold")
+    if not (1 <= failover_threshold <= 10):
+        raise ValueError("failover_threshold must be between 1 and 10")
+    raw_fo_to = raw.get("failover_timeout_ms", 5000)
+    failover_timeout_ms = _parse_int(5000 if raw_fo_to is None or raw_fo_to == "" else raw_fo_to, "failover_timeout_ms")
+    if not (500 <= failover_timeout_ms <= 15000):
+        raise ValueError("failover_timeout_ms must be between 500 and 15000")
     public_hy2_masquerade = str(raw.get("public_hy2_masquerade") or "").strip()
     if public_hy2_masquerade:
         if any(ch.isspace() for ch in public_hy2_masquerade) or "\x00" in public_hy2_masquerade:
@@ -448,6 +494,12 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
                 f"Port conflict: public_hy2_port ({public_hy2_port}) already used by {used_ports[public_hy2_port]}"
             )
         used_ports[public_hy2_port] = "public_hy2_port"
+    if public_ws_enabled:
+        if public_ws_port in used_ports:
+            raise ValueError(
+                f"Port conflict: public_ws_port ({public_ws_port}) already used by {used_ports[public_ws_port]}"
+            )
+        used_ports[public_ws_port] = "public_ws_port"
     if clash_api_port > 0:
         if clash_api_port in used_ports:
             raise ValueError(
@@ -582,22 +634,13 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
             raise ValueError("exit_nodes must be a list")
         if len(raw_exits) > 20:
             raise ValueError("exit_nodes cannot exceed 20 entries")
-        for idx, item in enumerate(raw_exits):
-            if not isinstance(item, dict):
-                raise ValueError(f"exit_nodes[{idx}] must be an object")
-            eid = str(item.get("id") or "").strip().lower()
-            if not eid or len(eid) > 32 or not TAG_RE.match(eid):
-                raise ValueError(f"exit_nodes[{idx}].id must match {TAG_RE.pattern!r} (max 32 chars)")
-            if eid in RESERVED_TAGS or eid in exit_ids or eid in used_tags:
-                raise ValueError(f"exit_nodes[{idx}].id {eid!r} conflicts with reserved/existing tag")
-            exit_ids.add(eid)
-            etype = str(item.get("type") or "socks").strip().lower()
-            if etype not in {"socks", "http"}:
-                raise ValueError(f"exit_nodes[{idx}]({eid}).type must be 'socks' or 'http'")
-            server = _validate_hostname(str(item.get("server") or ""), f"exit_nodes[{idx}]({eid}).server")
+        import base64 as _b64
+
+        def _validate_exit_host(host_val: str, label: str) -> str:
+            server = _validate_hostname(host_val, label)
             srv_lower = server.lower().rstrip(".")
             if srv_lower == "localhost" or srv_lower.endswith(".localhost") or srv_lower in _METADATA_HOSTS:
-                raise ValueError(f"exit_nodes[{idx}]({eid}).server must not target loopback/metadata hosts")
+                raise ValueError(f"{label} must not target loopback/metadata hosts")
             try:
                 srv_ip = ipaddress.ip_address(srv_lower)
                 norm_ip = getattr(srv_ip, "ipv4_mapped", None) or srv_ip
@@ -610,33 +653,150 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
                     or norm_ip.is_reserved
                 ):
                     raise ValueError(
-                        f"exit_nodes[{idx}]({eid}).server must not target loopback/unspecified/link-local/metadata IP"
+                        f"{label} must not target loopback/unspecified/link-local/metadata IP"
                     )
             except ValueError as exc:
                 if "must not target" in str(exc):
                     raise
-            server_port = _parse_port(item.get("server_port"), f"exit_nodes[{idx}]({eid}).server_port")
-            username = str(item.get("username") or "")
-            password = str(item.get("password") or "")
-            if len(username) > 256 or any(c in username for c in ("\r", "\n", "\x00")):
-                raise ValueError(f"exit_nodes[{idx}]({eid}).username contains invalid characters")
-            if len(password) > 256 or any(c in password for c in ("\r", "\n", "\x00")):
-                raise ValueError(f"exit_nodes[{idx}]({eid}).password contains invalid characters")
-            tls_enabled = item.get("tls", False)
-            if not isinstance(tls_enabled, bool):
-                raise ValueError(f"exit_nodes[{idx}]({eid}).tls must be a boolean")
-            exit_nodes.append(
-                {
-                    "id": eid,
-                    "remark": str(item.get("remark") or eid).strip()[:60],
-                    "type": etype,
-                    "server": server,
-                    "server_port": server_port,
-                    "username": username,
-                    "password": password,
-                    "tls": tls_enabled if etype == "http" else False,
-                }
-            )
+            return server
+
+        def _validate_wg_key(raw_key: Any, label: str, *, required: bool = True) -> str:
+            k = str(raw_key or "").strip()
+            if not k:
+                if required:
+                    raise ValueError(f"{label} is required")
+                return ""
+            if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in k):
+                raise ValueError(f"{label} contains invalid characters")
+            try:
+                decoded = _b64.b64decode(k, validate=True)
+            except Exception as exc:
+                raise ValueError(f"{label} must be a valid Base64 WireGuard key") from exc
+            if len(decoded) != 32:
+                raise ValueError(f"{label} must decode to exactly 32 bytes")
+            return k
+
+        for idx, item in enumerate(raw_exits):
+            if not isinstance(item, dict):
+                raise ValueError(f"exit_nodes[{idx}] must be an object")
+            eid = str(item.get("id") or "").strip().lower()
+            if not eid or len(eid) > 32 or not TAG_RE.match(eid):
+                raise ValueError(f"exit_nodes[{idx}].id must match {TAG_RE.pattern!r} (max 32 chars)")
+            if eid in RESERVED_TAGS or eid in exit_ids or eid in used_tags:
+                raise ValueError(f"exit_nodes[{idx}].id {eid!r} conflicts with reserved/existing tag")
+            exit_ids.add(eid)
+            etype = str(item.get("type") or "socks").strip().lower()
+            if etype not in {"socks", "http", "wireguard", "uri"}:
+                raise ValueError(
+                    f"exit_nodes[{idx}]({eid}).type must be 'socks', 'http', 'wireguard', or 'uri'"
+                )
+            remark = str(item.get("remark") or eid).strip()[:60]
+            if etype in {"socks", "http"}:
+                server = _validate_exit_host(str(item.get("server") or ""), f"exit_nodes[{idx}]({eid}).server")
+                server_port = _parse_port(item.get("server_port"), f"exit_nodes[{idx}]({eid}).server_port")
+                username = str(item.get("username") or "")
+                password = str(item.get("password") or "")
+                if len(username) > 256 or any(c in username for c in ("\r", "\n", "\x00")):
+                    raise ValueError(f"exit_nodes[{idx}]({eid}).username contains invalid characters")
+                if len(password) > 256 or any(c in password for c in ("\r", "\n", "\x00")):
+                    raise ValueError(f"exit_nodes[{idx}]({eid}).password contains invalid characters")
+                tls_enabled = item.get("tls", False)
+                if not isinstance(tls_enabled, bool):
+                    raise ValueError(f"exit_nodes[{idx}]({eid}).tls must be a boolean")
+                exit_nodes.append(
+                    {
+                        "id": eid,
+                        "remark": remark,
+                        "type": etype,
+                        "server": server,
+                        "server_port": server_port,
+                        "username": username,
+                        "password": password,
+                        "tls": tls_enabled if etype == "http" else False,
+                    }
+                )
+            elif etype == "wireguard":
+                server = _validate_exit_host(str(item.get("server") or ""), f"exit_nodes[{idx}]({eid}).server")
+                server_port = _parse_port(item.get("server_port"), f"exit_nodes[{idx}]({eid}).server_port")
+                raw_local = item.get("local_address")
+                if isinstance(raw_local, str):
+                    local_list = [p.strip() for p in raw_local.split(",") if p.strip()]
+                elif isinstance(raw_local, list):
+                    local_list = [str(p or "").strip() for p in raw_local if str(p or "").strip()]
+                else:
+                    local_list = []
+                if not (1 <= len(local_list) <= 2):
+                    raise ValueError(f"exit_nodes[{idx}]({eid}).local_address must contain 1 or 2 IP CIDRs")
+                for addr_cidr in local_list:
+                    try:
+                        ipaddress.ip_interface(addr_cidr)
+                    except ValueError as exc:
+                        raise ValueError(
+                            f"exit_nodes[{idx}]({eid}).local_address contains invalid CIDR {addr_cidr!r}"
+                        ) from exc
+                private_key = _validate_wg_key(item.get("private_key"), f"exit_nodes[{idx}]({eid}).private_key")
+                peer_public_key = _validate_wg_key(
+                    item.get("peer_public_key"), f"exit_nodes[{idx}]({eid}).peer_public_key"
+                )
+                pre_shared_key = _validate_wg_key(
+                    item.get("pre_shared_key"), f"exit_nodes[{idx}]({eid}).pre_shared_key", required=False
+                )
+                raw_reserved = item.get("reserved")
+                reserved: list[int] = []
+                if raw_reserved is not None and raw_reserved != "" and raw_reserved != []:
+                    if isinstance(raw_reserved, str):
+                        parts = [p.strip() for p in raw_reserved.split(",") if p.strip()]
+                    elif isinstance(raw_reserved, list):
+                        parts = raw_reserved
+                    else:
+                        raise ValueError(f"exit_nodes[{idx}]({eid}).reserved must be 3 integers (0..255)")
+                    if len(parts) != 3:
+                        raise ValueError(f"exit_nodes[{idx}]({eid}).reserved must contain exactly 3 integers")
+                    for rv in parts:
+                        ri = _parse_int(rv, f"exit_nodes[{idx}]({eid}).reserved")
+                        if not (0 <= ri <= 255):
+                            raise ValueError(f"exit_nodes[{idx}]({eid}).reserved values must be 0..255")
+                        reserved.append(ri)
+                raw_mtu = item.get("mtu", 1280)
+                mtu = _parse_int(1280 if raw_mtu is None or raw_mtu == "" else raw_mtu, f"exit_nodes[{idx}]({eid}).mtu")
+                if not (576 <= mtu <= 1500):
+                    raise ValueError(f"exit_nodes[{idx}]({eid}).mtu must be between 576 and 1500")
+                exit_nodes.append(
+                    {
+                        "id": eid,
+                        "remark": remark,
+                        "type": "wireguard",
+                        "server": server,
+                        "server_port": server_port,
+                        "local_address": local_list,
+                        "private_key": private_key,
+                        "peer_public_key": peer_public_key,
+                        "pre_shared_key": pre_shared_key,
+                        "reserved": reserved,
+                        "mtu": mtu,
+                    }
+                )
+            else:
+                uri_str = str(item.get("uri") or "").strip()
+                if not uri_str:
+                    raise ValueError(f"exit_nodes[{idx}]({eid}).uri is required")
+                if len(uri_str) > 4096 or any(ch in uri_str for ch in ("\r", "\n", "\x00")):
+                    raise ValueError(f"exit_nodes[{idx}]({eid}).uri is invalid or too long")
+                from app.parsers import parse_subscription
+
+                parsed_nodes = parse_subscription(uri_str)
+                if len(parsed_nodes) != 1:
+                    raise ValueError(
+                        f"exit_nodes[{idx}]({eid}).uri must parse to exactly 1 valid proxy node (got {len(parsed_nodes)})"
+                    )
+                exit_nodes.append(
+                    {
+                        "id": eid,
+                        "remark": remark,
+                        "type": "uri",
+                        "uri": uri_str,
+                    }
+                )
 
     for r in regions:
         if r["detour_exit"] and r["detour_exit"] not in exit_ids:
@@ -644,7 +804,59 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
                 f"Region {r['tag']!r} references unknown detour_exit {r['detour_exit']!r}"
             )
 
-    # Validate optional smart domain routing rules (for auto traffic)
+    # Validate optional custom remote rule-sets (.srs / .json)
+    from app.rulesets import (
+        ALLOWED_RULE_SET_FORMATS,
+        ALLOWED_UPDATE_INTERVALS,
+        BUILTIN_RULE_SETS_MAP,
+        validate_custom_ruleset_url,
+    )
+
+    raw_rule_sets = raw.get("rule_sets")
+    rule_sets: list[dict[str, Any]] = []
+    custom_rs_ids: set[str] = set()
+    if raw_rule_sets is not None:
+        if not isinstance(raw_rule_sets, list):
+            raise ValueError("rule_sets must be a list")
+        if len(raw_rule_sets) > 20:
+            raise ValueError("rule_sets cannot exceed 20 entries")
+        allowed_detours = {"auto", "direct", *used_tags}
+        for idx, item in enumerate(raw_rule_sets):
+            if not isinstance(item, dict):
+                raise ValueError(f"rule_sets[{idx}] must be an object")
+            rs_id = str(item.get("id") or "").strip().lower()
+            if not rs_id or len(rs_id) > 40 or not TAG_RE.match(rs_id):
+                raise ValueError(f"rule_sets[{idx}].id must match {TAG_RE.pattern!r} (max 40 chars)")
+            if rs_id in BUILTIN_RULE_SETS_MAP or rs_id in custom_rs_ids:
+                raise ValueError(f"rule_sets[{idx}].id {rs_id!r} conflicts with built-in or existing rule-set")
+            custom_rs_ids.add(rs_id)
+            rs_name = str(item.get("name") or rs_id).strip()[:60]
+            rs_url = validate_custom_ruleset_url(str(item.get("url") or ""), f"rule_sets[{idx}]({rs_id}).url")
+            rs_fmt = str(item.get("format") or "binary").strip().lower()
+            if rs_fmt not in ALLOWED_RULE_SET_FORMATS:
+                raise ValueError(f"rule_sets[{idx}]({rs_id}).format must be one of {ALLOWED_RULE_SET_FORMATS}")
+            rs_interval = str(item.get("update_interval") or "24h").strip().lower()
+            if rs_interval not in ALLOWED_UPDATE_INTERVALS:
+                raise ValueError(
+                    f"rule_sets[{idx}]({rs_id}).update_interval must be one of {ALLOWED_UPDATE_INTERVALS}"
+                )
+            rs_detour = str(item.get("download_detour") or "auto").strip().lower()
+            if rs_detour not in allowed_detours:
+                raise ValueError(
+                    f"rule_sets[{idx}]({rs_id}).download_detour {rs_detour!r} must be one of {sorted(allowed_detours)}"
+                )
+            rule_sets.append(
+                {
+                    "id": rs_id,
+                    "name": rs_name,
+                    "url": rs_url,
+                    "format": rs_fmt,
+                    "update_interval": rs_interval,
+                    "download_detour": rs_detour,
+                }
+            )
+
+    # Validate optional smart domain / rule-set routing rules (for auto traffic)
     raw_rules = raw.get("route_rules")
     route_rules: list[dict[str, Any]] = []
     if raw_rules is not None:
@@ -652,7 +864,8 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
             raise ValueError("route_rules must be a list")
         if len(raw_rules) > 50:
             raise ValueError("route_rules cannot exceed 50 entries")
-        allowed_outbounds = {"direct", "auto", *used_tags}
+        allowed_outbounds = {"direct", "auto", "block", *used_tags}
+        allowed_rule_sets = set(BUILTIN_RULE_SETS_MAP.keys()) | custom_rs_ids
         seen_rule_ids: set[str] = set()
         for idx, item in enumerate(raw_rules):
             if not isinstance(item, dict):
@@ -668,22 +881,46 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
             if not isinstance(renabled, bool):
                 raise ValueError(f"route_rules[{idx}]({rid}).enabled must be a boolean")
             raw_domains = item.get("domains")
-            if not isinstance(raw_domains, list) or not raw_domains:
-                raise ValueError(f"route_rules[{idx}]({rid}).domains must be a non-empty list")
-            if len(raw_domains) > 100:
-                raise ValueError(f"route_rules[{idx}]({rid}).domains cannot exceed 100 entries")
             domains: list[str] = []
-            seen_d: set[str] = set()
-            for d_raw in raw_domains:
-                d = str(d_raw or "").strip().lower().lstrip(".").rstrip(".")
-                if not d or len(d) > 253 or any(ch.isspace() for ch in d):
-                    raise ValueError(f"Invalid domain suffix {d_raw!r} in route_rules[{idx}]({rid})")
-                parts = d.split(".")
-                if not all(HOSTNAME_LABEL_RE.match(p) for p in parts):
-                    raise ValueError(f"Invalid domain suffix {d_raw!r} in route_rules[{idx}]({rid})")
-                if d not in seen_d:
-                    seen_d.add(d)
-                    domains.append(d)
+            if raw_domains is not None:
+                if not isinstance(raw_domains, list):
+                    raise ValueError(f"route_rules[{idx}]({rid}).domains must be a list")
+                if len(raw_domains) > 100:
+                    raise ValueError(f"route_rules[{idx}]({rid}).domains cannot exceed 100 entries")
+                seen_d: set[str] = set()
+                for d_raw in raw_domains:
+                    d = str(d_raw or "").strip().lower().lstrip(".").rstrip(".")
+                    if not d:
+                        continue
+                    if len(d) > 253 or any(ch.isspace() for ch in d):
+                        raise ValueError(f"Invalid domain suffix {d_raw!r} in route_rules[{idx}]({rid})")
+                    parts = d.split(".")
+                    if not all(HOSTNAME_LABEL_RE.match(p) for p in parts):
+                        raise ValueError(f"Invalid domain suffix {d_raw!r} in route_rules[{idx}]({rid})")
+                    if d not in seen_d:
+                        seen_d.add(d)
+                        domains.append(d)
+            raw_rs_refs = item.get("rule_sets")
+            rs_refs: list[str] = []
+            if raw_rs_refs is not None:
+                if not isinstance(raw_rs_refs, list):
+                    raise ValueError(f"route_rules[{idx}]({rid}).rule_sets must be a list")
+                seen_rs: set[str] = set()
+                for rs_raw in raw_rs_refs:
+                    rs_clean = str(rs_raw or "").strip().lower()
+                    if not rs_clean:
+                        continue
+                    if rs_clean not in allowed_rule_sets:
+                        raise ValueError(
+                            f"route_rules[{idx}]({rid}) references unknown rule-set {rs_raw!r}"
+                        )
+                    if rs_clean not in seen_rs:
+                        seen_rs.add(rs_clean)
+                        rs_refs.append(rs_clean)
+            if not domains and not rs_refs:
+                raise ValueError(
+                    f"route_rules[{idx}]({rid}) must specify at least one domain suffix or rule-set"
+                )
             outbound = str(item.get("outbound") or "").strip().lower()
             if outbound not in allowed_outbounds:
                 raise ValueError(
@@ -695,6 +932,7 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
                     "name": rname,
                     "enabled": renabled,
                     "domains": domains,
+                    "rule_sets": rs_refs,
                     "outbound": outbound,
                 }
             )
@@ -722,7 +960,18 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         "public_hy2_up_mbps": public_hy2_up_mbps,
         "public_hy2_down_mbps": public_hy2_down_mbps,
         "public_hy2_masquerade": public_hy2_masquerade,
+        "public_ws_enabled": public_ws_enabled,
+        "public_ws_mode": public_ws_mode,
+        "public_ws_port": public_ws_port,
+        "public_ws_path": public_ws_path,
+        "public_ws_host": public_ws_host,
+        "public_ws_public_port": public_ws_public_port,
+        "failover_enabled": failover_enabled,
+        "failover_interval_seconds": failover_interval_seconds,
+        "failover_threshold": failover_threshold,
+        "failover_timeout_ms": failover_timeout_ms,
         "exit_nodes": exit_nodes,
+        "rule_sets": rule_sets,
         "route_rules": route_rules,
         "regions": regions,
     }
