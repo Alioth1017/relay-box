@@ -35,7 +35,7 @@ jobs:
 
       - name: Mypy type check
         run: |
-          python3 -m pip install --quiet mypy==1.15.0
+          python3 -m pip install --quiet mypy==1.15.0 types-PyYAML==6.0.12.20241230
           mypy
 
       - name: Validate changelog and version sync
