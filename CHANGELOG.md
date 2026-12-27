@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.1.0] - 2026-12-28
+
 ### Added
 - **Config History, Redacted Diff & One-Click Rollback (`app/config_history.py`)**: Added `schema_version` (`1`) validation in `settings.json`, automatic deduplicated snapshots (0700/0600, max 20 entries) on settings saves, rollbacks, and backup restores, redacted unified diff preview (`GET /api/settings/history/<id>/diff`), one-click rollback (`POST /api/settings/history/<id>/rollback`) with audit logging, and a collapsible Web Admin diff viewer.
 - **Shadowrocket, Surge & Loon Export Formats + Deep-Link Import**: Added native `sub_surge.conf` (Hysteria2) and `sub_loon.conf` (VLESS-Reality, Hysteria2, VLESS+WS) generators, `?format=shadowrocket|surge|loon` + UA auto-detection in `sub_server`, `deep_links` (`clash://`, `sing-box://`, `shadowrocket://`, `surge://`, `loon://`) in `/api/export`, Web Admin quick-import buttons, and zero-JS quick-import buttons in Guest Portal.
@@ -173,7 +175,8 @@ Major UX and subscription overhaul with isolated multi-subscription exports, opt
 - Embedded Python Web Admin UI, Setup Mode recovery, `relay-cli`, and local file denylist / `ADMIN_PORT` collision guards.
 - Multi-arch Docker image publishing (`linux/amd64`, `linux/arm64` on GHCR), GitHub Actions CI, and cross-platform bare-metal deployment (`systemd` / `launchd`).
 
-[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v1.1.0...HEAD
+[v1.1.0]: https://github.com/Alioth1017/relay-box/compare/v1.0.0...v1.1.0
 [v1.0.0]: https://github.com/Alioth1017/relay-box/compare/v0.10.0...v1.0.0
 [v0.10.0]: https://github.com/Alioth1017/relay-box/compare/v0.9.0...v0.10.0
 [v0.9.0]: https://github.com/Alioth1017/relay-box/compare/v0.8.1...v0.9.0
