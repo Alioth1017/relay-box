@@ -262,7 +262,7 @@ function renderNotifications(cfg) {
   if (privHint) privHint.hidden = !cfg.allow_private_webhook;
 
   const ev = cfg.events || {};
-  for (const k of ["sync_fallback", "sync_failed", "cert_expiring", "cert_renew_failed", "admin_lockout", "sub_governance", "node_failover", "backup_failed", "update_available"]) {
+  for (const k of ["sync_fallback", "sync_failed", "cert_expiring", "cert_renew_failed", "admin_lockout", "sub_governance", "sub_ip_limit", "node_failover", "backup_failed", "update_available"]) {
     const box = $(`#notify-ev-${k}`);
     if (box) box.checked = Boolean(ev[k]);
   }
@@ -723,6 +723,7 @@ function bindTlsAndOpsEvents() {
           cert_renew_failed: $("#notify-ev-cert_renew_failed").checked,
           admin_lockout: $("#notify-ev-admin_lockout").checked,
           sub_governance: $("#notify-ev-sub_governance").checked,
+          sub_ip_limit: $("#notify-ev-sub_ip_limit").checked,
           node_failover: $("#notify-ev-node_failover").checked,
           backup_failed: $("#notify-ev-backup_failed").checked,
           update_available: $("#notify-ev-update_available").checked,

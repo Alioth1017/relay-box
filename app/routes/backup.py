@@ -251,6 +251,12 @@ class BackupRoutesMixin:
             clean_pub_hy2 = self._srv()._validate_secret_map(
                 raw_pub.get("hy2_users"), "public_inbound.hy2_users", self._msg
             )
+            clean_pub_anytls = self._srv()._validate_secret_map(
+                raw_pub.get("anytls_users"), "public_inbound.anytls_users", self._msg
+            )
+            clean_pub_tuic = self._srv()._validate_secret_map(
+                raw_pub.get("tuic_users"), "public_inbound.tuic_users", self._msg
+            )
             clean_subs: list[dict[str, Any]] = []
             if "subscriptions" in raw_pub:
                 if not isinstance(raw_pub["subscriptions"], list):
@@ -311,6 +317,24 @@ class BackupRoutesMixin:
                         f"public_inbound.subscriptions[{idx}].hy2_users",
                         self._msg,
                     )
+                    sub_anytls_clean = self._srv()._validate_secret_map(
+                        s.get("anytls_users"),
+                        f"public_inbound.subscriptions[{idx}].anytls_users",
+                        self._msg,
+                    )
+                    sub_tuic_clean = self._srv()._validate_secret_map(
+                        s.get("tuic_users"),
+                        f"public_inbound.subscriptions[{idx}].tuic_users",
+                        self._msg,
+                    )
+                    raw_max_ips = s.get("max_online_ips", 0)
+                    if isinstance(raw_max_ips, bool) or not isinstance(raw_max_ips, int) or not (0 <= raw_max_ips <= 100):
+                        raise ValueError(
+                            self._msg(
+                                f"备份中的 public_inbound.subscriptions[{idx}].max_online_ips 无效",
+                                f"Invalid max_online_ips in backup public_inbound.subscriptions[{idx}]",
+                            )
+                        )
                     sub_expires = normalize_expires_at(s.get("expires_at", ""))
                     sub_limit_gb = normalize_traffic_limit_gb(s.get("traffic_limit_gb", 0))
                     sub_reason = str(s.get("disabled_reason") or "").strip()
@@ -331,8 +355,11 @@ class BackupRoutesMixin:
                             "regions": [str(r).strip().lower() for r in s["regions"] if str(r).strip()],
                             "users": sub_users_clean,
                             "hy2_users": sub_hy2_clean,
+                            "anytls_users": sub_anytls_clean,
+                            "tuic_users": sub_tuic_clean,
                             "expires_at": sub_expires,
                             "traffic_limit_gb": sub_limit_gb,
+                            "max_online_ips": raw_max_ips,
                             "disabled_reason": sub_reason,
                         }
                     )
@@ -347,6 +374,8 @@ class BackupRoutesMixin:
                 "short_id": pub_short_id,
                 "users": clean_pub_users,
                 "hy2_users": clean_pub_hy2,
+                "anytls_users": clean_pub_anytls,
+                "tuic_users": clean_pub_tuic,
                 "subscriptions": clean_subs,
             }
 

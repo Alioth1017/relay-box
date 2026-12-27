@@ -21,6 +21,7 @@ from app.admin_helpers import redact_config_obj as _redact_config_obj
 from app.admin_helpers import tcp_open_many as _tcp_open_many
 from app.audit_log import list_audit_events, record_audit_event
 from app.builder import (
+    inspect_region_nodes,
     select_node_for_region,
     sync_once,
     write_secure_file,
@@ -131,6 +132,26 @@ class SettingsRoutesMixin:
                             "port": ws_port,
                             "kind": "public",
                             "open": ws_open_map.get(ws_port, False),
+                        }
+                    )
+                if loaded_settings.get("public_anytls_enabled"):
+                    at_port = int(loaded_settings.get("public_anytls_port", 20823))
+                    at_open_map = _tcp_open_many("127.0.0.1", [at_port], timeout=0.35)
+                    ports.append(
+                        {
+                            "label": "in-anytls-public",
+                            "port": at_port,
+                            "kind": "public",
+                            "open": at_open_map.get(at_port, False),
+                        }
+                    )
+                if loaded_settings.get("public_tuic_enabled"):
+                    ports.append(
+                        {
+                            "label": "in-tuic-public (UDP)",
+                            "port": int(loaded_settings.get("public_tuic_port", 20824)),
+                            "kind": "public",
+                            "open": bool(runtime.get("sing_box_pid")),
                         }
                     )
             except Exception:
@@ -490,6 +511,119 @@ class SettingsRoutesMixin:
                     "ok": True,
                     "rolled_back_to": rev_id,
                     "regions_count": len(result.regions),
+                },
+            )
+
+    def _handle_get_region_nodes(self, region_tag: str, qs: dict[str, list[str]]) -> None:
+        settings_path = self.state.data_dir / "settings.json"
+        if not settings_path.is_file():
+            raise FileNotFoundError(self._msg("尚未创建配置文件", "settings.json not found"))
+        settings = load_settings(settings_path)
+        tag = str(region_tag or "").strip().lower()
+        region = next((r for r in settings["regions"] if str(r.get("tag") or "").lower() == tag), None)
+        if region is None:
+            raise FileNotFoundError(self._msg(f"未找到地区: {tag}", f"Region not found: {tag}"))
+        refresh = str((qs.get("refresh") or ["0"])[0]).strip().lower() in {"1", "true", "yes"}
+        cache_path = self.state.data_dir / "cache" / f"{tag}.txt"
+        raw_text = ""
+        from_cache = False
+        if not refresh and cache_path.is_file():
+            try:
+                raw_text = cache_path.read_text(encoding="utf-8")
+                from_cache = True
+            except OSError:
+                raw_text = ""
+        if not raw_text:
+            raw_text = fetch_text(
+                str(region["sub_url"]),
+                timeout=int(settings.get("fetch_timeout_seconds", 15)),
+                user_agent=str(settings.get("fetch_user_agent", "v2rayN/7.0")),
+                proxy_url=str(settings.get("fetch_proxy") or ""),
+            )
+            write_secure_file(cache_path, raw_text)
+        nodes = parse_subscription(raw_text)
+        items = inspect_region_nodes(nodes, region)
+        self._send_json(
+            200,
+            {
+                "tag": tag,
+                "remark": str(region.get("remark") or tag),
+                "from_cache": from_cache,
+                "total": len(items),
+                "pinned_nodes": list(region.get("pinned_nodes") or []),
+                "blocked_nodes": list(region.get("blocked_nodes") or []),
+                "nodes": items,
+            },
+        )
+
+    def _handle_put_region_nodes(self, region_tag: str) -> None:
+        body = self._read_json_body()
+        tag = str(region_tag or "").strip().lower()
+        with self.state.mutation_guard():
+            settings_path = self.state.data_dir / "settings.json"
+            if not settings_path.is_file():
+                raise FileNotFoundError(self._msg("尚未创建配置文件", "settings.json not found"))
+            old_bytes = settings_path.read_bytes()
+            old_raw = json.loads(old_bytes.decode("utf-8"))
+            if not isinstance(old_raw, dict):
+                raise ValueError("Invalid settings.json")
+            regions = old_raw.get("regions") if isinstance(old_raw.get("regions"), list) else []
+            target = next((r for r in regions if isinstance(r, dict) and str(r.get("tag") or "").lower() == tag), None)
+            if target is None:
+                raise FileNotFoundError(self._msg(f"未找到地区: {tag}", f"Region not found: {tag}"))
+            if "pinned_nodes" in body:
+                target["pinned_nodes"] = body["pinned_nodes"]
+            if "blocked_nodes" in body:
+                target["blocked_nodes"] = body["blocked_nodes"]
+            validated = validate_settings_dict(old_raw, source_label=f"regions/{tag}/nodes")
+            write_secure_file(settings_path, json.dumps(validated, indent=2, ensure_ascii=False) + "\n")
+            try:
+                result = sync_once(self.state.data_dir, self.state.sing_box_bin)
+            except Exception as exc:
+                write_secure_file(settings_path, old_bytes.decode("utf-8"))
+                self._send_json(
+                    400,
+                    {
+                        "error": self._msg(
+                            f"更新节点置顶/屏蔽失败（已回滚）: {self._srv()._redact(str(exc))}",
+                            f"Failed to update node pin/block overrides (rolled back): {self._srv()._redact(str(exc))}",
+                        )
+                    },
+                )
+                return
+            if result.changed:
+                self._srv()._signal_supervisor(signal.SIGUSR1)
+            try:
+                record_settings_snapshot(
+                    self.state.data_dir,
+                    json.loads(old_bytes.decode("utf-8")),
+                    source="pre_change",
+                    actor_ip=self.client_address[0],
+                )
+                record_settings_snapshot(
+                    self.state.data_dir,
+                    validated,
+                    source="node_pins",
+                    actor_ip=self.client_address[0],
+                )
+            except Exception:
+                pass
+            record_audit_event(
+                self.state.data_dir,
+                "region_nodes_update",
+                self.client_address[0],
+                f"Updated pin/block overrides for {tag}",
+            )
+            updated_region = next(r for r in validated["regions"] if r["tag"] == tag)
+            sel_node = result.selected_nodes.get(tag)
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "tag": tag,
+                    "pinned_nodes": list(updated_region.get("pinned_nodes") or []),
+                    "blocked_nodes": list(updated_region.get("blocked_nodes") or []),
+                    "selected": sel_node.remark if sel_node is not None else "",
                 },
             )
 

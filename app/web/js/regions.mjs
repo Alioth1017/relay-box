@@ -53,6 +53,10 @@ function nextFreeLanPort() {
   const used = new Set([
     Number(state.settings?.lan_auto_port || 20810),
     Number(state.settings?.public_vless_port || 20820),
+    Number(state.settings?.public_hy2_port || 20821),
+    Number(state.settings?.public_ws_port || 20822),
+    Number(state.settings?.public_anytls_port || 20823),
+    Number(state.settings?.public_tuic_port || 20824),
     Number(state.settings?.sub_port || 20880),
     ...(state.settings?.regions || []).map((r) => Number(r.lan_port)),
   ]);
@@ -97,6 +101,11 @@ function renderRegions() {
 
       const isEnabled = r.enabled !== false;
       const protosSummary = protos.slice(0, 3).join(" > ") + (protos.length > 3 ? " …" : "");
+      const pinnedCount = Array.isArray(r.pinned_nodes) ? r.pinned_nodes.length : 0;
+      const blockedCount = Array.isArray(r.blocked_nodes) ? r.blocked_nodes.length : 0;
+      const overrideBadge = pinnedCount + blockedCount > 0
+        ? `<span class="badge mono">${escapeHtml(t("regions.nodes_override_badge", { pinned: pinnedCount, blocked: blockedCount }))}</span>`
+        : "";
       return `
       <article class="region-card${isEnabled ? "" : " is-paused"}" data-idx="${idx}">
         <div class="region-card-head">
@@ -104,10 +113,12 @@ function renderRegions() {
             <span class="region-card-index mono">#${idx + 1}</span>
             <strong class="region-card-title">${escapeHtml(r.remark || r.tag || t("regions.new_name"))}</strong>
             <span class="muted mono region-card-port">:${escapeHtml(r.lan_port)}</span>
+            ${overrideBadge}
             ${isEnabled ? "" : `<span class="badge badge-warn">${escapeHtml(t("regions.paused_badge"))}</span>`}
           </div>
           <div class="head-actions">
             <button type="button" class="btn btn-ghost btn-sm" data-action="toggle-enabled" data-idx="${idx}">${escapeHtml(t(isEnabled ? "regions.pause" : "regions.resume"))}</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="inspect-nodes" data-idx="${idx}">${escapeHtml(t("regions.nodes_btn"))}</button>
             <button type="button" class="btn btn-secondary btn-sm" data-action="preview" data-idx="${idx}">${escapeHtml(t("regions.preview"))}</button>
             <button type="button" class="btn btn-danger-outline btn-sm" data-action="delete" data-idx="${idx}">${escapeHtml(t("regions.delete"))}</button>
           </div>
@@ -209,6 +220,20 @@ function populateGlobalForm() {
   $("#g-ws-public-port").value = s.public_ws_public_port ?? 443;
   const wsPubPortField = $("#g-ws-pub-port-field");
   if (wsPubPortField) wsPubPortField.hidden = $("#g-ws-mode").value !== "reverse_proxy";
+  $("#g-anytls-enabled").checked = Boolean(s.public_anytls_enabled);
+  $("#g-anytls-port").value = s.public_anytls_port ?? 20823;
+  $("#g-tuic-enabled").checked = Boolean(s.public_tuic_enabled);
+  $("#g-tuic-port").value = s.public_tuic_port ?? 20824;
+  $("#g-tuic-congestion").value = ["bbr", "cubic", "new_reno"].includes(s.public_tuic_congestion)
+    ? s.public_tuic_congestion
+    : "bbr";
+  $("#g-dns-mode").value = s.dns_mode === "custom" ? "custom" : "local";
+  $("#g-dns-strategy").value = ["prefer_ipv4", "prefer_ipv6", "ipv4_only", "ipv6_only"].includes(s.dns_strategy)
+    ? s.dns_strategy
+    : "prefer_ipv4";
+  $("#g-dns-remote").value = s.dns_remote || "";
+  $("#g-dns-direct").value = s.dns_direct || "";
+  syncDnsFieldsVisibility();
   $("#g-failover-enabled").checked = Boolean(s.failover_enabled);
   $("#g-failover-interval").value = s.failover_interval_seconds ?? 60;
   $("#g-failover-threshold").value = s.failover_threshold ?? 3;
@@ -262,6 +287,19 @@ function readGlobalIntoSettings() {
   s.public_ws_path = $("#g-ws-path").value.trim() || "/ws";
   s.public_ws_host = $("#g-ws-host").value.trim();
   s.public_ws_public_port = Number($("#g-ws-public-port").value) || 443;
+  s.public_anytls_enabled = $("#g-anytls-enabled").checked;
+  s.public_anytls_port = Number($("#g-anytls-port").value) || 20823;
+  s.public_tuic_enabled = $("#g-tuic-enabled").checked;
+  s.public_tuic_port = Number($("#g-tuic-port").value) || 20824;
+  s.public_tuic_congestion = ["bbr", "cubic", "new_reno"].includes($("#g-tuic-congestion").value)
+    ? $("#g-tuic-congestion").value
+    : "bbr";
+  s.dns_mode = $("#g-dns-mode").value === "custom" ? "custom" : "local";
+  s.dns_strategy = ["prefer_ipv4", "prefer_ipv6", "ipv4_only", "ipv6_only"].includes($("#g-dns-strategy").value)
+    ? $("#g-dns-strategy").value
+    : "prefer_ipv4";
+  s.dns_remote = $("#g-dns-remote").value.trim();
+  s.dns_direct = $("#g-dns-direct").value.trim();
   s.failover_enabled = $("#g-failover-enabled").checked;
   s.failover_interval_seconds = Number($("#g-failover-interval").value) || 60;
   s.failover_threshold = Number($("#g-failover-threshold").value) || 3;
@@ -595,6 +633,134 @@ function renderRouteRules() {
     .join("");
 }
 
+const nodeInspector = {
+  idx: -1,
+  tag: "",
+  remark: "",
+  fromCache: false,
+  nodes: [],
+  pinned: [],
+  blocked: [],
+};
+
+function syncDnsFieldsVisibility() {
+  const isCustom = $("#g-dns-mode")?.value === "custom";
+  for (const sel of ["#g-dns-strategy-field", "#g-dns-remote-field", "#g-dns-direct-field"]) {
+    const el = $(sel);
+    if (el) el.hidden = !isCustom;
+  }
+}
+
+function renderNodeInspectorList() {
+  const metaEl = $("#region-nodes-meta");
+  const listEl = $("#region-nodes-list");
+  if (!metaEl || !listEl) return;
+  const query = ($("#region-nodes-filter")?.value || "").trim().toLowerCase();
+  const pinnedSet = new Set(nodeInspector.pinned);
+  const blockedSet = new Set(nodeInspector.blocked);
+  const srcLabel = nodeInspector.fromCache ? t("nodes.src_cache") : t("nodes.src_live");
+  metaEl.textContent = t("nodes.meta_summary", {
+    total: nodeInspector.nodes.length,
+    source: srcLabel,
+    pinned: nodeInspector.pinned.length,
+    blocked: nodeInspector.blocked.length,
+  });
+
+  const rows = [];
+  nodeInspector.nodes.forEach((n, idx) => {
+    const remark = String(n.remark || "");
+    const proto = String(n.protocol || "");
+    const server = String(n.server || "");
+    if (
+      query
+      && !remark.toLowerCase().includes(query)
+      && !proto.toLowerCase().includes(query)
+      && !server.toLowerCase().includes(query)
+    ) {
+      return;
+    }
+    const cleanRemark = remark.trim();
+    const isPinned = pinnedSet.has(cleanRemark);
+    const isBlocked = blockedSet.has(cleanRemark);
+    const rowCls = isPinned ? " is-pinned" : isBlocked ? " is-blocked" : "";
+    let statusBadge = "";
+    if (isPinned) {
+      statusBadge = `<span class="badge badge-ok">${escapeHtml(t("nodes.status_pinned"))}</span>`;
+    } else if (isBlocked) {
+      statusBadge = `<span class="badge badge-danger">${escapeHtml(t("nodes.status_blocked"))}</span>`;
+    } else if (n.selected) {
+      statusBadge = `<span class="badge badge-ok">${escapeHtml(t("nodes.status_selected"))}</span>`;
+    } else if (n.status === "excluded_regex") {
+      statusBadge = `<span class="badge badge-warn">${escapeHtml(t("nodes.status_excluded_regex"))}</span>`;
+    } else if (n.status === "excluded_protocol") {
+      statusBadge = `<span class="badge badge-warn">${escapeHtml(t("nodes.status_excluded_proto"))}</span>`;
+    } else {
+      statusBadge = `<span class="badge">${escapeHtml(t("nodes.status_eligible"))}</span>`;
+    }
+    rows.push(`
+      <div class="node-inspector-row${rowCls}">
+        <div class="node-inspector-main">
+          <div class="node-inspector-title">
+            ${statusBadge}
+            <span class="badge mono">${escapeHtml(proto)}</span>
+            <strong>${escapeHtml(remark)}</strong>
+          </div>
+          <div class="muted mono" style="font-size:var(--text-sm);">${escapeHtml(server)}:${escapeHtml(n.server_port || 0)}</div>
+        </div>
+        <div class="node-inspector-actions">
+          <button type="button" class="btn ${isPinned ? "btn-primary" : "btn-secondary"} btn-sm" data-node-act="pin" data-node-idx="${idx}">${escapeHtml(t(isPinned ? "nodes.unpin_btn" : "nodes.pin_btn"))}</button>
+          <button type="button" class="btn ${isBlocked ? "btn-danger" : "btn-danger-outline"} btn-sm" data-node-act="block" data-node-idx="${idx}">${escapeHtml(t(isBlocked ? "nodes.unblock_btn" : "nodes.block_btn"))}</button>
+        </div>
+      </div>`);
+  });
+
+  listEl.innerHTML = rows.length
+    ? rows.join("")
+    : `<p class="muted" style="margin:0.5rem 0;">${escapeHtml(t("nodes.empty"))}</p>`;
+}
+
+async function openRegionNodesDialog(idx, { refresh = false } = {}) {
+  const r = state.settings?.regions?.[idx];
+  const tag = String(r?.tag || "").trim();
+  if (state.setupMode || !tag) {
+    showToast(t("nodes.unsaved_setup"), "warn");
+    return;
+  }
+  const dialog = $("#region-nodes-dialog");
+  const errBox = $("#region-nodes-error");
+  const listEl = $("#region-nodes-list");
+  const metaEl = $("#region-nodes-meta");
+  const refreshBtn = $("#btn-region-nodes-refresh");
+  if (!dialog || !listEl || !metaEl) return;
+
+  nodeInspector.idx = idx;
+  nodeInspector.tag = tag;
+  nodeInspector.remark = String(r.remark || tag);
+  $("#region-nodes-title").textContent = t("nodes.dialog_title_region", { name: nodeInspector.remark });
+  errBox.hidden = true;
+  errBox.textContent = "";
+  metaEl.textContent = t("nodes.loading");
+  listEl.innerHTML = `<p class="muted" style="margin:0.5rem 0;">${escapeHtml(t("nodes.loading"))}</p>`;
+  if (!refresh && $("#region-nodes-filter")) $("#region-nodes-filter").value = "";
+  if (!dialog.open) dialog.showModal();
+  if (refreshBtn) setBtnLoading(refreshBtn, true, t("nodes.refreshing"));
+  try {
+    const data = await api(`/api/regions/${encodeURIComponent(tag)}/nodes${refresh ? "?refresh=1" : ""}`);
+    nodeInspector.fromCache = Boolean(data.from_cache);
+    nodeInspector.nodes = Array.isArray(data.nodes) ? data.nodes : [];
+    nodeInspector.pinned = Array.isArray(data.pinned_nodes) ? [...data.pinned_nodes] : [];
+    nodeInspector.blocked = Array.isArray(data.blocked_nodes) ? [...data.blocked_nodes] : [];
+    renderNodeInspectorList();
+  } catch (err) {
+    errBox.textContent = err.message;
+    errBox.hidden = false;
+    metaEl.textContent = "";
+    listEl.innerHTML = "";
+  } finally {
+    if (refreshBtn) setBtnLoading(refreshBtn, false);
+  }
+}
+
 function bindRegionsAndGlobalEvents() {
   $("#preview-dialog-body").addEventListener("click", (e) => {
     const pickBtn = e.target.closest("button[data-pick-remark]");
@@ -612,6 +778,10 @@ function bindRegionsAndGlobalEvents() {
   $("#g-ws-mode").addEventListener("change", () => {
     const field = $("#g-ws-pub-port-field");
     if (field) field.hidden = $("#g-ws-mode").value !== "reverse_proxy";
+    setGlobalDirty(true);
+  });
+  $("#g-dns-mode").addEventListener("change", () => {
+    syncDnsFieldsVisibility();
     setGlobalDirty(true);
   });
   $("#btn-probe-sni").addEventListener("click", async () => {
@@ -856,6 +1026,8 @@ function bindRegionsAndGlobalEvents() {
       exclude_regex: DEFAULT_EXCLUDE_REGEX,
       top_n: 1,
       detour_exit: "",
+      pinned_nodes: [],
+      blocked_nodes: [],
     });
     markRegionsDirty();
     renderRegions();
@@ -953,6 +1125,8 @@ function bindRegionsAndGlobalEvents() {
       r.enabled = !currentlyEnabled;
       markRegionsDirty();
       renderRegions();
+    } else if (action === "inspect-nodes") {
+      await openRegionNodesDialog(idx);
     } else if (action === "preview") {
       await previewRegion(idx);
     } else if (action === "delete") {
@@ -989,6 +1163,78 @@ function bindRegionsAndGlobalEvents() {
       r.protocols = list;
       markRegionsDirty();
       renderRegions();
+    }
+  });
+
+  // Upstream Node Inspector events
+  $("#region-nodes-filter")?.addEventListener("input", renderNodeInspectorList);
+  $("#region-nodes-list")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-node-act]");
+    if (!btn) return;
+    const nIdx = Number(btn.dataset.nodeIdx);
+    const node = nodeInspector.nodes[nIdx];
+    if (!node) return;
+    const remark = String(node.remark || "").trim();
+    if (!remark) return;
+    const act = btn.dataset.nodeAct;
+    if (act === "pin") {
+      if (nodeInspector.pinned.includes(remark)) {
+        nodeInspector.pinned = nodeInspector.pinned.filter((x) => x !== remark);
+      } else {
+        nodeInspector.pinned = [...nodeInspector.pinned, remark];
+        nodeInspector.blocked = nodeInspector.blocked.filter((x) => x !== remark);
+      }
+    } else if (act === "block") {
+      if (nodeInspector.blocked.includes(remark)) {
+        nodeInspector.blocked = nodeInspector.blocked.filter((x) => x !== remark);
+      } else {
+        nodeInspector.blocked = [...nodeInspector.blocked, remark];
+        nodeInspector.pinned = nodeInspector.pinned.filter((x) => x !== remark);
+      }
+    }
+    renderNodeInspectorList();
+  });
+  $("#btn-region-nodes-refresh")?.addEventListener("click", () => {
+    if (nodeInspector.idx >= 0) openRegionNodesDialog(nodeInspector.idx, { refresh: true });
+  });
+  $("#btn-region-nodes-clear")?.addEventListener("click", () => {
+    nodeInspector.pinned = [];
+    nodeInspector.blocked = [];
+    renderNodeInspectorList();
+  });
+  $("#btn-region-nodes-cancel")?.addEventListener("click", () => {
+    $("#region-nodes-dialog")?.close();
+  });
+  $("#btn-region-nodes-save")?.addEventListener("click", async () => {
+    if (!nodeInspector.tag) return;
+    const btn = $("#btn-region-nodes-save");
+    const errBox = $("#region-nodes-error");
+    errBox.hidden = true;
+    setBtnLoading(btn, true, t("btn.saving"));
+    try {
+      const res = await api(`/api/regions/${encodeURIComponent(nodeInspector.tag)}/nodes`, {
+        method: "PUT",
+        body: {
+          pinned_nodes: nodeInspector.pinned,
+          blocked_nodes: nodeInspector.blocked,
+        },
+      });
+      const target = state.settings?.regions?.[nodeInspector.idx];
+      if (target && String(target.tag || "").toLowerCase() === nodeInspector.tag) {
+        target.pinned_nodes = Array.isArray(res.pinned_nodes) ? [...res.pinned_nodes] : [...nodeInspector.pinned];
+        target.blocked_nodes = Array.isArray(res.blocked_nodes) ? [...res.blocked_nodes] : [...nodeInspector.blocked];
+      }
+      renderRegions();
+      $("#region-nodes-dialog")?.close();
+      showToast(t("nodes.saved_toast", { name: nodeInspector.remark || nodeInspector.tag }), "ok");
+      const refreshes = [loadStatus()];
+      if ($("#settings-history-disclosure")?.open) refreshes.push(hooks.loadSettingsHistory());
+      await Promise.all(refreshes);
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.hidden = false;
+    } finally {
+      setBtnLoading(btn, false);
     }
   });
 

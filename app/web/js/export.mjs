@@ -101,6 +101,14 @@ function renderCustomSubscriptions() {
         : sub.disabled_reason === "quota_exceeded"
           ? `<span class="badge badge-danger">${escapeHtml(t("subs.reason_quota"))}</span>`
           : "";
+      const ipInfo = state.lastTelemetry?.sub_online_ips?.[sub.id];
+      const onlineCount = Number(ipInfo?.online_ip_count || 0);
+      const maxIps = Number(sub.max_online_ips || ipInfo?.max_online_ips || 0);
+      const ipList = Array.isArray(ipInfo?.online_ips) ? ipInfo.online_ips : [];
+      const ipExceeded = maxIps > 0 && onlineCount > maxIps;
+      const ipBadge = onlineCount > 0 || maxIps > 0
+        ? `<span class="badge mono ${ipExceeded ? "badge-danger" : ""}" title="${escapeHtml(ipList.join(", ") || t("subs.online_ips_none"))}">${escapeHtml(maxIps > 0 ? t("subs.online_ips_limit", { count: onlineCount, limit: maxIps }) : t("subs.online_ips_count", { count: onlineCount }))}</span>`
+        : "";
       return `
       <article class="custom-sub-card${sub.enabled ? "" : " is-paused"}" data-sub-id="${escapeHtml(sub.id)}">
         <header class="sub-card-head">
@@ -108,6 +116,7 @@ function renderCustomSubscriptions() {
             <strong>${escapeHtml(sub.name)}</strong>
             <span class="badge ${sub.enabled ? "badge-ok" : "badge-warn"}">${escapeHtml(t(sub.enabled ? "subs.badge_active" : "subs.badge_paused"))}</span>
             ${reasonBadge}
+            ${ipBadge}
           </div>
           <div class="head-actions">
             <button type="button" class="btn btn-primary btn-sm" data-sub-action="copy" data-sub-id="${escapeHtml(sub.id)}">${escapeHtml(t("export.copy_link"))}</button>
@@ -153,6 +162,7 @@ function openSubDialog(existingSub = null) {
   const rawExp = existingSub && existingSub.expires_at ? String(existingSub.expires_at) : "";
   $("#sub-expires-at").value = rawExp ? rawExp.slice(0, 16) : "";
   $("#sub-traffic-limit").value = existingSub ? Number(existingSub.traffic_limit_gb || 0) : 0;
+  $("#sub-max-online-ips").value = existingSub ? Number(existingSub.max_online_ips || 0) : 0;
 
   const selected = new Set(existingSub ? existingSub.regions || [] : []);
   const avail = state.exportData?.available_regions || [];
@@ -190,11 +200,18 @@ function renderExport(data) {
   } else {
     warnBox.hidden = true;
   }
+  const extraPorts = [
+    pi.hy2_enabled ? `<span>Hy2: <code class="mono">:${escapeHtml(pi.hy2_port)}/udp</code></span>` : "",
+    pi.ws_enabled ? `<span>WS: <code class="mono">:${escapeHtml(pi.ws_mode === "reverse_proxy" ? pi.ws_public_port : pi.ws_port)}/tcp</code></span>` : "",
+    pi.anytls_enabled ? `<span>AnyTLS: <code class="mono">:${escapeHtml(pi.anytls_port)}/tcp</code></span>` : "",
+    pi.tuic_enabled ? `<span>TUIC v5: <code class="mono">:${escapeHtml(pi.tuic_port)}/udp</code></span>` : "",
+  ].join("");
   $("#export-public-meta").innerHTML = `
     <span>${escapeHtml(t("export.meta_domain"))}: <code class="mono">${escapeHtml(pi.domain)}:${escapeHtml(pi.vless_port)}</code></span>
     <span>SNI: <code class="mono">${escapeHtml(pi.sni)}</code></span>
     <span>ShortID: <code class="mono">${escapeHtml(pi.short_id)}</code></span>
     <span>PublicKey: <code class="mono">${escapeHtml(String(pi.public_key || "").slice(0, 14))}…</code></span>
+    ${extraPorts}
   `;
 
   if (!$("#export-lan-host").value) {
@@ -279,6 +296,7 @@ function bindExportEvents() {
     const rawExp = $("#sub-expires-at").value.trim();
     const expiresAt = rawExp ? `${rawExp}:00Z` : "";
     const trafficLimitGb = Number($("#sub-traffic-limit").value) || 0;
+    const maxOnlineIps = Math.max(0, Math.min(100, Math.trunc(Number($("#sub-max-online-ips").value) || 0)));
     const regions = $$("#sub-regions-checklist input[type='checkbox']:checked").map((el) => el.value);
     if (!name) {
       $("#sub-name").focus();
@@ -295,13 +313,13 @@ function bindExportEvents() {
       if (editId) {
         await api(`/api/subscriptions/${encodeURIComponent(editId)}`, {
           method: "PUT",
-          body: { name, include_auto: includeAuto, enabled, regions, expires_at: expiresAt, traffic_limit_gb: trafficLimitGb },
+          body: { name, include_auto: includeAuto, enabled, regions, expires_at: expiresAt, traffic_limit_gb: trafficLimitGb, max_online_ips: maxOnlineIps },
         });
         showToast(t("subs.saved_updated", { name }), "ok");
       } else {
         await api("/api/subscriptions", {
           method: "POST",
-          body: { name, include_auto: includeAuto, enabled, regions, expires_at: expiresAt, traffic_limit_gb: trafficLimitGb },
+          body: { name, include_auto: includeAuto, enabled, regions, expires_at: expiresAt, traffic_limit_gb: trafficLimitGb, max_online_ips: maxOnlineIps },
         });
         showToast(t("subs.saved_created", { name }), "ok");
       }

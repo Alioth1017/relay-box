@@ -233,6 +233,7 @@ function renderTelemetry(data) {
     state.lastTelemetryRegionsJson = nextRegionsJson;
   }
   renderFailoverPanel(data.failover);
+  if (state.exportData) hooks.renderCustomSubscriptions?.();
 }
 
 function renderFailoverPanel(failover) {
@@ -385,11 +386,11 @@ async function loadActiveConnections() {
       listEl.innerHTML = `<p class="muted" style="margin:0.4rem 0 0;">${escapeHtml(t("conns.empty"))}</p>`;
       return;
     }
-    listEl.innerHTML = `<table class="data-table"><thead><tr><th>Sub</th><th>Host</th><th>Proto</th><th>Traffic</th><th></th></tr></thead><tbody>${rows
+    listEl.innerHTML = `<table class="data-table"><thead><tr><th>Sub</th><th>${escapeHtml(t("conns.col_src_ip"))}</th><th>Host</th><th>Proto</th><th>Traffic</th><th></th></tr></thead><tbody>${rows
       .slice(0, 50)
       .map(
         (r) =>
-          `<tr><td class="mono">${escapeHtml(r.sub_id)}</td><td class="mono">${escapeHtml(`${r.host}:${r.port}`)}</td><td class="mono">${escapeHtml(r.network)}</td><td class="mono">${escapeHtml(formatBytesHuman((r.upload || 0) + (r.download || 0)))}</td><td><button type="button" class="btn btn-danger-outline btn-sm" data-close-conn="${escapeHtml(r.id)}">${escapeHtml(t("conns.close"))}</button></td></tr>`
+          `<tr><td class="mono">${escapeHtml(r.sub_id)}</td><td class="mono">${escapeHtml(r.source_ip || "--")}</td><td class="mono">${escapeHtml(`${r.host}:${r.port}`)}</td><td class="mono">${escapeHtml(r.network)}</td><td class="mono">${escapeHtml(formatBytesHuman((r.upload || 0) + (r.download || 0)))}</td><td><button type="button" class="btn btn-danger-outline btn-sm" data-close-conn="${escapeHtml(r.id)}">${escapeHtml(t("conns.close"))}</button></td></tr>`
       )
       .join("")}</tbody></table>`;
   } catch {}

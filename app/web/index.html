@@ -616,6 +616,60 @@
                 </div>
                 <div class="field span-2">
                   <label class="checkbox-inline">
+                    <input id="g-anytls-enabled" type="checkbox">
+                    <span data-i18n="global.anytls_enabled">启用可选 AnyTLS 公网入站（TCP，需先安装有效 TLS 证书）</span>
+                  </label>
+                </div>
+                <div class="field">
+                  <label for="g-anytls-port" data-i18n="global.anytls_port">AnyTLS TCP 端口</label>
+                  <input id="g-anytls-port" type="number" min="1" max="65535" value="20823" class="mono">
+                </div>
+                <div class="field span-2">
+                  <label class="checkbox-inline">
+                    <input id="g-tuic-enabled" type="checkbox">
+                    <span data-i18n="global.tuic_enabled">启用可选 TUIC v5 公网入站（UDP，需先安装有效 TLS 证书）</span>
+                  </label>
+                </div>
+                <div class="field">
+                  <label for="g-tuic-port" data-i18n="global.tuic_port">TUIC v5 UDP 端口</label>
+                  <input id="g-tuic-port" type="number" min="1" max="65535" value="20824" class="mono">
+                </div>
+                <div class="field">
+                  <label for="g-tuic-congestion" data-i18n="global.tuic_congestion">TUIC 拥塞控制算法</label>
+                  <select id="g-tuic-congestion">
+                    <option value="bbr">bbr</option>
+                    <option value="cubic">cubic</option>
+                    <option value="new_reno">new_reno</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="g-dns-mode" data-i18n="global.dns_mode">上游 DNS 模式</label>
+                  <select id="g-dns-mode">
+                    <option value="local" data-i18n="global.dns_mode_local">系统默认（Local）</option>
+                    <option value="custom" data-i18n="global.dns_mode_custom">自定义分流 DNS（DoH / DoT / UDP）</option>
+                  </select>
+                </div>
+                <div class="field" id="g-dns-strategy-field">
+                  <label for="g-dns-strategy" data-i18n="global.dns_strategy">DNS 解析策略</label>
+                  <select id="g-dns-strategy">
+                    <option value="prefer_ipv4" data-i18n="global.dns_strat_prefer_ipv4">优先 IPv4</option>
+                    <option value="prefer_ipv6" data-i18n="global.dns_strat_prefer_ipv6">优先 IPv6</option>
+                    <option value="ipv4_only" data-i18n="global.dns_strat_ipv4_only">仅 IPv4</option>
+                    <option value="ipv6_only" data-i18n="global.dns_strat_ipv6_only">仅 IPv6</option>
+                  </select>
+                </div>
+                <div class="field" id="g-dns-remote-field">
+                  <label for="g-dns-remote" data-i18n="global.dns_remote">远程 DNS（DoH / DoT / UDP）</label>
+                  <input id="g-dns-remote" type="text" class="mono" placeholder="https://1.1.1.1/dns-query">
+                  <span class="hint" data-i18n="global.dns_remote_hint">支持 https://、tls://、udp:// 公网地址，留空回退 local-dns。</span>
+                </div>
+                <div class="field" id="g-dns-direct-field">
+                  <label for="g-dns-direct" data-i18n="global.dns_direct">国内直连 DNS（可选）</label>
+                  <input id="g-dns-direct" type="text" class="mono" placeholder="https://223.5.5.5/dns-query">
+                  <span class="hint" data-i18n="global.dns_direct_hint">填写后 .cn 及常用国内域名自动走此 DNS，其余走远程 DNS。</span>
+                </div>
+                <div class="field span-2">
+                  <label class="checkbox-inline">
                     <input id="g-failover-enabled" type="checkbox">
                     <span data-i18n="global.failover_enabled">启用上游节点自动故障转移（Auto-Failover）</span>
                   </label>
@@ -895,6 +949,7 @@
                   <label class="checkbox-inline"><input id="notify-ev-cert_renew_failed" type="checkbox"><span data-i18n="notify.ev_cert_renew_failed">证书自动续期失败</span></label>
                   <label class="checkbox-inline"><input id="notify-ev-admin_lockout" type="checkbox"><span data-i18n="notify.ev_admin_lockout">后台触发防爆破锁定</span></label>
                   <label class="checkbox-inline"><input id="notify-ev-sub_governance" type="checkbox"><span data-i18n="notify.ev_sub_governance">自定义订阅到期/超额暂停</span></label>
+                  <label class="checkbox-inline"><input id="notify-ev-sub_ip_limit" type="checkbox"><span data-i18n="notify.ev_sub_ip_limit">自定义订阅在线 IP 超限</span></label>
                   <label class="checkbox-inline"><input id="notify-ev-node_failover" type="checkbox"><span data-i18n="notify.ev_node_failover">节点自动故障转移</span></label>
                   <label class="checkbox-inline"><input id="notify-ev-backup_failed" type="checkbox"><span data-i18n="notify.ev_backup_failed">定时加密备份失败</span></label>
                   <label class="checkbox-inline"><input id="notify-ev-update_available" type="checkbox"><span data-i18n="notify.ev_update_available">检测到新版本</span></label>
@@ -1213,7 +1268,6 @@
                   <input id="log-sse" type="checkbox">
                   <span data-i18n="tls.logs_sse">实时流 (SSE)</span>
                 </label>
-                </label>
                 <button type="button" id="btn-copy-logs" class="btn btn-ghost btn-sm" data-i18n="tls.logs_copy">复制日志</button>
                 <button type="button" id="btn-refresh-logs" class="btn btn-secondary btn-sm" data-i18n="tls.logs_refresh">刷新</button>
               </div>
@@ -1261,6 +1315,11 @@
         </div>
       </div>
       <div class="field">
+        <label for="sub-max-online-ips" data-i18n="subs.field_max_online_ips">在线设备 IP 软上限（0 不限）</label>
+        <input id="sub-max-online-ips" type="number" min="0" max="100" step="1" value="0" class="mono">
+        <span class="hint" data-i18n="subs.field_max_online_ips_hint">仅用于在线 IP 审计高亮与 Webhook 告警（sub_ip_limit），不强断现有连接。</span>
+      </div>
+      <div class="field">
         <label class="checkbox-inline">
           <input id="sub-enabled" type="checkbox" checked>
           <span data-i18n="subs.field_enabled">立即启用该订阅</span>
@@ -1298,6 +1357,32 @@
       </form>
     </div>
     <div id="preview-dialog-body" class="modal-body"></div>
+  </dialog>
+
+  <!-- Native Modal: Upstream Node Inspector (Pin / Block) -->
+  <dialog id="region-nodes-dialog" closedby="any" aria-labelledby="region-nodes-title" class="modal-dialog modal-lg">
+    <div class="modal-head">
+      <h1 id="region-nodes-title" data-i18n="nodes.dialog_title">节点审查与置顶/屏蔽</h1>
+      <div class="head-actions">
+        <button type="button" id="btn-region-nodes-refresh" class="btn btn-secondary btn-sm" data-i18n="nodes.refresh">重新拉取</button>
+        <form method="dialog">
+          <button type="submit" value="close" class="icon-btn" aria-label="关闭节点审查" data-i18n-aria-label="nodes.close">✕</button>
+        </form>
+      </div>
+    </div>
+    <div class="modal-body">
+      <div class="node-inspector-toolbar">
+        <p id="region-nodes-meta" class="muted mono" style="margin:0;font-size:var(--text-sm);"></p>
+        <input id="region-nodes-filter" type="search" class="input-sm mono" data-i18n-placeholder="nodes.filter_placeholder" placeholder="按名称/协议/服务器过滤...">
+      </div>
+      <div id="region-nodes-error" class="callout callout-danger" role="alert" hidden></div>
+      <div id="region-nodes-list" class="node-inspector-list"></div>
+      <div class="modal-actions" style="margin-top:0.85rem;">
+        <button type="button" id="btn-region-nodes-clear" class="btn btn-ghost btn-sm" data-i18n="nodes.clear_btn">清空覆盖</button>
+        <button type="button" id="btn-region-nodes-cancel" class="btn btn-secondary" data-i18n="confirm.cancel">取消</button>
+        <button type="button" id="btn-region-nodes-save" class="btn btn-primary" data-i18n="nodes.save_btn">保存并应用</button>
+      </div>
+    </div>
   </dialog>
 
   <!-- Native Modal: QR Code -->

@@ -54,6 +54,7 @@ class SubscriptionRoutesMixin:
         active_tags: set[str],
         expires_at: str = "",
         traffic_limit_gb: float = 0.0,
+        max_online_ips: int = 0,
         disabled_reason: str = "",
         usage: dict[str, int] | None = None,
     ) -> dict[str, Any]:
@@ -94,6 +95,7 @@ class SubscriptionRoutesMixin:
             "inactive_regions": inactive_list,
             "expires_at": expires_at,
             "traffic_limit_gb": traffic_limit_gb,
+            "max_online_ips": max_online_ips,
             "disabled_reason": disabled_reason,
             "usage": usage or {"upload_bytes": 0, "download_bytes": 0, "total_bytes": 0},
             "portal_url": portal_url,
@@ -106,7 +108,7 @@ class SubscriptionRoutesMixin:
         self,
         body: dict[str, Any],
         all_region_tags: set[str],
-    ) -> tuple[str, bool, bool, list[str], str, float]:
+    ) -> tuple[str, bool, bool, list[str], str, float, int]:
         name = str(body.get("name") or "").strip()
         if not name or len(name) > 60:
             raise ValueError(
@@ -148,7 +150,26 @@ class SubscriptionRoutesMixin:
             )
         expires_at = normalize_expires_at(body.get("expires_at", ""))
         traffic_limit_gb = normalize_traffic_limit_gb(body.get("traffic_limit_gb", 0))
-        return name, enabled, include_auto, regions, expires_at, traffic_limit_gb
+        raw_max_ips = body.get("max_online_ips", 0)
+        if raw_max_ips is None or raw_max_ips == "":
+            max_online_ips = 0
+        elif isinstance(raw_max_ips, bool) or not isinstance(raw_max_ips, int):
+            raise ValueError(
+                self._msg(
+                    "max_online_ips 必须是 0~100 的整数",
+                    "max_online_ips must be an integer between 0 and 100",
+                )
+            )
+        elif not (0 <= raw_max_ips <= 100):
+            raise ValueError(
+                self._msg(
+                    "max_online_ips 必须在 0~100 之间",
+                    "max_online_ips must be between 0 and 100",
+                )
+            )
+        else:
+            max_online_ips = raw_max_ips
+        return name, enabled, include_auto, regions, expires_at, traffic_limit_gb, max_online_ips
 
     def _handle_export(self) -> None:
         pub_path = self.state.data_dir / "public_inbound.json"
@@ -237,6 +258,7 @@ class SubscriptionRoutesMixin:
                     active_tags=active_tags,
                     expires_at=str(sub.get("expires_at") or ""),
                     traffic_limit_gb=float(sub.get("traffic_limit_gb") or 0.0),
+                    max_online_ips=int(sub.get("max_online_ips") or 0),
                     disabled_reason=str(sub.get("disabled_reason") or ""),
                     usage=usage_map.get(sub_id_str),
                 )
@@ -291,11 +313,18 @@ class SubscriptionRoutesMixin:
             ]
         share_links = []
         for idx, uri in enumerate(raw_links):
-            is_hy2 = uri.lower().startswith(("hysteria2://", "hy2://"))
+            low = uri.lower()
+            is_hy2 = low.startswith(("hysteria2://", "hy2://"))
+            is_anytls = low.startswith("anytls://")
+            is_tuic = low.startswith("tuic://")
             frag = unquote(urlsplit(uri).fragment).strip()
-            is_ws = (not is_hy2) and frag.endswith(" [WS]")
+            is_ws = (not is_hy2 and not is_anytls and not is_tuic) and frag.endswith(" [WS]")
             if is_hy2 and frag.endswith(" [Hy2]"):
                 base_remark = frag[:-6]
+            elif is_anytls and frag.endswith(" [AnyTLS]"):
+                base_remark = frag[:-9]
+            elif is_tuic and frag.endswith(" [TUIC]"):
+                base_remark = frag[:-7]
             elif is_ws:
                 base_remark = frag[:-5]
             else:
@@ -305,7 +334,11 @@ class SubscriptionRoutesMixin:
                 fallback_tag = user_order[idx] if idx < len(user_order) else f"node-{idx}"
                 matched_tag = fallback_tag if not frag else f"node-{idx}"
             display_remark = frag or remark_map.get(matched_tag, matched_tag)
-            proto = "hysteria2" if is_hy2 else ("vless-ws" if is_ws else "vless")
+            proto = (
+                "hysteria2"
+                if is_hy2
+                else ("anytls" if is_anytls else ("tuic" if is_tuic else ("vless-ws" if is_ws else "vless")))
+            )
             share_links.append(
                 {
                     "tag": matched_tag,
@@ -343,6 +376,11 @@ class SubscriptionRoutesMixin:
                 "ws_path": str(settings.get("public_ws_path") or "/ws"),
                 "ws_host": str(settings.get("public_ws_host") or ""),
                 "ws_public_port": int(settings.get("public_ws_public_port", 443)),
+                "anytls_enabled": bool(settings.get("public_anytls_enabled", False)),
+                "anytls_port": int(settings.get("public_anytls_port", 20823)),
+                "tuic_enabled": bool(settings.get("public_tuic_enabled", False)),
+                "tuic_port": int(settings.get("public_tuic_port", 20824)),
+                "tuic_congestion": str(settings.get("public_tuic_congestion") or "bbr"),
                 "users": [u for u in user_order if u in users_map],
             },
         }
@@ -362,7 +400,7 @@ class SubscriptionRoutesMixin:
         settings = load_settings(settings_path)
         all_region_tags = {str(r["tag"]) for r in settings["regions"]}
         active_tags = {str(r["tag"]) for r in settings["regions"] if r.get("enabled", True)}
-        name, enabled, include_auto, regions, expires_at, traffic_limit_gb = self._validate_custom_sub_payload(body, all_region_tags)
+        name, enabled, include_auto, regions, expires_at, traffic_limit_gb, max_online_ips = self._validate_custom_sub_payload(body, all_region_tags)
 
         with self.state.mutation_guard():
             old_text = pub_path.read_text(encoding="utf-8")
@@ -395,8 +433,11 @@ class SubscriptionRoutesMixin:
                 "regions": regions,
                 "users": {t: str(uuid.uuid4()) for t in targets},
                 "hy2_users": {t: generate_hy2_password() for t in targets},
+                "anytls_users": {t: generate_hy2_password() for t in targets},
+                "tuic_users": {t: generate_hy2_password() for t in targets},
                 "expires_at": expires_at,
                 "traffic_limit_gb": traffic_limit_gb,
+                "max_online_ips": max_online_ips,
                 "disabled_reason": "",
             }
             subs.append(new_sub)
@@ -432,6 +473,7 @@ class SubscriptionRoutesMixin:
                         active_tags=active_tags,
                         expires_at=expires_at,
                         traffic_limit_gb=traffic_limit_gb,
+                        max_online_ips=max_online_ips,
                         disabled_reason="",
                     ),
                 },
@@ -467,10 +509,13 @@ class SubscriptionRoutesMixin:
                 "regions": body.get("regions", target_sub.get("regions", [])),
                 "expires_at": body.get("expires_at", target_sub.get("expires_at", "")),
                 "traffic_limit_gb": body.get("traffic_limit_gb", target_sub.get("traffic_limit_gb", 0)),
+                "max_online_ips": body.get("max_online_ips", target_sub.get("max_online_ips", 0)),
             }
-            name, enabled, include_auto, regions, expires_at, traffic_limit_gb = self._validate_custom_sub_payload(merged, all_region_tags)
+            name, enabled, include_auto, regions, expires_at, traffic_limit_gb, max_online_ips = self._validate_custom_sub_payload(merged, all_region_tags)
             old_users = target_sub.get("users") if isinstance(target_sub.get("users"), dict) else {}
             old_hy2 = target_sub.get("hy2_users") if isinstance(target_sub.get("hy2_users"), dict) else {}
+            old_anytls = target_sub.get("anytls_users") if isinstance(target_sub.get("anytls_users"), dict) else {}
+            old_tuic = target_sub.get("tuic_users") if isinstance(target_sub.get("tuic_users"), dict) else {}
             new_targets = (["auto"] if include_auto else []) + regions
             new_users = {
                 t: (str(old_users[t]) if old_users.get(t) else str(uuid.uuid4()))
@@ -480,6 +525,14 @@ class SubscriptionRoutesMixin:
                 t: (str(old_hy2[t]) if old_hy2.get(t) else generate_hy2_password())
                 for t in new_targets
             }
+            new_anytls = {
+                t: (str(old_anytls[t]) if old_anytls.get(t) else generate_hy2_password())
+                for t in new_targets
+            }
+            new_tuic = {
+                t: (str(old_tuic[t]) if old_tuic.get(t) else generate_hy2_password())
+                for t in new_targets
+            }
             disabled_reason = "" if enabled else str(target_sub.get("disabled_reason") or "")
             target_sub["name"] = name
             target_sub["enabled"] = enabled
@@ -487,8 +540,11 @@ class SubscriptionRoutesMixin:
             target_sub["regions"] = regions
             target_sub["users"] = new_users
             target_sub["hy2_users"] = new_hy2
+            target_sub["anytls_users"] = new_anytls
+            target_sub["tuic_users"] = new_tuic
             target_sub["expires_at"] = expires_at
             target_sub["traffic_limit_gb"] = traffic_limit_gb
+            target_sub["max_online_ips"] = max_online_ips
             target_sub["disabled_reason"] = disabled_reason
 
             write_secure_file(pub_path, json.dumps(pub, indent=2, ensure_ascii=False) + "\n")
@@ -523,6 +579,7 @@ class SubscriptionRoutesMixin:
                         active_tags=active_tags,
                         expires_at=expires_at,
                         traffic_limit_gb=traffic_limit_gb,
+                        max_online_ips=max_online_ips,
                         disabled_reason=disabled_reason,
                         usage=usage_map.get(sub_id),
                     ),
@@ -602,6 +659,11 @@ class SubscriptionRoutesMixin:
                     if isinstance(hy2_map, dict):
                         for k in list(hy2_map.keys()):
                             hy2_map[k] = generate_hy2_password()
+                    for map_key in ("anytls_users", "tuic_users"):
+                        pw_map = pub.get(map_key)
+                        if isinstance(pw_map, dict):
+                            for k in list(pw_map.keys()):
+                                pw_map[k] = generate_hy2_password()
                     need_sb_reload = True
             else:
                 target_sub = next((s for s in subs if isinstance(s, dict) and s.get("id") == sub_id), None)
@@ -620,6 +682,11 @@ class SubscriptionRoutesMixin:
                     for k in list(sub_hy2.keys()):
                         sub_hy2[k] = generate_hy2_password()
                     target_sub["hy2_users"] = sub_hy2
+                    for map_key in ("anytls_users", "tuic_users"):
+                        pw_map = target_sub.get(map_key) if isinstance(target_sub.get(map_key), dict) else {}
+                        for k in list(pw_map.keys()):
+                            pw_map[k] = generate_hy2_password()
+                        target_sub[map_key] = pw_map
                     need_sb_reload = bool(target_sub.get("enabled", True))
 
             write_secure_file(pub_path, json.dumps(pub, indent=2, ensure_ascii=False) + "\n")

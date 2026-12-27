@@ -148,6 +148,17 @@
         { "expr": "relay_box_subscription_used_bytes", "legendFormat": "{{sub_id}}", "refId": "A" }
       ],
       "fieldConfig": { "defaults": { "unit": "bytes" }, "overrides": [] }
+    },
+    {
+      "id": 10,
+      "title": "Online IPs per Subscription",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 7, "w": 24, "x": 0, "y": 19 },
+      "targets": [
+        { "expr": "relay_box_subscription_online_ips", "legendFormat": "{{sub_id}}", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "min": 0 }, "overrides": [] }
     }
   ],
   "refresh": "30s",

@@ -29,7 +29,7 @@ import {
   renderStatus,
   renderTelemetry,
 } from "./js/dashboard.mjs";
-import { bindExportEvents, loadExport, renderExport } from "./js/export.mjs";
+import { bindExportEvents, loadExport, renderCustomSubscriptions, renderExport } from "./js/export.mjs";
 import { bindHistoryEvents, loadSettingsHistory } from "./js/history.mjs";
 import {
   bindRegionsAndGlobalEvents,
@@ -159,6 +159,7 @@ function switchTab(tab, { updateHash = true } = {}) {
     if (!state.loaded.notifications) loadNotifications();
   } else if (tab === "export") {
     loadExport();
+    loadTelemetry();
   }
   if (tab === "tls") {
     loadTls();
@@ -327,6 +328,7 @@ registerHooks({
   loadBackupSyncConfig,
   loadMetricsConfig,
   loadSettingsHistory,
+  renderCustomSubscriptions,
   renderExport,
   showLogin,
 });

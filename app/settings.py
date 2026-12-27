@@ -19,6 +19,10 @@ _SETTINGS_CACHE: dict[tuple[str, int, int, int, str, str], dict[str, Any]] = {}
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SETTINGS_SCHEMA_VERSION = 1
+DNS_MODES = ("local", "custom")
+DNS_STRATEGIES = ("", "prefer_ipv4", "prefer_ipv6", "ipv4_only", "ipv6_only")
+TUIC_CONGESTION_CONTROLS = ("bbr", "cubic", "new_reno")
+_DNS_SCHEMES = frozenset({"https", "tls", "udp"})
 
 DEFAULT_PROTOCOLS = [
     "anytls",
@@ -271,6 +275,72 @@ def _validate_regex(pattern: str, label: str) -> str:
     return pattern
 
 
+def validate_dns_server_url(raw_url: str, label: str = "dns_remote", *, allow_empty: bool = False) -> str:
+    """Validate a custom DNS server URL (https://, tls://, or udp://) blocking SSRF targets."""
+    val = str(raw_url or "").strip()
+    if not val:
+        if allow_empty:
+            return ""
+        raise ValueError(f"{label} must not be empty")
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in val):
+        raise ValueError(f"{label} must not contain whitespace or control characters")
+    parsed = urlsplit(val)
+    scheme = parsed.scheme.lower()
+    if scheme not in _DNS_SCHEMES:
+        raise ValueError(f"{label} must use https://, tls://, or udp://")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError(f"{label} must not contain credentials")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise ValueError(f"{label} must include a valid host")
+    if host == "localhost" or host.endswith(".localhost") or host in _METADATA_HOSTS:
+        raise ValueError(f"{label} must not target localhost or metadata hosts")
+    _validate_hostname(host, label)
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"{label} has an invalid port") from exc
+    if port is not None and not (1 <= port <= 65535):
+        raise ValueError(f"{label} port must be between 1 and 65535")
+    try:
+        ip_obj = ipaddress.ip_address(host)
+    except ValueError:
+        ip_obj = None
+    if ip_obj is not None:
+        norm_ip = getattr(ip_obj, "ipv4_mapped", None) or ip_obj
+        if (
+            norm_ip in _METADATA_IPS
+            or norm_ip.is_loopback
+            or norm_ip.is_link_local
+            or norm_ip.is_unspecified
+            or norm_ip.is_multicast
+            or norm_ip.is_reserved
+        ):
+            raise ValueError(f"{label} must not target loopback/link-local/metadata/reserved IP")
+    return val
+
+
+def _normalize_node_list(raw_list: Any, label: str, *, max_items: int) -> list[str]:
+    if raw_list is None:
+        return []
+    if not isinstance(raw_list, list):
+        raise ValueError(f"{label} must be a list of strings")
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw_list:
+        val = str(item or "").replace("\r", "").replace("\n", "").replace("\x00", "").strip()
+        if not val:
+            continue
+        if len(val) > 200:
+            raise ValueError(f"{label} entry exceeds 200 characters")
+        if val not in seen:
+            seen.add(val)
+            out.append(val)
+            if len(out) > max_items:
+                raise ValueError(f"{label} exceeds maximum of {max_items} entries")
+    return out
+
+
 def default_settings_template() -> dict[str, Any]:
     """Return a clean starter settings dict for Web Setup Mode."""
     return {
@@ -303,6 +373,15 @@ def default_settings_template() -> dict[str, Any]:
         "public_ws_path": "/ws",
         "public_ws_host": "",
         "public_ws_public_port": 443,
+        "dns_mode": "local",
+        "dns_remote": "https://1.1.1.1/dns-query",
+        "dns_direct": "udp://223.5.5.5:53",
+        "dns_strategy": "",
+        "public_anytls_enabled": False,
+        "public_anytls_port": 20823,
+        "public_tuic_enabled": False,
+        "public_tuic_port": 20824,
+        "public_tuic_congestion": "bbr",
         "failover_enabled": False,
         "failover_interval_seconds": 60,
         "failover_threshold": 3,
@@ -324,6 +403,8 @@ def default_settings_template() -> dict[str, Any]:
                 "exclude_regex": DEFAULT_EXCLUDE_REGEX,
                 "top_n": 1,
                 "detour_exit": "",
+                "pinned_nodes": [],
+                "blocked_nodes": [],
             }
         ],
     }
@@ -419,6 +500,45 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         443 if raw_ws_pub_port is None or raw_ws_pub_port == "" else raw_ws_pub_port,
         "public_ws_public_port",
     )
+
+    dns_mode = str(raw.get("dns_mode") or "local").strip().lower()
+    if dns_mode not in DNS_MODES:
+        raise ValueError(f"dns_mode must be one of {list(DNS_MODES)}")
+    raw_dns_remote = str(raw.get("dns_remote") or "").strip()
+    dns_remote = validate_dns_server_url(
+        raw_dns_remote,
+        "dns_remote",
+        allow_empty=(dns_mode != "custom"),
+    )
+    dns_direct = validate_dns_server_url(
+        str(raw.get("dns_direct") or "").strip(),
+        "dns_direct",
+        allow_empty=True,
+    )
+    dns_strategy = str(raw.get("dns_strategy") or "").strip().lower()
+    if dns_strategy not in DNS_STRATEGIES:
+        raise ValueError(f"dns_strategy must be one of {list(DNS_STRATEGIES)}")
+
+    public_anytls_enabled = raw.get("public_anytls_enabled", False)
+    if not isinstance(public_anytls_enabled, bool):
+        raise ValueError("public_anytls_enabled must be a boolean")
+    raw_anytls_port = raw.get("public_anytls_port", 20823)
+    public_anytls_port = _parse_port(
+        20823 if raw_anytls_port is None or raw_anytls_port == "" else raw_anytls_port,
+        "public_anytls_port",
+    )
+
+    public_tuic_enabled = raw.get("public_tuic_enabled", False)
+    if not isinstance(public_tuic_enabled, bool):
+        raise ValueError("public_tuic_enabled must be a boolean")
+    raw_tuic_port = raw.get("public_tuic_port", 20824)
+    public_tuic_port = _parse_port(
+        20824 if raw_tuic_port is None or raw_tuic_port == "" else raw_tuic_port,
+        "public_tuic_port",
+    )
+    public_tuic_congestion = str(raw.get("public_tuic_congestion") or "bbr").strip().lower()
+    if public_tuic_congestion not in TUIC_CONGESTION_CONTROLS:
+        raise ValueError(f"public_tuic_congestion must be one of {list(TUIC_CONGESTION_CONTROLS)}")
 
     failover_enabled = raw.get("failover_enabled", False)
     if not isinstance(failover_enabled, bool):
@@ -523,6 +643,22 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
                 f"Port conflict: public_ws_port ({public_ws_port}) already used by {used_ports[public_ws_port]}"
             )
         used_ports[public_ws_port] = "public_ws_port"
+    if public_anytls_enabled:
+        if public_anytls_port in used_ports:
+            raise ValueError(
+                f"Port conflict: public_anytls_port ({public_anytls_port}) already used by {used_ports[public_anytls_port]}"
+            )
+        used_ports[public_anytls_port] = "public_anytls_port"
+    if public_tuic_enabled:
+        if public_hy2_enabled and public_tuic_port == public_hy2_port:
+            raise ValueError(
+                f"Port conflict: public_tuic_port ({public_tuic_port}) conflicts with public_hy2_port"
+            )
+        if public_tuic_port in used_ports:
+            raise ValueError(
+                f"Port conflict: public_tuic_port ({public_tuic_port}) already used by {used_ports[public_tuic_port]}"
+            )
+        used_ports[public_tuic_port] = "public_tuic_port"
     if clash_api_port > 0:
         if clash_api_port in used_ports:
             raise ValueError(
@@ -594,6 +730,12 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         if not (1 <= top_n <= 5):
             raise ValueError(f"regions[{idx}]({tag}).top_n must be between 1 and 5, got {top_n}")
         detour_exit = str(item.get("detour_exit") or "").strip().lower()
+        pinned_nodes = _normalize_node_list(
+            item.get("pinned_nodes"), f"regions[{idx}]({tag}).pinned_nodes", max_items=20
+        )
+        blocked_nodes = _normalize_node_list(
+            item.get("blocked_nodes"), f"regions[{idx}]({tag}).blocked_nodes", max_items=100
+        )
 
         regions.append(
             {
@@ -608,6 +750,8 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
                 "exclude_regex": exclude_regex,
                 "top_n": top_n,
                 "detour_exit": detour_exit,
+                "pinned_nodes": pinned_nodes,
+                "blocked_nodes": blocked_nodes,
             }
         )
 
@@ -990,6 +1134,15 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         "public_ws_path": public_ws_path,
         "public_ws_host": public_ws_host,
         "public_ws_public_port": public_ws_public_port,
+        "dns_mode": dns_mode,
+        "dns_remote": dns_remote,
+        "dns_direct": dns_direct,
+        "dns_strategy": dns_strategy,
+        "public_anytls_enabled": public_anytls_enabled,
+        "public_anytls_port": public_anytls_port,
+        "public_tuic_enabled": public_tuic_enabled,
+        "public_tuic_port": public_tuic_port,
+        "public_tuic_congestion": public_tuic_congestion,
         "failover_enabled": failover_enabled,
         "failover_interval_seconds": failover_interval_seconds,
         "failover_threshold": failover_threshold,

@@ -68,6 +68,7 @@ def render_prometheus_metrics(
     data_dir: Path,
     *,
     clash_state: dict[str, Any] | None = None,
+    sub_online_ips: dict[str, dict[str, Any]] | None = None,
 ) -> str:
     """Render Prometheus 0.0.4 plain-text metrics."""
     lines: list[str] = []
@@ -154,11 +155,14 @@ def render_prometheus_metrics(
     all_sub_ids = sorted(set(usage_map.keys()) | set(sub_limits.keys()))
     _emit_header("relay_box_subscription_used_bytes", "gauge", "Monthly subscription traffic used in bytes.")
     _emit_header("relay_box_subscription_limit_bytes", "gauge", "Monthly subscription traffic limit in bytes (0=unlimited).")
+    _emit_header("relay_box_subscription_online_ips", "gauge", "Current unique online source IPs per subscription.")
     for sid in all_sub_ids:
         u = usage_map.get(sid) or {}
         used = int(u.get("upload_bytes") or 0) + int(u.get("download_bytes") or 0)
         _emit_sample("relay_box_subscription_used_bytes", used, {"sub_id": sid})
         _emit_sample("relay_box_subscription_limit_bytes", int(sub_limits.get(sid, 0)), {"sub_id": sid})
+        online_count = int((sub_online_ips or {}).get(sid, {}).get("online_ip_count") or 0)
+        _emit_sample("relay_box_subscription_online_ips", online_count, {"sub_id": sid})
 
     cert = parse_cert_info(data_dir)
     if cert.get("installed") and isinstance(cert.get("days_left"), int):

@@ -8,7 +8,7 @@ from typing import Any
 from app.audit_log import record_audit_event
 from app.builder import load_or_create_clash_api_secret
 from app.clash_client import close_connection as clash_close_connection
-from app.clash_client import extract_region_selectors
+from app.clash_client import extract_region_selectors, summarize_subscription_ips
 from app.clash_client import summarize_connections as clash_summarize_connections
 from app.health_guard import load_failover_state
 from app.prometheus_metrics import (
@@ -63,6 +63,32 @@ class TelemetryRoutesMixin:
             "state": load_failover_state(self.state.data_dir),
         }
 
+    def _augment_online_ips(self, raw_map: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        import json as _json
+
+        limits: dict[str, int] = {}
+        pub_path = self.state.data_dir / "public_inbound.json"
+        if pub_path.is_file():
+            try:
+                pub = _json.loads(pub_path.read_text(encoding="utf-8"))
+                for sub in pub.get("subscriptions") or []:
+                    if isinstance(sub, dict) and sub.get("id"):
+                        limits[str(sub["id"])] = int(sub.get("max_online_ips") or 0)
+            except (OSError, ValueError, TypeError):
+                pass
+        out: dict[str, dict[str, Any]] = {}
+        for sid, info in raw_map.items():
+            max_ips = limits.get(sid, 0)
+            cnt = int(info.get("online_ip_count") or 0)
+            out[sid] = {
+                "online_ips": list(info.get("online_ips") or []),
+                "online_ip_count": cnt,
+                "active_conns": int(info.get("active_conns") or 0),
+                "max_online_ips": max_ips,
+                "exceeded": bool(max_ips > 0 and cnt > max_ips),
+            }
+        return out
+
     def _handle_get_telemetry(self) -> None:
         sub_usage = get_all_sub_usage(self.state.data_dir)
         failover_summary = self._build_failover_summary()
@@ -82,6 +108,7 @@ class TelemetryRoutesMixin:
                     "history": get_recent_samples(self.state.data_dir, limit=30),
                     "regions": {},
                     "sub_usage": sub_usage,
+                    "sub_online_ips": {},
                     "failover": failover_summary,
                 },
             )
@@ -92,6 +119,7 @@ class TelemetryRoutesMixin:
             snap = self.state.collector.compute_live_rates(conns_payload)
             regions_info = extract_region_selectors(proxies_payload, tags)
             sub_usage = get_all_sub_usage(self.state.data_dir)
+            sub_online_ips = self._augment_online_ips(summarize_subscription_ips(conns_payload))
             self._send_json(
                 200,
                 {
@@ -105,6 +133,7 @@ class TelemetryRoutesMixin:
                     "history": get_recent_samples(self.state.data_dir, limit=30),
                     "regions": regions_info,
                     "sub_usage": sub_usage,
+                    "sub_online_ips": sub_online_ips,
                     "failover": failover_summary,
                 },
             )
@@ -120,6 +149,7 @@ class TelemetryRoutesMixin:
                     "history": get_recent_samples(self.state.data_dir, limit=30),
                     "regions": {},
                     "sub_usage": sub_usage,
+                    "sub_online_ips": {},
                     "failover": failover_summary,
                 },
             )
@@ -233,6 +263,7 @@ class TelemetryRoutesMixin:
                     for r in rows
                     if query in r["host"].lower()
                     or query in r["sub_id"].lower()
+                    or query in str(r.get("source_ip") or "").lower()
                     or query in " ".join(r["chains"]).lower()
                 ]
             self._send_json(200, {"available": True, "connections": rows})
@@ -275,14 +306,20 @@ class TelemetryRoutesMixin:
             )
             return
         clash_state = None
+        sub_online_ips = None
         try:
             c_port, c_secret, _ = self._get_clash_api_conn()
             if c_port > 0:
                 snap = self._srv().clash_get_connections(c_port, c_secret)
                 clash_state = self.state.collector.compute_live_rates(snap)
+                sub_online_ips = summarize_subscription_ips(snap)
         except Exception:
             pass
-        text = render_prometheus_metrics(self.state.data_dir, clash_state=clash_state).encode("utf-8")
+        text = render_prometheus_metrics(
+            self.state.data_dir,
+            clash_state=clash_state,
+            sub_online_ips=sub_online_ips,
+        ).encode("utf-8")
         self.send_response(200)
         self._security_headers()
         self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")

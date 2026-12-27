@@ -187,6 +187,55 @@ def close_connection(port: int, secret: str, conn_id: str, *, timeout: float = R
     _request_json(port, secret, "DELETE", f"/connections/{quote(cid, safe='')}", timeout=timeout)
 
 
+def _normalize_src_ip(raw_ip: Any) -> str:
+    val = str(raw_ip or "").strip().split("%", 1)[0]
+    if val.startswith("[") and val.endswith("]"):
+        val = val[1:-1]
+    if not val:
+        return ""
+    if val.lower().startswith("::ffff:") and "." in val:
+        return val[7:]
+    return val
+
+
+def summarize_subscription_ips(conn_payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Aggregate unique active source IPs and connection counts per subscription ID."""
+    import re as _re
+
+    sub_re = _re.compile(r"^(sub_[a-f0-9]{8}):")
+    raw_conns = conn_payload.get("connections")
+    if not isinstance(raw_conns, list):
+        return {}
+    buckets: dict[str, dict[str, Any]] = {}
+    for item in raw_conns:
+        if not isinstance(item, dict):
+            continue
+        meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+        sub_id = "default"
+        for cand in (
+            str(meta.get("user") or ""),
+            str(item.get("rulePayload") or ""),
+            str(meta.get("inboundUser") or ""),
+        ):
+            m = sub_re.match(cand.strip())
+            if m:
+                sub_id = m.group(1)
+                break
+        src_ip = _normalize_src_ip(meta.get("sourceIP"))
+        bucket = buckets.setdefault(sub_id, {"ips": set(), "active_conns": 0})
+        bucket["active_conns"] += 1
+        if src_ip:
+            bucket["ips"].add(src_ip)
+    return {
+        sid: {
+            "online_ips": sorted(b["ips"]),
+            "online_ip_count": len(b["ips"]),
+            "active_conns": int(b["active_conns"]),
+        }
+        for sid, b in sorted(buckets.items())
+    }
+
+
 def summarize_connections(conn_payload: dict[str, Any], *, limit: int = 100) -> list[dict[str, Any]]:
     """Extract normalized active connection rows sorted by total transferred bytes descending."""
     import re as _re
@@ -224,6 +273,7 @@ def summarize_connections(conn_payload: dict[str, Any], *, limit: int = 100) -> 
             {
                 "id": cid,
                 "sub_id": sub_id,
+                "source_ip": _normalize_src_ip(meta.get("sourceIP")),
                 "host": host,
                 "port": dest_port,
                 "network": str(meta.get("network") or "").lower(),

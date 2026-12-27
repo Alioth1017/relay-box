@@ -83,6 +83,7 @@ _SUB_ROTATE_PATH_RE = re.compile(r"^/api/subscriptions/([A-Za-z0-9_-]+)/rotate$"
 _CONN_ITEM_PATH_RE = re.compile(r"^/api/connections/([^/]+)$")
 _HISTORY_DIFF_PATH_RE = re.compile(r"^/api/settings/history/([0-9]{8}T[0-9]{6}Z-[0-9a-f]{6})/diff$")
 _HISTORY_ROLLBACK_PATH_RE = re.compile(r"^/api/settings/history/([0-9]{8}T[0-9]{6}Z-[0-9a-f]{6})/rollback$")
+_REGION_NODES_PATH_RE = re.compile(r"^/api/regions/([a-z0-9][a-z0-9_-]*)/nodes$")
 _STATIC_CACHE = StaticAssetCache(WEB_DIR)
 _ALLOWED_DISABLED_REASONS = frozenset({"", "expired", "quota_exceeded"})
 
@@ -585,6 +586,8 @@ def make_admin_handler(state: AdminState):
                     self._handle_get_settings_history()
                 elif (mh := _HISTORY_DIFF_PATH_RE.match(path)) is not None:
                     self._handle_get_settings_history_diff(mh.group(1))
+                elif (mr := _REGION_NODES_PATH_RE.match(path)) is not None:
+                    self._handle_get_region_nodes(mr.group(1), parse_qs(parsed.query))
                 elif path == "/api/auth":
                     self._handle_get_auth()
                 elif path == "/api/export":
@@ -736,6 +739,8 @@ def make_admin_handler(state: AdminState):
                     self._handle_put_backup_sync()
                 elif (m := _SUB_ITEM_PATH_RE.match(path)) is not None:
                     self._handle_update_subscription(m.group(1))
+                elif (mr := _REGION_NODES_PATH_RE.match(path)) is not None:
+                    self._handle_put_region_nodes(mr.group(1))
                 else:
                     self._send_json(404, {"error": f"Unknown API endpoint: {path}"})
             except FileNotFoundError as exc:

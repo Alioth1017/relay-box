@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Custom Split DNS (`DoH` / `DoT` / `UDP`)**: Added `dns_mode` (`local`/`custom`), `dns_remote`, `dns_direct` (automatic `.cn` and common Chinese domain split routing), and `dns_strategy` (`prefer_ipv4`/`prefer_ipv6`/`ipv4_only`/`ipv6_only`) with SSRF validation in `settings.py`, typed `sing-box v1.14.9` DNS config generation in `builder.py`, and Web Admin Global & Auth controls.
+- **Public AnyTLS & TUIC v5 Inbounds**: Added opt-in TLS-backed `anytls` (TCP `20823`) and `tuic` v5 (UDP `20824`, configurable `bbr`/`cubic`/`new_reno` congestion control) public inbounds with port-conflict validation, strong per-subscription credential isolation, and full client exports across URI/v2rayN, Clash YAML, `sing-box` JSON, Surge 5+ (`tuic-v5`), and Loon (`TUIC`).
+- **Upstream Node Inspector & Pin / Block Overrides**: Added per-region `pinned_nodes` and `blocked_nodes`, `GET/PUT /api/regions/<tag>/nodes` (with `?refresh=1`, atomic rollback, history snapshots, and audit logging), and a native Web Admin Node Inspector modal for filtering and toggling pin/block overrides.
+- **Subscription Online IP Audit & Soft Limit**: Added `source_ip` tracking and search in live connections, `max_online_ips` (`0–100`) per custom subscription, `sub_ip_limit` Webhook alerts, online IP badges in Web Admin, Prometheus gauge `relay_box_subscription_online_ips`, and a matching Grafana dashboard panel (`deploy/monitoring/grafana-dashboard.json`).
+
 ## [v1.1.0] - 2026-12-28
 
 ### Added

@@ -23,6 +23,7 @@ from app.builder import (
     write_secure_file,
 )
 from app.clash_client import get_connections as clash_get_connections
+from app.clash_client import summarize_subscription_ips
 from app.health_guard import HealthGuard
 from app.notifier import dispatch_event_async
 from app.quota_store import TrafficCollector, enforce_subscription_governance
@@ -583,6 +584,28 @@ def main() -> int:
                             cached_secret_sig = _file_sig(clash_secret_path)
                         snap = clash_get_connections(cached_clash_port, cached_clash_secret)
                         collector.record_connections_snapshot(data_dir, snap)
+                        try:
+                            pub_file = data_dir / "public_inbound.json"
+                            if pub_file.is_file():
+                                pub_obj = json.loads(pub_file.read_text(encoding="utf-8"))
+                                ip_summary = summarize_subscription_ips(snap)
+                                for sub in pub_obj.get("subscriptions") or []:
+                                    if not isinstance(sub, dict) or not sub.get("enabled", True):
+                                        continue
+                                    sid = str(sub.get("id") or "")
+                                    max_ips = int(sub.get("max_online_ips") or 0)
+                                    cur_count = int((ip_summary.get(sid) or {}).get("online_ip_count") or 0)
+                                    if sid and max_ips > 0 and cur_count > max_ips:
+                                        sub_name = str(sub.get("name") or sid)
+                                        dispatch_event_async(
+                                            data_dir,
+                                            "sub_ip_limit",
+                                            f"Subscription '{sub_name}' online IP limit exceeded",
+                                            f"Subscription '{sub_name}' ({sid}) online IPs exceeded limit: {cur_count}/{max_ips}",
+                                            dedupe_key=f"sub_ip_limit:{sid}",
+                                        )
+                        except Exception:
+                            pass
                 except Exception:
                     pass
                 try:

@@ -22,6 +22,7 @@ function formatHistorySource(source) {
     pre_rollback: "history.src_pre_rollback",
     backup_restore: "history.src_backup_restore",
     pre_restore: "history.src_pre_restore",
+    node_pins: "history.src_node_pins",
   };
   return map[source] ? t(map[source]) : String(source || "update");
 }
