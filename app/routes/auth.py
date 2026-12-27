@@ -5,18 +5,17 @@ from __future__ import annotations
 import hmac
 import json
 import signal
-import ssl
 import sys
 import time
 from typing import Any
 
 from app.admin_auth import (
     SESSION_TTL_SECONDS,
+    SSO_LOGGED_OUT_COOKIE_NAME,
     acquire_auth_slot,
     change_admin_password,
     issue_session,
     verify_password,
-    verify_session,
 )
 from app.admin_helpers import format_wait_duration as _format_wait_duration
 from app.admin_helpers import make_qr_svg as _make_qr_svg
@@ -62,7 +61,18 @@ class AuthRoutesMixin:
         )
 
     def _handle_login(self) -> None:
-        client_ip = self.client_address[0]
+        if not self._is_password_login_enabled():
+            self._send_json(
+                403,
+                {
+                    "error": self._msg(
+                        "已禁用本地密码登录，请使用 SSO 登录",
+                        "Password login is disabled; please sign in with SSO",
+                    )
+                },
+            )
+            return
+        client_ip = self._effective_client_ip()
         blocked, retry_after, scope = self.state.rate_limiter.check_block(client_ip)
         if blocked:
             self._send_rate_limited(retry_after, scope)
@@ -163,12 +173,20 @@ class AuthRoutesMixin:
             return
         cookie_val, csrf_token = issue_session(self.state.session_secret, SESSION_TTL_SECONDS)
         record_audit_event(self.state.data_dir, "login", client_ip, "Web Admin sign-in")
+        eff_https = self._is_effective_https()
         cookie_header = (
             f"{self._srv().SESSION_COOKIE_NAME}={cookie_val}; HttpOnly; SameSite=Strict; "
             f"Path=/; Max-Age={SESSION_TTL_SECONDS}"
         )
-        if isinstance(self.connection, ssl.SSLSocket):
+        extra_headers: list[tuple[str, str]] = []
+        if self._is_sso_logged_out():
+            clear_sso_logout = f"{SSO_LOGGED_OUT_COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
+            if eff_https:
+                clear_sso_logout += "; Secure"
+            extra_headers.append(("Set-Cookie", clear_sso_logout))
+        if eff_https:
             cookie_header += "; Secure"
+        extra_headers.append(("Set-Cookie", cookie_header))
         self._send_json(
             200,
             {
@@ -176,13 +194,98 @@ class AuthRoutesMixin:
                 "setup_mode": self.state.is_setup_mode(),
                 "csrf_token": csrf_token,
             },
-            extra_headers=[("Set-Cookie", cookie_header)],
+            extra_headers=extra_headers,
+        )
+
+    def _handle_sso_login(self) -> None:
+        self._drain_optional_body()
+        sso_cfg = self.state.sso_config
+        ctx = self._resolve_proxy_context()
+        if not sso_cfg.enabled:
+            self._send_json(
+                403,
+                {
+                    "error": self._msg(
+                        "SSO 登录未启用",
+                        "SSO authentication is not enabled",
+                    )
+                },
+            )
+            return
+        if not ctx.trusted_peer:
+            self._send_json(
+                403,
+                {
+                    "error": self._msg(
+                        "请求来源不在可信代理列表中",
+                        "Request did not originate from a trusted proxy",
+                    )
+                },
+            )
+            return
+        if not ctx.sso_user:
+            self._send_json(
+                401,
+                {
+                    "error": self._msg(
+                        "缺少 SSO 身份请求头",
+                        "Missing SSO identity header",
+                    )
+                },
+            )
+            return
+        if not ctx.sso_allowed:
+            self._send_json(
+                403,
+                {
+                    "error": self._msg(
+                        "当前 SSO 用户不在允许登录列表中",
+                        "SSO user is not in the allowlist",
+                    )
+                },
+            )
+            return
+        cookie_val, csrf_token = issue_session(
+            self.state.session_secret,
+            SESSION_TTL_SECONDS,
+            auth_method="sso",
+            subject=ctx.sso_user,
+        )
+        record_audit_event(
+            self.state.data_dir,
+            "login",
+            f"sso:{ctx.sso_user}@{ctx.effective_client_ip}",
+            "Web Admin SSO sign-in",
+        )
+        eff_https = self._is_effective_https()
+        cookie_header = (
+            f"{self._srv().SESSION_COOKIE_NAME}={cookie_val}; HttpOnly; SameSite=Strict; "
+            f"Path=/; Max-Age={SESSION_TTL_SECONDS}"
+        )
+        clear_sso_logout = f"{SSO_LOGGED_OUT_COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
+        if eff_https:
+            cookie_header += "; Secure"
+            clear_sso_logout += "; Secure"
+        self._send_json(
+            200,
+            {
+                "authenticated": True,
+                "setup_mode": self.state.is_setup_mode(),
+                "csrf_token": csrf_token,
+                "auth_mode": "sso",
+                "sso_user": ctx.sso_user,
+            },
+            extra_headers=[
+                ("Set-Cookie", clear_sso_logout),
+                ("Set-Cookie", cookie_header),
+            ],
         )
 
     def _handle_logout(self) -> None:
         cookie_val = self._get_session_cookie_value()
-        csrf = verify_session(self.state.session_secret, cookie_val) if cookie_val and not self.state.is_session_revoked(cookie_val) else None
-        if csrf is not None:
+        claims = self._get_session_claims()
+        if claims is not None:
+            csrf = str(claims["csrf"])
             provided = self.headers.get("X-CSRF-Token", "")
             if not provided or not hmac.compare_digest(provided, csrf):
                 self._send_json(
@@ -196,22 +299,49 @@ class AuthRoutesMixin:
                 )
                 return
             self.state.revoke_session_token(cookie_val)
-            record_audit_event(self.state.data_dir, "logout", self.client_address[0], "Web Admin sign-out")
+            client_ip = self._effective_client_ip()
+            actor = (
+                f"sso:{claims['sub']}@{client_ip}"
+                if claims["auth"] == "sso" and claims["sub"]
+                else client_ip
+            )
+            record_audit_event(self.state.data_dir, "logout", actor, "Web Admin sign-out")
         try:
             self._read_json_body()
         except Exception:
             pass
+        eff_https = self._is_effective_https()
         cookie_header = f"{self._srv().SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
-        if isinstance(self.connection, ssl.SSLSocket):
+        if eff_https:
             cookie_header += "; Secure"
+        extra_headers: list[tuple[str, str]] = [("Set-Cookie", cookie_header)]
+        if (claims is not None and claims["auth"] == "sso") or self.state.sso_config.enabled:
+            sso_logout_hdr = (
+                f"{SSO_LOGGED_OUT_COOKIE_NAME}=1; HttpOnly; SameSite=Strict; "
+                f"Path=/; Max-Age={SESSION_TTL_SECONDS}"
+            )
+            if eff_https:
+                sso_logout_hdr += "; Secure"
+            extra_headers.append(("Set-Cookie", sso_logout_hdr))
         self._send_json(
             200,
             {"authenticated": False},
-            extra_headers=[("Set-Cookie", cookie_header)],
+            extra_headers=extra_headers,
         )
 
     def _handle_change_password(self) -> None:
-        client_ip = self.client_address[0]
+        if not self._is_password_login_enabled():
+            self._send_json(
+                403,
+                {
+                    "error": self._msg(
+                        "当前已禁用本地密码登录（纯 SSO 模式），无法修改本地密码",
+                        "Password login is disabled (SSO-only mode); local password cannot be changed",
+                    )
+                },
+            )
+            return
+        client_ip = self._effective_client_ip()
         blocked, retry_after, scope = self.state.rate_limiter.check_block(client_ip)
         if blocked:
             self._send_rate_limited(retry_after, scope)
@@ -304,7 +434,7 @@ class AuthRoutesMixin:
             f"{self._srv().SESSION_COOKIE_NAME}={cookie_val}; HttpOnly; SameSite=Strict; "
             f"Path=/; Max-Age={SESSION_TTL_SECONDS}"
         )
-        if isinstance(self.connection, ssl.SSLSocket):
+        if self._is_effective_https():
             cookie_header += "; Secure"
         self._send_json(
             200,
@@ -322,16 +452,23 @@ class AuthRoutesMixin:
         body = self._read_json_body()
         code = str(body.get("code") or "").strip()
         recovery_codes = enable_totp(self.state.data_dir, code)
-        record_audit_event(self.state.data_dir, "2fa_enable", self.client_address[0], "Enabled TOTP 2FA")
+        record_audit_event(self.state.data_dir, "2fa_enable", self._audit_actor(), "Enabled TOTP 2FA")
         self._send_json(200, {"ok": True, "recovery_codes": recovery_codes}, compress=False)
 
     def _handle_2fa_disable(self) -> None:
+        if not self._is_password_login_enabled():
+            raise PermissionError(
+                self._msg(
+                    "当前已禁用本地密码登录（纯 SSO 模式），无法通过密码关闭 2FA；请使用 relay-cli 管理",
+                    "Password login is disabled (SSO-only mode); cannot disable 2FA with a password. Use relay-cli instead",
+                )
+            )
         body = self._read_json_body()
         cur_pw = str(body.get("password") or "")
         if not verify_password(self.state.data_dir, cur_pw):
             raise PermissionError(self._msg("当前密码错误", "Current password is incorrect"))
         disable_totp(self.state.data_dir)
-        record_audit_event(self.state.data_dir, "2fa_disable", self.client_address[0], "Disabled TOTP 2FA")
+        record_audit_event(self.state.data_dir, "2fa_disable", self._audit_actor(), "Disabled TOTP 2FA")
         self._send_json(200, {"ok": True})
 
     def _handle_get_auth(self) -> None:

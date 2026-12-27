@@ -63,6 +63,7 @@ function renderExportSubFormat() {
     }
   }
   renderCustomSubscriptions();
+  hooks.renderFederationFormat?.();
 }
 
 function renderCustomSubscriptions() {

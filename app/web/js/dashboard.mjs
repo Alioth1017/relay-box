@@ -122,6 +122,17 @@ function renderStatus(data) {
   $("#topo-pub-port").textContent = pubPortObj ? `:${pubPortObj.port}` : ":20820";
   $("#topo-regions").textContent = `${data.region_count || 0}`;
   $("#topo-sub-mode").textContent = data.sub_https ? "HTTPS" : "HTTP";
+  const tunBadge = $("#topo-tun-badge");
+  if (tunBadge) {
+    if (data.tun_enabled) {
+      const iface = data.tun_interface_name || "rb-tun0";
+      tunBadge.textContent = `TUN · ${iface}`;
+      tunBadge.hidden = false;
+    } else {
+      tunBadge.hidden = true;
+    }
+  }
+  hooks.renderTunCapability?.(data);
 
   // Upstreams table
   const upstreams = data.upstreams || [];

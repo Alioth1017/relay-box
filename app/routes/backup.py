@@ -5,10 +5,6 @@ from __future__ import annotations
 import json
 import signal
 import uuid
-from datetime import (
-    UTC,
-    datetime,
-)
 from typing import Any
 
 from app.acme_manager import (
@@ -20,6 +16,10 @@ from app.acme_manager import (
 from app.admin_helpers import validate_lan_credential as _validate_lan_credential
 from app.audit_log import record_audit_event
 from app.backup_sync import (
+    MAX_BACKUP_ENVELOPE_BYTES,
+    build_backup_snapshot,
+    decrypt_backup_bytes,
+    extract_safe_tls_prefs,
     push_encrypted_backup,
     save_backup_sync_config,
 )
@@ -36,50 +36,18 @@ from app.quota_store import (
 from app.settings import (
     _parse_port,
     _validate_hostname,
+    check_tun_environment,
+    get_admin_host,
+    is_public_admin_allowed_in_tun_mode,
     validate_settings_dict,
 )
-from app.version import get_current_version
 
 
 class BackupRoutesMixin:
     """Configuration snapshot export, encrypted backup sync, and restore routes."""
 
     def _build_backup_snapshot(self) -> dict[str, Any]:
-        settings_path = self.state.data_dir / "settings.json"
-        auth_path = self.state.data_dir / "auth.json"
-        pub_path = self.state.data_dir / "public_inbound.json"
-        tls_st = load_tls_state(self.state.data_dir)
-        return {
-            "schema_version": 1,
-            "exported_at": datetime.now(UTC)
-            .isoformat(timespec="seconds")
-            .replace("+00:00", "Z"),
-            "app_version": get_current_version(),
-            "settings": (
-                json.loads(settings_path.read_text(encoding="utf-8"))
-                if settings_path.is_file()
-                else None
-            ),
-            "auth": (
-                json.loads(auth_path.read_text(encoding="utf-8"))
-                if auth_path.is_file()
-                else None
-            ),
-            "public_inbound": (
-                json.loads(pub_path.read_text(encoding="utf-8"))
-                if pub_path.is_file()
-                else None
-            ),
-            "tls_prefs": {
-                "auto_renew": bool(tls_st["auto_renew"]),
-                "renew_before_days": int(tls_st["renew_before_days"]),
-                "ca": str(tls_st["ca"]),
-                "wildcard": bool(tls_st["wildcard"]),
-                "sub_https": bool(tls_st["sub_https"]),
-                "admin_https": bool(tls_st["admin_https"]),
-                "acme_email": str(tls_st.get("acme_email") or ""),
-            },
-        }
+        return build_backup_snapshot(self.state.data_dir)
 
     def _handle_backup(self) -> None:
         payload = self._build_backup_snapshot()
@@ -98,7 +66,7 @@ class BackupRoutesMixin:
         record_audit_event(
             self.state.data_dir,
             "backup_sync_update",
-            self.client_address[0],
+            self._audit_actor(),
             f"target={saved['target']} enabled={saved['enabled']}",
         )
         self._send_json(200, saved)
@@ -109,15 +77,66 @@ class BackupRoutesMixin:
         record_audit_event(
             self.state.data_dir,
             "backup_sync_push",
-            self.client_address[0],
+            self._audit_actor(),
             f"target={res['target']} bytes={res['bytes']}",
         )
         self._send_json(200, res)
 
     def _handle_backup_restore(self) -> None:
-        body = self._read_json_body()
-        backup = body.get("backup") if isinstance(body.get("backup"), dict) else body
-        if backup.get("schema_version") != 1:
+        body = self._read_json_body(max_bytes=MAX_BACKUP_ENVELOPE_BYTES + 65536)
+        dry_run = bool(body.get("dry_run", False))
+        candidate = body.get("backup") if isinstance(body.get("backup"), dict) else body
+        encrypted = False
+
+        cand_v = candidate.get("v")
+        if not isinstance(cand_v, bool) and cand_v == 1 and "alg" in candidate and "ct" in candidate:
+            encrypted = True
+            passphrase = str(body.get("passphrase") or "")
+            if not passphrase:
+                raise ValueError(
+                    self._msg(
+                        "加密备份需要提供解密口令 (passphrase)",
+                        "Passphrase is required to decrypt an encrypted backup",
+                    )
+                )
+            env_dict = {k: v for k, v in candidate.items() if k not in {"passphrase", "dry_run"}}
+            envelope_bytes = json.dumps(env_dict, separators=(",", ":")).encode("utf-8")
+            if len(envelope_bytes) > MAX_BACKUP_ENVELOPE_BYTES:
+                raise ValueError(
+                    self._msg(
+                        "加密备份体积超过 10 MiB 上限",
+                        f"Encrypted backup exceeds size limit ({MAX_BACKUP_ENVELOPE_BYTES} bytes)",
+                    )
+                )
+            try:
+                plaintext = decrypt_backup_bytes(envelope_bytes, passphrase)
+                backup = json.loads(plaintext.decode("utf-8"))
+            except ValueError as exc:
+                raise ValueError(
+                    self._msg(
+                        f"解密备份失败: {exc}",
+                        f"Failed to decrypt backup: {exc}",
+                    )
+                ) from exc
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValueError(
+                    self._msg(
+                        "解密后的备份内容不是有效的 JSON",
+                        "Decrypted backup payload is not valid JSON",
+                    )
+                ) from exc
+            if not isinstance(backup, dict):
+                raise ValueError(
+                    self._msg("解密后的备份格式无效", "Decrypted backup payload must be a JSON object")
+                )
+        else:
+            backup = candidate
+
+        schema_ver = backup.get("schema_version")
+        legacy_ver = backup.get("version")
+        is_canonical = not isinstance(schema_ver, bool) and schema_ver == 1
+        is_legacy_scheduled = schema_ver is None and not isinstance(legacy_ver, bool) and legacy_ver == 1
+        if not (is_canonical or is_legacy_scheduled):
             raise ValueError(
                 self._msg(
                     "不支持的备份格式或 schema_version",
@@ -130,6 +149,23 @@ class BackupRoutesMixin:
                 self._msg("备份中缺少 settings 字段", "Backup is missing 'settings'")
             )
         validated_settings = validate_settings_dict(raw_settings, source_label="backup settings")
+        if validated_settings.get("tun_enabled", False):
+            if get_admin_host() == "0.0.0.0" and not is_public_admin_allowed_in_tun_mode():
+                raise ValueError(
+                    self._msg(
+                        "备份启用了 TUN 模式，禁止在 ADMIN_HOST=0.0.0.0 下恢复（防止管理端暴露公网）。请设置 ADMIN_BIND_IP=127.0.0.1（推荐）或显式设置 ALLOW_PUBLIC_ADMIN_IN_TUN_MODE=true。",
+                        "Refusing to restore backup with tun_enabled=true when ADMIN_HOST=0.0.0.0. Set ADMIN_BIND_IP=127.0.0.1 (recommended) or explicitly set ALLOW_PUBLIC_ADMIN_IN_TUN_MODE=true.",
+                    )
+                )
+            tun_env = check_tun_environment()
+            if not tun_env["capable"]:
+                reason = str(tun_env["reason"] or "TUN prerequisites not met")
+                raise ValueError(
+                    self._msg(
+                        f"备份启用了 TUN 模式，但当前环境不支持: {reason}",
+                        f"Backup enables TUN mode, which is not supported in this runtime environment: {reason}",
+                    )
+                )
 
         clean_auth: dict[str, Any] | None = None
         raw_auth = backup.get("auth")
@@ -384,6 +420,27 @@ class BackupRoutesMixin:
             raise ValueError(
                 self._msg("备份中的 tls_prefs 无效", "Invalid tls_prefs in backup")
             )
+        if raw_prefs is None and is_legacy_scheduled and isinstance(backup.get("tls_state"), dict):
+            # Legacy scheduled backups stored full tls_state (incl. last_job); keep only safe preferences.
+            raw_prefs = extract_safe_tls_prefs(backup["tls_state"])
+
+        if dry_run:
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "dry_run": True,
+                    "encrypted": encrypted,
+                    "summary": {
+                        "domain": str(validated_settings["domain"]),
+                        "region_count": len(validated_settings["regions"]),
+                        "custom_sub_count": len(clean_pub.get("subscriptions") or []) if clean_pub else 0,
+                        "has_auth": clean_auth is not None,
+                        "has_tls_prefs": bool(isinstance(raw_prefs, dict) and raw_prefs),
+                    },
+                },
+            )
+            return
 
         with self.state.mutation_guard():
             snapshot_names = (
@@ -488,13 +545,13 @@ class BackupRoutesMixin:
                             self.state.data_dir,
                             old_parsed,
                             source="pre_restore",
-                            actor_ip=self.client_address[0],
+                            actor_ip=self._audit_actor(),
                         )
                 record_settings_snapshot(
                     self.state.data_dir,
                     validated_settings,
                     source="backup_restore",
-                    actor_ip=self.client_address[0],
+                    actor_ip=self._audit_actor(),
                 )
             except Exception:
                 pass

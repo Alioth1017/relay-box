@@ -26,3 +26,11 @@ ignore = [
     "PLW0603", # Module-level state/cache globals are intentional in stdlib single-process services
     "SIM105",  # try/except/pass is idiomatic and avoids contextlib.suppress overhead in hot cleanup paths
 ]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["app/sub_exporter.py", "app/backup_sync.py", "app/federation.py", "app/routes/federation.py"]
+follow_imports = "silent"
+ignore_missing_imports = true
+check_untyped_defs = true
+warn_unused_ignores = true

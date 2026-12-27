@@ -13,6 +13,7 @@ import ssl
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -27,11 +28,19 @@ from app.acme_manager import (
 from app.admin_auth import (
     ADMIN_LOCKOUT_FILE,
     SESSION_TTL_SECONDS,
+    SSO_LOGGED_OUT_COOKIE_NAME,
     LoginRateLimiter,
     ensure_admin_credentials,
+    extract_client_ip,
     get_password_source,
     hash_session_token,
-    verify_session,
+    is_ip_trusted,
+    issue_session,
+    load_sso_config,
+    normalize_ip_str,
+    parse_forwarded_proto,
+    parse_sso_user_header,
+    verify_session_claims,
 )
 from app.admin_helpers import (
     StaticAssetCache,
@@ -43,6 +52,7 @@ from app.admin_helpers import is_allowed_admin_host as _is_allowed_admin_host
 from app.admin_helpers import is_allowed_redirect_host as _is_allowed_redirect_host
 from app.admin_helpers import is_same_origin as _is_same_origin
 from app.admin_helpers import probe_reality_sni as _probe_reality_sni  # noqa: F401
+from app.audit_log import record_audit_event
 from app.backup_sync import get_backup_sync_public_config
 from app.builder import sync_lock
 from app.clash_client import get_connections as clash_get_connections  # noqa: F401
@@ -50,12 +60,14 @@ from app.clash_client import get_proxies as clash_get_proxies  # noqa: F401
 from app.clash_client import measure_delay as clash_measure_delay  # noqa: F401
 from app.clash_client import select_proxy as clash_select_proxy  # noqa: F401
 from app.cli import run_doctor_checks
+from app.federation import BearerFailureRateLimiter
 from app.health_guard import HealthGuard
 from app.http_utils import PooledHTTPServer, set_tcp_nodelay
 from app.quota_store import TrafficCollector
 from app.routes import (
     AuthRoutesMixin,
     BackupRoutesMixin,
+    FederationRoutesMixin,
     SettingsRoutesMixin,
     SubscriptionRoutesMixin,
     TelemetryRoutesMixin,
@@ -99,6 +111,7 @@ STATIC_FILES: dict[str, tuple[str, str]] = {
     "/js/export.mjs": ("js/export.mjs", "application/javascript; charset=utf-8"),
     "/js/tls.mjs": ("js/tls.mjs", "application/javascript; charset=utf-8"),
     "/js/history.mjs": ("js/history.mjs", "application/javascript; charset=utf-8"),
+    "/js/federation.mjs": ("js/federation.mjs", "application/javascript; charset=utf-8"),
     "/js/version.mjs": ("js/version.mjs", "application/javascript; charset=utf-8"),
     "/favicon.svg": ("favicon.svg", "image/svg+xml"),
     "/favicon.ico": ("favicon.ico", "image/x-icon"),
@@ -178,13 +191,26 @@ def _encode_json_pair(payload: dict[str, Any]) -> tuple[bytes, bytes | None]:
     return raw, gz
 
 
+@dataclass(frozen=True)
+class _ProxyContext:
+    trusted_peer: bool
+    smuggled: bool
+    smuggle_reason: str
+    forwarded_proto: str | None
+    sso_user: str | None
+    sso_allowed: bool
+    effective_client_ip: str
+
+
 class AdminState:
     def __init__(self, data_dir: Path, sing_box_bin: Path) -> None:
         self.data_dir = data_dir
         self.sing_box_bin = sing_box_bin
         creds = ensure_admin_credentials(data_dir)
         self.session_secret = str(creds["session_secret"])
+        self.sso_config = load_sso_config(log_warnings=True)
         self.rate_limiter = LoginRateLimiter(state_path=data_dir / ADMIN_LOCKOUT_FILE)
+        self.metrics_rate_limiter = BearerFailureRateLimiter()
         self.mutation_lock = threading.Lock()
         self.sse_sem = threading.BoundedSemaphore(4)
         self.collector = TrafficCollector()
@@ -250,6 +276,7 @@ def make_admin_handler(state: AdminState):
         TlsRoutesMixin,
         TelemetryRoutesMixin,
         BackupRoutesMixin,
+        FederationRoutesMixin,
         BaseHTTPRequestHandler,
     ):
         protocol_version = "HTTP/1.1"
@@ -259,6 +286,7 @@ def make_admin_handler(state: AdminState):
         admin_state = bound_state
         _req_count = 0
         _body_consumed = False
+        _proxy_ctx: _ProxyContext | None = None
 
         @property
         def state(self) -> AdminState:
@@ -267,6 +295,114 @@ def make_admin_handler(state: AdminState):
         @staticmethod
         def _srv() -> Any:
             return sys.modules[__name__]
+
+        def _resolve_proxy_context(self) -> _ProxyContext:
+            if self._proxy_ctx is not None:
+                return self._proxy_ctx
+            peer_ip = self.client_address[0] if self.client_address else ""
+            sso_cfg = self.state.sso_config
+            trusted_peer = is_ip_trusted(peer_ip, sso_cfg.trusted_proxies)
+            if not trusted_peer:
+                ctx = _ProxyContext(
+                    trusted_peer=False,
+                    smuggled=False,
+                    smuggle_reason="",
+                    forwarded_proto=None,
+                    sso_user=None,
+                    sso_allowed=False,
+                    effective_client_ip=normalize_ip_str(peer_ip),
+                )
+                self._proxy_ctx = ctx
+                return ctx
+
+            smuggled = False
+            smuggle_reason = ""
+            forwarded_proto: str | None = None
+            if sso_cfg.trust_proto:
+                forwarded_proto, proto_err = parse_forwarded_proto(self.headers)
+                if proto_err:
+                    smuggled = True
+                    smuggle_reason = "invalid_forwarded_proto"
+
+            sso_user: str | None = None
+            sso_allowed = False
+            if sso_cfg.enabled:
+                sso_user, user_err = parse_sso_user_header(self.headers, sso_cfg.user_header)
+                if user_err:
+                    smuggled = True
+                    smuggle_reason = smuggle_reason or "invalid_sso_header"
+                elif sso_user:
+                    sso_allowed = sso_user.lower() in sso_cfg.allowed_users
+
+            eff_ip = extract_client_ip(peer_ip, self.headers, sso_cfg.trusted_proxies)
+            ctx = _ProxyContext(
+                trusted_peer=True,
+                smuggled=smuggled,
+                smuggle_reason=smuggle_reason,
+                forwarded_proto=forwarded_proto,
+                sso_user=sso_user,
+                sso_allowed=sso_allowed,
+                effective_client_ip=eff_ip,
+            )
+            self._proxy_ctx = ctx
+            return ctx
+
+        def _is_trusted_proxy_peer(self) -> bool:
+            return self._resolve_proxy_context().trusted_peer
+
+        def _is_effective_https(self) -> bool:
+            if isinstance(self.connection, ssl.SSLSocket):
+                return True
+            ctx = self._resolve_proxy_context()
+            return bool(
+                ctx.trusted_peer
+                and not ctx.smuggled
+                and self.state.sso_config.trust_proto
+                and ctx.forwarded_proto == "https"
+            )
+
+        def _effective_client_ip(self) -> str:
+            return self._resolve_proxy_context().effective_client_ip
+
+        def _is_password_login_enabled(self) -> bool:
+            sso_cfg = self.state.sso_config
+            return not (sso_cfg.enabled and sso_cfg.disable_password_login)
+
+        def _is_sso_logged_out(self) -> bool:
+            cookie_header = self.headers.get("Cookie", "")
+            if not cookie_header:
+                return False
+            jar = SimpleCookie()
+            try:
+                jar.load(cookie_header)
+            except Exception:
+                return False
+            morsel = jar.get(SSO_LOGGED_OUT_COOKIE_NAME)
+            return morsel is not None and morsel.value == "1"
+
+        def _audit_actor(self) -> str:
+            client_ip = self._effective_client_ip()
+            claims = self._get_session_claims()
+            if claims is not None and claims["auth"] == "sso" and claims["sub"]:
+                return f"sso:{claims['sub']}@{client_ip}"
+            return client_ip
+
+        def _check_proxy_headers(self) -> bool:
+            ctx = self._resolve_proxy_context()
+            if ctx.smuggled:
+                self.close_connection = True
+                self._send_json(
+                    403,
+                    {
+                        "error": self._msg(
+                            "检测到异常或重复的代理请求头，已拒绝访问",
+                            "Invalid or duplicate proxy header detected; request rejected",
+                        )
+                    },
+                    compress=False,
+                )
+                return False
+            return True
 
         def _security_headers(self) -> None:
             self.send_header("X-Content-Type-Options", "nosniff")
@@ -278,7 +414,7 @@ def make_admin_handler(state: AdminState):
                 "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
                 "script-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'",
             )
-            if isinstance(self.connection, ssl.SSLSocket):
+            if self._is_effective_https():
                 self.send_header("Strict-Transport-Security", "max-age=31536000")
 
         def _check_host_and_origin(self, *, is_mutation: bool) -> bool:
@@ -318,7 +454,7 @@ def make_admin_handler(state: AdminState):
                 if origin_hdr is not None and not _is_same_origin(
                     origin_hdr,
                     host_hdr,
-                    is_https=isinstance(self.connection, ssl.SSLSocket),
+                    is_https=self._is_effective_https(),
                 ):
                     self.close_connection = True
                     self._send_json(
@@ -341,6 +477,8 @@ def make_admin_handler(state: AdminState):
             tls_active = self.server.is_tls_active()
             is_ssl = isinstance(self.connection, ssl.SSLSocket)
             if tls_active and not is_ssl:
+                if self._is_trusted_proxy_peer() and self._is_effective_https():
+                    return True
                 self.close_connection = True
                 self.send_response(426)
                 self._security_headers()
@@ -406,13 +544,13 @@ def make_admin_handler(state: AdminState):
                 gz_body = None
             self._send_preencoded_json(status, raw_body, gz_body, extra_headers=extra_headers)
 
-        def _read_json_body(self) -> dict[str, Any]:
+        def _read_json_body(self, *, max_bytes: int = MAX_BODY_BYTES) -> dict[str, Any]:
             raw_len = self.headers.get("Content-Length", "0")
             try:
                 length = int(raw_len)
             except ValueError as exc:
                 raise ValueError("Invalid Content-Length") from exc
-            if length < 0 or length > MAX_BODY_BYTES:
+            if length < 0 or length > max_bytes:
                 raise ValueError("Request body too large")
             if length == 0:
                 self._body_consumed = True
@@ -442,11 +580,30 @@ def make_admin_handler(state: AdminState):
             morsel = jar.get(SESSION_COOKIE_NAME)
             return morsel.value if morsel is not None and morsel.value else ""
 
-        def _get_session_csrf(self) -> str | None:
+        def _get_session_claims(self) -> dict[str, Any] | None:
             cookie_val = self._get_session_cookie_value()
             if not cookie_val or self.state.is_session_revoked(cookie_val):
                 return None
-            return verify_session(self.state.session_secret, cookie_val)
+            claims = verify_session_claims(self.state.session_secret, cookie_val)
+            if claims is None:
+                return None
+            if claims["auth"] == "sso":
+                sso_cfg = self.state.sso_config
+                ctx = self._resolve_proxy_context()
+                if (
+                    not sso_cfg.enabled
+                    or not ctx.trusted_peer
+                    or ctx.smuggled
+                    or not ctx.sso_user
+                    or not ctx.sso_allowed
+                    or ctx.sso_user.lower() != str(claims["sub"]).lower()
+                ):
+                    return None
+            return claims
+
+        def _get_session_csrf(self) -> str | None:
+            claims = self._get_session_claims()
+            return str(claims["csrf"]) if claims is not None else None
 
         def _req_lang(self) -> str:
             raw = str(self.headers.get("Accept-Language") or "").strip().lower()
@@ -524,6 +681,9 @@ def make_admin_handler(state: AdminState):
 
         def do_GET(self) -> None:
             self._body_consumed = False
+            self._proxy_ctx = None
+            if not self._check_proxy_headers():
+                return
             if not self._enforce_tls_transport():
                 return
             if not self._check_host_and_origin(is_mutation=False):
@@ -538,35 +698,81 @@ def make_admin_handler(state: AdminState):
                 return
 
             if path == "/api/me":
-                csrf = self._get_session_csrf()
+                raw_cookie = self._get_session_cookie_value()
+                claims = self._get_session_claims()
+                sso_cfg = self.state.sso_config
+                proxy_ctx = self._resolve_proxy_context()
+                sso_available = bool(
+                    sso_cfg.enabled
+                    and proxy_ctx.trusted_peer
+                    and not proxy_ctx.smuggled
+                    and proxy_ctx.sso_user
+                    and proxy_ctx.sso_allowed
+                )
+                sso_logged_out = self._is_sso_logged_out()
+                password_login_enabled = self._is_password_login_enabled()
+                eff_https = self._is_effective_https()
+
                 resp: dict[str, Any] = {
-                    "authenticated": csrf is not None,
+                    "authenticated": False,
                     "setup_mode": self.state.is_setup_mode(),
                     "password_source": get_password_source(),
+                    "auth_mode": "local",
+                    "sso_enabled": sso_cfg.enabled,
+                    "sso_available": sso_available,
+                    "sso_user": str(proxy_ctx.sso_user) if sso_available else "",
+                    "sso_logged_out": sso_logged_out,
+                    "password_login_enabled": password_login_enabled,
                 }
                 extra_headers: list[tuple[str, str]] | None = None
-                if csrf is not None:
-                    resp["csrf_token"] = csrf
-                    if isinstance(self.connection, ssl.SSLSocket):
-                        jar = SimpleCookie()
-                        try:
-                            jar.load(self.headers.get("Cookie", ""))
-                            morsel = jar.get(SESSION_COOKIE_NAME)
-                            if morsel is not None and morsel.value:
-                                extra_headers = [
-                                    (
-                                        "Set-Cookie",
-                                        (
-                                            f"{SESSION_COOKIE_NAME}={morsel.value}; HttpOnly; SameSite=Strict; "
-                                            f"Path=/; Max-Age={SESSION_TTL_SECONDS}; Secure"
-                                        ),
-                                    )
-                                ]
-                        except Exception:
-                            pass
+                if claims is not None:
+                    resp["authenticated"] = True
+                    resp["csrf_token"] = str(claims["csrf"])
+                    if claims["auth"] == "sso":
+                        resp["auth_mode"] = "sso"
+                        resp["sso_user"] = str(claims["sub"])
+                    if eff_https and raw_cookie:
+                        extra_headers = [
+                            (
+                                "Set-Cookie",
+                                (
+                                    f"{SESSION_COOKIE_NAME}={raw_cookie}; HttpOnly; SameSite=Strict; "
+                                    f"Path=/; Max-Age={SESSION_TTL_SECONDS}; Secure"
+                                ),
+                            )
+                        ]
+                elif sso_available and not sso_logged_out and not raw_cookie and proxy_ctx.sso_user:
+                    cookie_val, csrf_token = issue_session(
+                        self.state.session_secret,
+                        SESSION_TTL_SECONDS,
+                        auth_method="sso",
+                        subject=proxy_ctx.sso_user,
+                    )
+                    record_audit_event(
+                        self.state.data_dir,
+                        "login",
+                        f"sso:{proxy_ctx.sso_user}@{proxy_ctx.effective_client_ip}",
+                        "Web Admin SSO sign-in",
+                    )
+                    cookie_hdr = (
+                        f"{SESSION_COOKIE_NAME}={cookie_val}; HttpOnly; SameSite=Strict; "
+                        f"Path=/; Max-Age={SESSION_TTL_SECONDS}"
+                    )
+                    if eff_https:
+                        cookie_hdr += "; Secure"
+                    resp["authenticated"] = True
+                    resp["csrf_token"] = csrf_token
+                    resp["auth_mode"] = "sso"
+                    resp["sso_user"] = proxy_ctx.sso_user
+                    extra_headers = [("Set-Cookie", cookie_hdr)]
                 else:
+                    if raw_cookie:
+                        clear_hdr = f"{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
+                        if eff_https:
+                            clear_hdr += "; Secure"
+                        extra_headers = [("Set-Cookie", clear_hdr)]
                     blocked, retry_after, scope = self.state.rate_limiter.check_block(
-                        self.client_address[0]
+                        self._effective_client_ip()
                     )
                     if blocked:
                         resp["retry_after"] = retry_after
@@ -606,6 +812,8 @@ def make_admin_handler(state: AdminState):
                     self._handle_get_audit(parse_qs(parsed.query))
                 elif path == "/api/metrics/config":
                     self._handle_get_metrics_config()
+                elif path == "/api/federation":
+                    self._handle_get_federation()
                 elif path == "/api/2fa/status":
                     self._send_json(200, get_totp_status(self.state.data_dir))
                 elif path == "/api/backup/sync":
@@ -631,6 +839,9 @@ def make_admin_handler(state: AdminState):
 
         def do_POST(self) -> None:
             self._body_consumed = False
+            self._proxy_ctx = None
+            if not self._check_proxy_headers():
+                return
             if not self._enforce_tls_transport():
                 return
             if not self._check_host_and_origin(is_mutation=True):
@@ -638,6 +849,9 @@ def make_admin_handler(state: AdminState):
             path = urlsplit(self.path).path
             if path == "/api/login":
                 self._handle_login()
+                return
+            if path == "/api/sso/login":
+                self._handle_sso_login()
                 return
             if path == "/api/logout":
                 self._handle_logout()
@@ -683,6 +897,12 @@ def make_admin_handler(state: AdminState):
                     self._handle_backup_sync_now()
                 elif path == "/api/metrics/rotate":
                     self._handle_rotate_metrics_token()
+                elif path == "/api/federation/sync":
+                    self._handle_federation_sync()
+                elif path == "/api/federation/test":
+                    self._handle_federation_test()
+                elif path == "/api/federation/rotate":
+                    self._handle_federation_rotate()
                 elif path == "/api/2fa/setup":
                     self._handle_2fa_setup()
                 elif path == "/api/2fa/enable":
@@ -710,6 +930,9 @@ def make_admin_handler(state: AdminState):
 
         def do_PUT(self) -> None:
             self._body_consumed = False
+            self._proxy_ctx = None
+            if not self._check_proxy_headers():
+                return
             if not self._enforce_tls_transport():
                 return
             if not self._check_host_and_origin(is_mutation=True):
@@ -737,6 +960,8 @@ def make_admin_handler(state: AdminState):
                     self._handle_proxies_select()
                 elif path == "/api/backup/sync":
                     self._handle_put_backup_sync()
+                elif path == "/api/federation":
+                    self._handle_put_federation()
                 elif (m := _SUB_ITEM_PATH_RE.match(path)) is not None:
                     self._handle_update_subscription(m.group(1))
                 elif (mr := _REGION_NODES_PATH_RE.match(path)) is not None:
@@ -752,6 +977,9 @@ def make_admin_handler(state: AdminState):
 
         def do_DELETE(self) -> None:
             self._body_consumed = False
+            self._proxy_ctx = None
+            if not self._check_proxy_headers():
+                return
             if not self._enforce_tls_transport():
                 return
             if not self._check_host_and_origin(is_mutation=True):
@@ -901,6 +1129,11 @@ class ReusableThreadingHTTPServer(PooledHTTPServer):
                     pass
                 return
             if first[0] != 0x16:
+                sso_state = getattr(self.RequestHandlerClass, "admin_state", None)
+                trusted_proxies = sso_state.sso_config.trusted_proxies if sso_state is not None else ()
+                if is_ip_trusted(client_address[0], trusted_proxies):
+                    HTTPServer.finish_request(self, request, client_address)
+                    return
                 self._redirect_http_to_https(request)
                 return
             ssl_context = self.cert_reloader.get_context()

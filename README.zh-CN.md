@@ -57,7 +57,10 @@
 - **可观测性、分享与公网级安全（`v0.10`–`v1.0`）**：
   - **每日趋势、连接审计与操作审计日志**：90 天 `sub_daily_usage` 趋势图、活跃连接搜索与一键断开、有界 SSE 实时日志流（`GET /api/logs/stream`）以及自动脱敏的 500 条 SQLite 审计日志。
   - **Prometheus `/metrics` 与访客订阅状态页**：默认关闭的 Bearer Token 鉴权 Prometheus 指标端点，以及零 JS 只读 `/portal/<token>` 自助状态页。
-  - **TOTP 2FA 与定时加密异地备份**：纯标准库 RFC 6238 两步验证（一次性恢复码 + `relay-cli reset-2fa`）与 Encrypt-then-MAC（`AES-256-CBC` + `HMAC-SHA256`）定时推送至 WebDAV、S3 兼容（SigV4）或 Telegram。
+  - **TOTP 2FA 与加密异地备份 / 本地解密恢复**：纯标准库 RFC 6238 两步验证（一次性恢复码 + `relay-cli reset-2fa`）、Encrypt-then-MAC（`AES-256-CBC` + `HMAC-SHA256`）定时推送至 WebDAV、S3 兼容（SigV4）或 Telegram，并支持在「证书与日志」上传本地 `.enc.json` 加密备份进行口令解密、`dry_run` 预览确认与兼容旧版 `version: 1` 定时备份的一键恢复。
+  - **可信反代 SSO 鉴权（纯环境变量）**：通过 `ADMIN_TRUSTED_PROXIES`、`ADMIN_SSO_USER_HEADER`、`ADMIN_SSO_ALLOWED_USERS`（可选 `ADMIN_SSO_TRUST_PROTO`、`ADMIN_SSO_DISABLE_PASSWORD_LOGIN`）启用 Fail-Closed SSO，内置 Header 走私拦截、反代 HTTPS 统一判定（`Origin`、`Secure` Cookie、HSTS）、每次请求实时吊销与 `POST /api/sso/login`。*安全提示*：`Cf-Access-Authenticated-User-Email` 仅可配合私网 `cloudflared` 隧道 IP 使用，切勿将 Cloudflare 公网回源 IP 段加入 `ADMIN_TRUSTED_PROXIES`。
+  - **轻量多机联邦聚合（只读 Hub）**：支持聚合最多 16 台 `relay-box` 节点输出独立 `data/federation/` 6 格式合并订阅，内置固定 IP SSRF 防护、禁重定向、防自我环路（`X-Relay-Box-Federation: 1`）、节点级清洗、`sub_server` 默认关闭的 Bearer 鉴权 `GET /fed-status`（兼容 `v1.2.0` `/metrics`）及仪表盘舰队状态卡。
+  - **可选 Linux 透明网关 / 旁路由模式（`docker-compose.tun.yml`）**：独立的 Linux 专用 Compose 文件（`network_mode: host`、`cap_drop: [ALL]`、`cap_add: [NET_ADMIN]`、`/dev/net/tun`、强制绑定 `ADMIN_HOST`，不含 `ports:`/`sysctls:`），配备 3 重环境门禁、强制 `dns_mode="custom"` 及仅限 `in-tun` 的 `hijack-dns`（不支持 macOS/Windows Docker Desktop）。
   - **一键安装与生态模板**：提供 [`scripts/install.sh`](scripts/install.sh)（`--mode docker|baremetal`）与 [`deploy/`](deploy/README.md) 下的 **1Panel**、**CasaOS**、**群晖**、**Unraid** 部署模板。
 - **SSRF 防护 Webhook 告警（`v0.6`）**：支持 **Telegram**、**Bark**、**飞书**、**企业微信**、**钉钉** 与自定义 Bearer **Webhook**，具备事件开关、冷却防抖、默认强制 HTTPS、禁重定向以及私网 / 元数据 / CGNAT IP 拦截。
 - **默认收口的安全边界**：管理后台独立端口默认仅绑定 `127.0.0.1:20890`；密码登录 + `HttpOnly; SameSite=Strict` 会话 + CSRF 校验 + 渐进式防暴力破解锁定、公网入站拒绝私网 / 链路本地 / CGNAT IP、`cap_drop: ALL`、`no-new-privileges: true` 及日志敏感信息自动脱敏。Reality 私钥与 `clash_api` 密钥永不下发前端。
@@ -137,6 +140,20 @@ cat data/admin_password.txt
 | `docker compose restart relay` | 重启中转容器 |
 
 > **macOS 宿主机防休眠提醒**：若容器运行在 macOS（Docker Desktop / OrbStack / Colima）上，容器内无法阻止宿主机休眠，请在系统设置中关闭自动睡眠，或在宿主机运行 `caffeinate -s`。
+
+### 4. （可选）Linux 透明网关 / 旁路由模式（TUN）
+
+使用独立的 [docker-compose.tun.yml](docker-compose.tun.yml) 部署，**仅支持 Linux 宿主机**（不支持 Docker Desktop macOS/Windows）。该文件采用 `network_mode: host`、`cap_drop: [ALL]`、`cap_add: [NET_ADMIN]`、`/dev/net/tun`，显式绑定 `ADMIN_HOST=${ADMIN_BIND_IP:-127.0.0.1}` 且不包含 `ports:` 与 `sysctls:`。
+
+Linux 宿主机一次性前置配置（2 行）：
+
+```bash
+sudo sysctl -w net.ipv4.ip_forward=1
+sudo iptables -I DOCKER-USER -i rb-tun0 -j ACCEPT && sudo iptables -I DOCKER-USER -o rb-tun0 -j ACCEPT
+docker compose -f docker-compose.tun.yml up -d
+```
+
+启动后在后台 **「全局与账密 → 透明网关 (TUN)」** 中将 `dns_mode` 切换为 `custom` 再启用。公网 VPS 请勿随意开启 `tun_auto_route`，以免导致 SSH 失联。
 
 ---
 

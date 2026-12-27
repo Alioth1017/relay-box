@@ -1,0 +1,47 @@
+# Opt-in Linux Transparent Gateway / TUN mode deployment.
+#
+# IMPORTANT:
+#   - LINUX ONLY: Requires a Linux host kernel with /dev/net/tun.
+#     NOT supported on Docker Desktop for macOS or Windows.
+#   - Do NOT declare `ports:` or `sysctls:` here (Docker forbids both with `network_mode: host`).
+#   - `ADMIN_HOST` defaults to `127.0.0.1` so Dockerfile's `0.0.0.0` default never exposes
+#     the Web Admin console to the public Internet under host networking.
+#
+# One-time Linux host prerequisites:
+#   sudo sysctl -w net.ipv4.ip_forward=1
+#   sudo iptables -I DOCKER-USER -i rb-tun0 -j ACCEPT && sudo iptables -I DOCKER-USER -o rb-tun0 -j ACCEPT
+#
+# Usage:
+#   docker compose -f docker-compose.tun.yml up -d
+
+services:
+  relay:
+    build:
+      context: .
+      args:
+        SING_BOX_VERSION: ${SING_BOX_VERSION:-1.14.9}
+        RELAY_VERSION: ${RELAY_VERSION:-}
+    image: relay-box:local
+    container_name: relay-box
+    restart: unless-stopped
+    network_mode: host
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - RELAY_DATA_DIR=/data
+      - SING_BOX_BIN=/usr/local/bin/sing-box
+      - UPDATE_CHECK_ENABLED=${UPDATE_CHECK_ENABLED:-true}
+      - ADMIN_ENABLED=${ADMIN_ENABLED:-true}
+      # Explicitly pin ADMIN_HOST so host networking does not inherit Dockerfile's 0.0.0.0 default.
+      - ADMIN_HOST=${ADMIN_BIND_IP:-127.0.0.1}
+      - ADMIN_PORT=${ADMIN_PORT:-20890}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+    volumes:
+      - ./data:/data

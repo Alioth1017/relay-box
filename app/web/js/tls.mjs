@@ -516,6 +516,157 @@ function bindTlsAndOpsEvents() {
     input.value = "";
     input.click();
   });
+  let pendingEncryptedBackup = null;
+  let decryptVerified = false;
+
+  const isEncryptedBackupEnvelope = (parsed) =>
+    Boolean(parsed && typeof parsed === "object" && parsed.v === 1 && parsed.alg && parsed.ct);
+
+  const handleBackupRestoreSuccess = async (res) => {
+    showToast(t("global.backup_restored"), "ok");
+    if (
+      typeof res.admin_https_active === "boolean" &&
+      res.admin_https_active !== (window.location.protocol === "https:")
+    ) {
+      stopLogPolling();
+      stopTlsJobPolling();
+      const targetUrl = `${res.admin_https_active ? "https:" : "http:"}//${window.location.host}${window.location.pathname}${window.location.search}${window.location.hash}`;
+      setTimeout(() => {
+        window.location.href = targetUrl;
+      }, 350);
+      return;
+    }
+    await Promise.all([hooks.loadSettings(), hooks.loadAuthUsers(), loadStatus(), loadExport(), loadTls()]);
+  };
+
+  const resetDecryptPreview = () => {
+    decryptVerified = false;
+    const errBox = $("#backup-decrypt-error");
+    const sumBox = $("#backup-decrypt-summary");
+    const confirmBtn = $("#btn-backup-decrypt-confirm");
+    if (errBox) {
+      errBox.hidden = true;
+      errBox.textContent = "";
+    }
+    if (sumBox) {
+      sumBox.hidden = true;
+      sumBox.innerHTML = "";
+    }
+    if (confirmBtn) confirmBtn.disabled = true;
+  };
+
+  const openBackupDecryptDialog = (parsed, filename) => {
+    const dialog = $("#backup-decrypt-dialog");
+    if (!dialog) {
+      showToast(t("global.backup_invalid"), "error");
+      return;
+    }
+    pendingEncryptedBackup = parsed;
+    const fileEl = $("#backup-decrypt-filename");
+    const pwEl = $("#backup-decrypt-passphrase");
+    if (fileEl) fileEl.textContent = filename || "backup.enc.json";
+    if (pwEl) pwEl.value = "";
+    resetDecryptPreview();
+    dialog.showModal();
+    pwEl?.focus();
+  };
+
+  $("#backup-decrypt-passphrase")?.addEventListener("input", resetDecryptPreview);
+  $("#btn-backup-decrypt-cancel")?.addEventListener("click", () => {
+    pendingEncryptedBackup = null;
+    $("#backup-decrypt-dialog")?.close();
+  });
+  $("#backup-decrypt-dialog")?.addEventListener("close", () => {
+    if (!$("#backup-decrypt-dialog").open) {
+      const pwEl = $("#backup-decrypt-passphrase");
+      if (pwEl) pwEl.value = "";
+    }
+  });
+  $("#btn-backup-decrypt-preview")?.addEventListener("click", async (e) => {
+    if (!pendingEncryptedBackup) return;
+    const passphrase = $("#backup-decrypt-passphrase")?.value || "";
+    const errBox = $("#backup-decrypt-error");
+    const sumBox = $("#backup-decrypt-summary");
+    const confirmBtn = $("#btn-backup-decrypt-confirm");
+    if (!passphrase) {
+      if (errBox) {
+        errBox.textContent = t("backup_decrypt.passphrase_required");
+        errBox.hidden = false;
+      }
+      $("#backup-decrypt-passphrase")?.focus();
+      return;
+    }
+    const btn = e.currentTarget;
+    setBtnLoading(btn, true, t("btn.checking"));
+    if (errBox) errBox.hidden = true;
+    if (sumBox) sumBox.hidden = true;
+    if (confirmBtn) confirmBtn.disabled = true;
+    decryptVerified = false;
+    try {
+      const res = await api("/api/backup/restore", {
+        method: "POST",
+        body: { backup: pendingEncryptedBackup, passphrase, dry_run: true },
+      });
+      const sm = res.summary || {};
+      if (sumBox) {
+        sumBox.innerHTML = `
+          <strong>${escapeHtml(t("backup_decrypt.summary_title"))}</strong>
+          <div class="backup-decrypt-grid mono">
+            <span>${escapeHtml(t("backup_decrypt.domain"))}: ${escapeHtml(sm.domain || "--")}</span>
+            <span>${escapeHtml(t("backup_decrypt.regions"))}: ${escapeHtml(String(sm.region_count ?? 0))}</span>
+            <span>${escapeHtml(t("backup_decrypt.custom_subs"))}: ${escapeHtml(String(sm.custom_sub_count ?? 0))}</span>
+            <span>${escapeHtml(t("backup_decrypt.has_auth"))}: ${escapeHtml(sm.has_auth ? t("common.yes") : t("common.no"))}</span>
+            <span>${escapeHtml(t("backup_decrypt.has_tls"))}: ${escapeHtml(sm.has_tls_prefs ? t("common.yes") : t("common.no"))}</span>
+          </div>`;
+        sumBox.hidden = false;
+      }
+      decryptVerified = true;
+      if (confirmBtn) confirmBtn.disabled = false;
+    } catch (err) {
+      if (errBox) {
+        errBox.textContent = err.message;
+        errBox.hidden = false;
+      }
+    } finally {
+      setBtnLoading(btn, false);
+    }
+  });
+  $("#backup-decrypt-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!pendingEncryptedBackup) return;
+    const passphrase = $("#backup-decrypt-passphrase")?.value || "";
+    const errBox = $("#backup-decrypt-error");
+    if (!passphrase) {
+      if (errBox) {
+        errBox.textContent = t("backup_decrypt.passphrase_required");
+        errBox.hidden = false;
+      }
+      return;
+    }
+    if (!decryptVerified) {
+      $("#btn-backup-decrypt-preview")?.click();
+      return;
+    }
+    const btn = $("#btn-backup-decrypt-confirm");
+    setBtnLoading(btn, true, t("btn.saving"));
+    try {
+      const res = await api("/api/backup/restore", {
+        method: "POST",
+        body: { backup: pendingEncryptedBackup, passphrase, dry_run: false },
+      });
+      pendingEncryptedBackup = null;
+      $("#backup-decrypt-dialog")?.close();
+      await handleBackupRestoreSuccess(res);
+    } catch (err) {
+      if (errBox) {
+        errBox.textContent = err.message;
+        errBox.hidden = false;
+      }
+    } finally {
+      setBtnLoading(btn, false);
+    }
+  });
+
   $("#backup-file-input").addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -526,7 +677,16 @@ function bindTlsAndOpsEvents() {
       showToast(t("global.backup_invalid"), "error");
       return;
     }
-    if (!parsed || typeof parsed !== "object" || parsed.schema_version !== 1 || !parsed.settings) {
+    if (isEncryptedBackupEnvelope(parsed)) {
+      openBackupDecryptDialog(parsed, file.name);
+      return;
+    }
+    const isPlainValid =
+      parsed &&
+      typeof parsed === "object" &&
+      (parsed.schema_version === 1 || (parsed.schema_version === undefined && parsed.version === 1)) &&
+      parsed.settings;
+    if (!isPlainValid) {
       showToast(t("global.backup_invalid"), "error");
       return;
     }
@@ -536,20 +696,7 @@ function bindTlsAndOpsEvents() {
     setBtnLoading(btn, true, t("btn.saving"));
     try {
       const res = await api("/api/backup/restore", { method: "POST", body: { backup: parsed } });
-      showToast(t("global.backup_restored"), "ok");
-      if (
-        typeof res.admin_https_active === "boolean" &&
-        res.admin_https_active !== (window.location.protocol === "https:")
-      ) {
-        stopLogPolling();
-        stopTlsJobPolling();
-        const targetUrl = `${res.admin_https_active ? "https:" : "http:"}//${window.location.host}${window.location.pathname}${window.location.search}${window.location.hash}`;
-        setTimeout(() => {
-          window.location.href = targetUrl;
-        }, 350);
-        return;
-      }
-      await Promise.all([hooks.loadSettings(), hooks.loadAuthUsers(), loadStatus(), loadExport(), loadTls()]);
+      await handleBackupRestoreSuccess(res);
     } catch (err) {
       showToast(err.message, "error");
     } finally {

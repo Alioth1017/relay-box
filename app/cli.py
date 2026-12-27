@@ -177,11 +177,11 @@ def run_doctor_checks(
     *,
     lang: str = "zh-CN",
 ) -> list[dict[str, Any]]:
-    """Execute the 6-step relay health check and return structured results."""
+    """Execute the 7-step relay health check and return structured results."""
     import subprocess
 
     from app.acme_manager import is_sub_https_active
-    from app.settings import curl_escape, load_settings
+    from app.settings import check_tun_environment, curl_escape, load_settings
 
     is_en = lang.lower().startswith("en")
 
@@ -524,6 +524,55 @@ def run_doctor_checks(
             }
         )
 
+    # Step 7: TUN environment check
+    step7_name = _msg("TUN 透明网关环境", "TUN transparent gateway environment")
+    tun_enabled = bool(settings.get("tun_enabled", False))
+    tun_env = check_tun_environment()
+    ip_forward_path = Path("/proc/sys/net/ipv4/ip_forward")
+    if ip_forward_path.is_file():
+        try:
+            ip_forward_val = ip_forward_path.read_text(encoding="utf-8").strip()
+        except OSError:
+            ip_forward_val = "unreadable"
+    else:
+        ip_forward_val = "unavailable"
+    ip_forward_ok = ip_forward_val == "1"
+
+    dev_str = "OK" if tun_env["dev_tun_ok"] else "MISSING"
+    cap_str = "OK" if tun_env["cap_net_admin_ok"] else "MISSING"
+    fwd_str = "1" if ip_forward_ok else ip_forward_val
+    detail_parts = [
+        f"/dev/net/tun={dev_str}",
+        f"CAP_NET_ADMIN={cap_str}",
+        f"ip_forward={fwd_str}",
+    ]
+    if tun_env["reason"]:
+        detail_parts.append(str(tun_env["reason"]))
+    if tun_enabled:
+        if not tun_env["capable"]:
+            step7_status = "fail"
+        elif not ip_forward_ok:
+            step7_status = "warn"
+            detail_parts.append(
+                _msg(
+                    "建议执行: sudo sysctl -w net.ipv4.ip_forward=1",
+                    "Recommended: sudo sysctl -w net.ipv4.ip_forward=1",
+                )
+            )
+        else:
+            step7_status = "ok"
+    else:
+        step7_status = "ok" if (tun_env["capable"] and ip_forward_ok) else "warn"
+        detail_parts.append(_msg("TUN 当前未启用", "TUN mode currently disabled"))
+    checks.append(
+        {
+            "step": 7,
+            "name": step7_name,
+            "status": step7_status,
+            "detail": "; ".join(detail_parts),
+        }
+    )
+
     return checks
 
 
@@ -770,7 +819,7 @@ def main() -> int:
     p_status = sub.add_parser("status", help="Show supervisor, ports, active upstreams, and cert status")
     p_status.set_defaults(func=cmd_status)
 
-    p_doctor = sub.add_parser("doctor", help="Run 6-step end-to-end health check")
+    p_doctor = sub.add_parser("doctor", help="Run 7-step end-to-end health check")
     p_doctor.set_defaults(func=cmd_doctor)
 
     p_hc = sub.add_parser("healthcheck", help="Fast Docker HEALTHCHECK command")

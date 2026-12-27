@@ -19,6 +19,10 @@ export const hooks = {
   loadBackupSyncConfig: () => {},
   loadMetricsConfig: () => {},
   loadSettingsHistory: () => {},
+  loadFederation: () => {},
+  renderFederationFormat: () => {},
+  renderTunCapability: () => {},
+  renderFederationI18n: () => {},
 };
 
 export function registerHooks(patch) {
@@ -43,6 +47,12 @@ const state = {
   csrfToken: "",
   setupMode: false,
   passwordSource: "file",
+  authMode: "local",
+  ssoEnabled: false,
+  ssoAvailable: false,
+  ssoUser: "",
+  ssoLoggedOut: false,
+  passwordLoginEnabled: true,
   activeTab: "dashboard",
   settings: null,
   originalPorts: null,
@@ -58,6 +68,7 @@ const state = {
   lastTelemetry: null,
   lastTelemetryRegionsJson: "",
   lastNotifications: null,
+  lastFederation: null,
   loaded: {
     status: false,
     telemetry: false,
@@ -66,6 +77,7 @@ const state = {
     export: false,
     tls: false,
     notifications: false,
+    federation: false,
   },
   inflight: {},
   selectedDnsProvider: null,
@@ -89,16 +101,57 @@ function escapeRegexLiteral(str) {
 }
 
 function applyPasswordSourceUi() {
-  const locked = state.passwordSource === "env";
-  const notice = $("#pw-env-notice");
+  const envLocked = state.passwordSource === "env";
+  const isSsoSession = state.authMode === "sso";
+  const pwDisabledBySso = isSsoSession || (state.ssoEnabled && !state.passwordLoginEnabled);
+  const locked = envLocked || pwDisabledBySso;
+
+  const envNotice = $("#pw-env-notice");
+  const ssoNotice = $("#pw-sso-notice");
   const fields = $("#pw-form-fields");
   const btn = $("#btn-save-pw");
-  if (notice) notice.hidden = !locked;
+  if (ssoNotice) ssoNotice.hidden = !pwDisabledBySso;
+  if (envNotice) envNotice.hidden = !envLocked || pwDisabledBySso;
   if (fields) {
     fields.hidden = locked;
     $$("input", fields).forEach((inp) => { inp.disabled = locked; });
   }
   if (btn) btn.disabled = locked;
+
+  const totpSsoNotice = $("#totp-sso-notice");
+  if (totpSsoNotice) totpSsoNotice.hidden = !isSsoSession;
+  const totpDisableBtn = $("#btn-totp-disable");
+  if (totpDisableBtn && isSsoSession && !state.passwordLoginEnabled) {
+    totpDisableBtn.disabled = true;
+  } else if (totpDisableBtn) {
+    totpDisableBtn.disabled = false;
+  }
+
+  const sidebarSsoBadge = $("#sidebar-sso-badge");
+  if (sidebarSsoBadge) {
+    if (isSsoSession && state.ssoUser) {
+      sidebarSsoBadge.textContent = `SSO · ${state.ssoUser}`;
+      sidebarSsoBadge.title = t("sso.badge_title", { user: state.ssoUser });
+      sidebarSsoBadge.hidden = false;
+    } else {
+      sidebarSsoBadge.hidden = true;
+    }
+  }
+
+  const ssoBox = $("#login-sso-box");
+  const ssoUserEl = $("#login-sso-user");
+  const loginForm = $("#login-form");
+  if (ssoBox) {
+    ssoBox.hidden = !(state.ssoEnabled && state.ssoAvailable);
+  }
+  if (ssoUserEl) {
+    ssoUserEl.textContent = state.ssoUser
+      ? t("sso.login_identity", { user: state.ssoUser })
+      : t("sso.login_identity_unknown");
+  }
+  if (loginForm) {
+    loginForm.hidden = state.ssoEnabled && !state.passwordLoginEnabled;
+  }
 }
 
 function setGlobalDirty(dirty) {
@@ -259,7 +312,7 @@ async function api(path, opts = {}) {
   } catch {
     data = {};
   }
-  if (res.status === 401 && path !== "/api/login") {
+  if (res.status === 401 && path !== "/api/login" && path !== "/api/sso/login") {
     showLogin(state.setupMode);
     throw new Error(data.error || t("err.session_expired"));
   }
@@ -331,6 +384,7 @@ function showLogin(setupMode, retryAfter = 0) {
     export: false,
     tls: false,
     notifications: false,
+    federation: false,
   };
   state.inflight = {};
   state.settings = null;
@@ -341,16 +395,23 @@ function showLogin(setupMode, retryAfter = 0) {
   state.lastTelemetryRegionsJson = "";
   state.lastTls = null;
   state.lastNotifications = null;
+  state.lastFederation = null;
+  state.authMode = "local";
   $("#app-shell").hidden = true;
   $("#login-view").hidden = false;
   $("#login-setup-banner").hidden = !setupMode;
+  applyPasswordSourceUi();
   if (Number(retryAfter) > 0) {
     startLoginLockCountdown(Number(retryAfter));
   } else {
     stopLoginLockCountdown();
     $("#login-api-error").hidden = true;
   }
-  $("#login-password").focus();
+  if (state.ssoEnabled && !state.passwordLoginEnabled) {
+    $("#btn-sso-login")?.focus();
+  } else {
+    $("#login-password").focus();
+  }
 }
 
 function runDeduped(key, fn) {

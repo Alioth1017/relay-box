@@ -240,7 +240,82 @@ def run_smoke(image: str) -> None:
         assert st_p == 200, st_p
         assert "default-src 'none'" in h_p.get("content-security-policy", "")
         assert b"Subscription Feeds" in raw_p
-        print("[smoke] APIs, /metrics, /sub (gzip+304), and /portal OK")
+
+        # 7b. /fed-status disabled (404) by default, Bearer auth + JSON when enabled
+        st_fed_off, _, _ = _http_req("127.0.0.1", sub_port, "GET", "/fed-status")
+        assert st_fed_off == 404, f"expected 404 when expose_status disabled, got {st_fed_off}"
+        st_fput, raw_fput, _ = _http_req(
+            "127.0.0.1",
+            admin_port,
+            "PUT",
+            "/api/federation",
+            body=json.dumps({"enabled": False, "expose_status": True, "peers": []}),
+            headers=auth_hdr,
+        )
+        assert st_fput == 200, (st_fput, raw_fput)
+        # Wait briefly for SubRegistryReloader (2s interval) to notice federation.json change
+        fed_status_code = 404
+        for _ in range(15):
+            st_unauth, _, _ = _http_req("127.0.0.1", sub_port, "GET", "/fed-status")
+            if st_unauth == 401:
+                fed_status_code = st_unauth
+                break
+            time.sleep(0.3)
+        assert fed_status_code == 401, f"expected 401 without Bearer token, got {fed_status_code}"
+        st_fed_ok, raw_fed_ok, _ = _http_req(
+            "127.0.0.1",
+            sub_port,
+            "GET",
+            "/fed-status",
+            headers={"Authorization": f"Bearer {m_tok}"},
+        )
+        assert st_fed_ok == 200, (st_fed_ok, raw_fed_ok)
+        fed_json = json.loads(raw_fed_ok.decode("utf-8"))
+        assert fed_json.get("up") is True and "region_count" in fed_json
+
+        # 7c. Encrypted backup dry_run preview & wrong-passphrase 400 check
+        enc_pw = "SmokeBackupPass99!"
+        enc_proc = subprocess.run(
+            [
+                "docker",
+                "exec",
+                "-i",
+                container_name,
+                "python3",
+                "-c",
+                (
+                    "import json, sys; from pathlib import Path; "
+                    "from app.backup_sync import build_backup_snapshot, encrypt_backup_bytes; "
+                    "snap = build_backup_snapshot(Path('/data')); "
+                    f"sys.stdout.buffer.write(encrypt_backup_bytes(json.dumps(snap).encode('utf-8'), {enc_pw!r}))"
+                ),
+            ],
+            capture_output=True,
+            check=True,
+        )
+        enc_env = json.loads(enc_proc.stdout.decode("utf-8"))
+        st_bad_pw, _, _ = _http_req(
+            "127.0.0.1",
+            admin_port,
+            "POST",
+            "/api/backup/restore",
+            body=json.dumps({"backup": enc_env, "passphrase": "WrongPassword!"}),
+            headers=auth_hdr,
+        )
+        assert st_bad_pw == 400, f"expected 400 for wrong backup passphrase, got {st_bad_pw}"
+        st_dry, raw_dry, _ = _http_req(
+            "127.0.0.1",
+            admin_port,
+            "POST",
+            "/api/backup/restore",
+            body=json.dumps({"backup": enc_env, "passphrase": enc_pw, "dry_run": True}),
+            headers=auth_hdr,
+        )
+        assert st_dry == 200, (st_dry, raw_dry)
+        dry_json = json.loads(raw_dry.decode("utf-8"))
+        assert dry_json.get("dry_run") is True and dry_json.get("encrypted") is True
+        assert dry_json.get("summary", {}).get("region_count") == 2
+        print("[smoke] APIs, /metrics, /sub (gzip+304), /portal, /fed-status, and encrypted backup dry_run OK")
 
         # 8. HTTP/1.1 keep-alive regression: POST /api/logout ("{}") -> GET /api/settings (401, never 501)
         ka = http.client.HTTPConnection("127.0.0.1", admin_port, timeout=10)

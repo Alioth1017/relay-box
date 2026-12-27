@@ -57,7 +57,10 @@ Turn any networked host (**Linux / macOS Intel `x86_64` / Apple Silicon `arm64` 
 - **Observability, sharing & security (`v0.10`–`v1.0`)**:
   - **Daily trends, live connections & audit log**: 90-day `sub_daily_usage` trend chart, active connection search with one-click disconnect, bounded SSE live logs (`GET /api/logs/stream`), and a redacted 500-event SQLite audit log.
   - **Prometheus `/metrics` & Guest Portal**: Opt-in Bearer-authenticated Prometheus 0.0.4 exporter, and an opt-in zero-JS read-only `/portal/<token>` subscription status page.
-  - **TOTP 2FA & encrypted off-site backups**: Pure-stdlib RFC 6238 2FA (recovery codes + `relay-cli reset-2fa`) and scheduled Encrypt-then-MAC (`AES-256-CBC` + `HMAC-SHA256`) backups to WebDAV, S3-compatible (SigV4), or Telegram.
+  - **TOTP 2FA & encrypted off-site backups**: Pure-stdlib RFC 6238 2FA (recovery codes + `relay-cli reset-2fa`), scheduled Encrypt-then-MAC (`AES-256-CBC` + `HMAC-SHA256`) backups to WebDAV, S3-compatible (SigV4), or Telegram, and local `.enc.json` encrypted backup upload with passphrase decryption and `dry_run` preview restore in **TLS & Logs** (compatible with legacy `version: 1` scheduled backups).
+  - **Trusted reverse-proxy SSO (env-only)**: Fail-closed SSO via `ADMIN_TRUSTED_PROXIES`, `ADMIN_SSO_USER_HEADER`, and `ADMIN_SSO_ALLOWED_USERS` (with optional `ADMIN_SSO_TRUST_PROTO` and `ADMIN_SSO_DISABLE_PASSWORD_LOGIN`), header-smuggling protection, unified HTTPS proxy detection (`Origin`, `Secure` cookies, HSTS), instant per-request revocation, and `POST /api/sso/login`. *Security note*: `Cf-Access-Authenticated-User-Email` is only safe behind a private `cloudflared` tunnel IP — never add Cloudflare public edge ranges to `ADMIN_TRUSTED_PROXIES`.
+  - **Lightweight multi-node federation (read-only hub)**: Aggregate up to 16 peer `relay-box` nodes into an isolated 6-format merged feed under `data/federation/` with pinned-IP SSRF guards, zero redirects, self-loop protection (`X-Relay-Box-Federation: 1`), node sanitization, opt-in Bearer-authenticated `GET /fed-status` on `sub_server` (and `v1.2.0` `/metrics` compatibility), and a Dashboard fleet status card.
+  - **Opt-in Linux TUN / transparent gateway (`docker-compose.tun.yml`)**: Separate Linux-only host-networked Compose file (`cap_drop: [ALL]`, `cap_add: [NET_ADMIN]`, `/dev/net/tun`, pinned `ADMIN_HOST`, no `ports:`/`sysctls:`) with 3-gate runtime checks, mandatory `dns_mode="custom"`, and `in-tun`-scoped `hijack-dns`. Not supported on Docker Desktop macOS/Windows.
   - **One-line installer & NAS/panel templates**: Use [`scripts/install.sh`](scripts/install.sh) (`--mode docker|baremetal`) or ready-to-use templates in [`deploy/`](deploy/README.md) (**1Panel**, **CasaOS**, **Synology**, **Unraid**).
 - **SSRF-safe Webhook alerts (`v0.6`)**: Supports **Telegram**, **Bark**, **Feishu**, **WeCom**, **DingTalk**, and custom Bearer-authenticated **Webhook** endpoints with event toggles, cooldown deduplication, HTTPS-only enforcement, redirect blocking, and private/metadata/CGNAT IP rejection.
 - **Strong security defaults**: Dedicated admin port bound to `127.0.0.1:20890` by default; password login, `HttpOnly; SameSite=Strict` cookies, CSRF protection, progressive login lockout, anti-pivoting public inbound rules rejecting private/link-local/CGNAT IPs, `cap_drop: ALL`, `no-new-privileges: true`, and redacted logs. Reality private keys and `clash_api` secrets are never sent to the browser.
@@ -137,6 +140,20 @@ You can also trigger issuance from the CLI (executes inside the running `relay` 
 | `docker compose restart relay` | Restart the relay container |
 
 > **macOS host sleep note**: Containers cannot prevent the macOS host from sleeping. Disable automatic sleep in System Settings or run `caffeinate -s` on the host.
+
+### 4. (Optional) Linux Transparent Gateway / TUN Mode
+
+Use the standalone [docker-compose.tun.yml](docker-compose.tun.yml) on **Linux hosts only** (not supported on Docker Desktop macOS/Windows). It runs with `network_mode: host`, `cap_drop: [ALL]`, `cap_add: [NET_ADMIN]`, `/dev/net/tun`, and pins `ADMIN_HOST=${ADMIN_BIND_IP:-127.0.0.1}` with no `ports:` or `sysctls:`.
+
+One-time Linux host prerequisites (2 lines):
+
+```bash
+sudo sysctl -w net.ipv4.ip_forward=1
+sudo iptables -I DOCKER-USER -i rb-tun0 -j ACCEPT && sudo iptables -I DOCKER-USER -o rb-tun0 -j ACCEPT
+docker compose -f docker-compose.tun.yml up -d
+```
+
+Enable TUN inside **Global & Auth → Transparent Gateway (TUN)** after switching `dns_mode` to `custom`. Leave `tun_auto_route` disabled on public VPS hosts to avoid SSH lockouts.
 
 ---
 

@@ -75,6 +75,7 @@ function renderRegions() {
   );
   if (!regions.length) {
     list.innerHTML = `<div class="panel"><p class="muted">${escapeHtml(t("regions.empty"))}</p></div>`;
+    populateTunOutboundOptions($("#g-tun-outbound")?.value || state.settings?.tun_outbound || "auto");
     return;
   }
 
@@ -179,6 +180,7 @@ function renderRegions() {
       </article>`;
     })
     .join("");
+  populateTunOutboundOptions($("#g-tun-outbound")?.value || state.settings?.tun_outbound || "auto");
 }
 
 function populateGlobalForm() {
@@ -244,10 +246,94 @@ function populateGlobalForm() {
   renderExitNodes();
   renderRouteRules();
   renderRuleSets();
+  populateTunFields(s);
+  renderTunCapability(state.lastStatus);
   hooks.loadTotpStatus();
   hooks.loadMetricsConfig();
   hooks.loadBackupSyncConfig();
   $("#global-port-warn").hidden = true;
+}
+
+const DEFAULT_TUN_EXCLUDE = [
+  "127.0.0.0/8",
+  "10.0.0.0/8",
+  "172.16.0.0/12",
+  "192.168.0.0/16",
+  "169.254.0.0/16",
+  "100.64.0.0/10",
+];
+
+function populateTunOutboundOptions(selectedVal = "auto") {
+  const sel = $("#g-tun-outbound");
+  if (!sel) return;
+  const enabledTags = (state.settings?.regions || [])
+    .filter((r) => r.enabled !== false && r.tag)
+    .map((r) => String(r.tag).trim());
+  const options = ["auto", ...new Set(enabledTags)];
+  const target = selectedVal && options.includes(selectedVal) ? selectedVal : "auto";
+  sel.innerHTML = options
+    .map((tag) => `<option value="${escapeHtml(tag)}"${tag === target ? " selected" : ""}>${escapeHtml(tag === "auto" ? t("tun.outbound_auto") : tag)}</option>`)
+    .join("");
+  sel.value = target;
+}
+
+function populateTunFields(s) {
+  if (!s || !$("#g-tun-enabled")) return;
+  $("#g-tun-enabled").checked = Boolean(s.tun_enabled);
+  $("#g-tun-interface").value = s.tun_interface_name || "rb-tun0";
+  $("#g-tun-address").value = s.tun_address || "198.18.0.1/30";
+  $("#g-tun-mtu").value = s.tun_mtu ?? 1500;
+  $("#g-tun-stack").value = ["mixed", "system", "gvisor"].includes(s.tun_stack) ? s.tun_stack : "mixed";
+  $("#g-tun-auto-route").checked = Boolean(s.tun_auto_route);
+  $("#g-tun-strict-route").checked = Boolean(s.tun_strict_route);
+  const excludes = Array.isArray(s.tun_route_exclude_address)
+    ? s.tun_route_exclude_address
+    : DEFAULT_TUN_EXCLUDE;
+  $("#g-tun-exclude").value = excludes.join("\n");
+  populateTunOutboundOptions(s.tun_outbound || "auto");
+  const enBadge = $("#tun-enabled-badge");
+  if (enBadge) enBadge.hidden = !s.tun_enabled;
+}
+
+function renderTunCapability(status = state.lastStatus) {
+  const badge = $("#tun-cap-badge");
+  const reasonEl = $("#tun-cap-reason");
+  const toggleEl = $("#g-tun-enabled");
+  const enBadge = $("#tun-enabled-badge");
+  if (!badge && !toggleEl) return;
+
+  const capable = Boolean(status?.tun_capable);
+  const hasStatus = Boolean(status && typeof status.tun_capable === "boolean");
+  const currentlyEnabled = Boolean(toggleEl?.checked || state.settings?.tun_enabled || status?.tun_enabled);
+
+  if (badge) {
+    badge.classList.remove("badge-ok", "badge-warn", "badge-fail");
+    if (!hasStatus) {
+      badge.classList.add("badge-warn");
+      badge.textContent = t("tun.cap_checking");
+    } else if (capable) {
+      badge.classList.add("badge-ok");
+      badge.textContent = t("tun.cap_supported");
+    } else {
+      badge.classList.add("badge-fail");
+      badge.textContent = t("tun.cap_unavailable");
+    }
+  }
+  if (reasonEl) {
+    if (!hasStatus) {
+      reasonEl.textContent = "";
+    } else if (capable) {
+      reasonEl.textContent = status.tun_reason || t("tun.cap_supported_hint");
+    } else {
+      reasonEl.textContent = status.tun_reason || t("tun.cap_unavailable_hint");
+    }
+  }
+  if (toggleEl) {
+    toggleEl.disabled = hasStatus && !capable && !currentlyEnabled;
+  }
+  if (enBadge) {
+    enBadge.hidden = !currentlyEnabled;
+  }
 }
 
 function checkPortChangedWarning() {
@@ -310,6 +396,23 @@ function readGlobalIntoSettings() {
   s.exit_nodes = Array.isArray(state.settings?.exit_nodes) ? state.settings.exit_nodes : [];
   s.rule_sets = Array.isArray(state.settings?.rule_sets) ? state.settings.rule_sets : [];
   s.route_rules = Array.isArray(state.settings?.route_rules) ? state.settings.route_rules : [];
+  if ($("#g-tun-enabled")) {
+    s.tun_enabled = $("#g-tun-enabled").checked;
+    s.tun_interface_name = $("#g-tun-interface").value.trim() || "rb-tun0";
+    s.tun_address = $("#g-tun-address").value.trim() || "198.18.0.1/30";
+    s.tun_mtu = Number($("#g-tun-mtu").value) || 1500;
+    s.tun_stack = ["mixed", "system", "gvisor"].includes($("#g-tun-stack").value)
+      ? $("#g-tun-stack").value
+      : "mixed";
+    s.tun_auto_route = $("#g-tun-auto-route").checked;
+    s.tun_strict_route = $("#g-tun-strict-route").checked;
+    const rawEx = $("#g-tun-exclude").value || "";
+    s.tun_route_exclude_address = rawEx
+      .split(/[\n,，\s]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    s.tun_outbound = $("#g-tun-outbound").value || "auto";
+  }
   return s;
 }
 
@@ -784,6 +887,11 @@ function bindRegionsAndGlobalEvents() {
     syncDnsFieldsVisibility();
     setGlobalDirty(true);
   });
+  $("#g-tun-enabled")?.addEventListener("change", () => {
+    const enBadge = $("#tun-enabled-badge");
+    if (enBadge) enBadge.hidden = !$("#g-tun-enabled").checked;
+    setGlobalDirty(true);
+  });
   $("#btn-probe-sni").addEventListener("click", async () => {
     const sni = $("#g-sni").value.trim();
     const box = $("#sni-probe-result");
@@ -1252,6 +1360,10 @@ function bindRegionsAndGlobalEvents() {
     if (advDetails && advDetails.querySelector(":invalid")) {
       advDetails.open = true;
     }
+    const tunDetails = $("#tun-disclosure");
+    if (tunDetails && tunDetails.querySelector(":invalid")) {
+      tunDetails.open = true;
+    }
     if (!e.target.checkValidity()) {
       e.target.reportValidity();
       return;
@@ -1370,5 +1482,6 @@ export {
   getAvailableRuleSets,
   renderRuleSets,
   renderRouteRules,
+  renderTunCapability,
   bindRegionsAndGlobalEvents,
 };

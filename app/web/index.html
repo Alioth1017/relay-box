@@ -46,6 +46,11 @@
         <span data-i18n-html="login.setup_body_html">检测到尚未创建 <code>settings.json</code>，登录后可直接在浏览器中完成订阅配置并启动中转。</span>
       </div>
 
+      <div id="login-sso-box" class="login-sso-box" hidden>
+        <div id="login-sso-user" class="login-sso-identity mono"></div>
+        <button type="button" id="btn-sso-login" class="btn btn-primary btn-block" data-i18n="sso.login_btn">通过 SSO 登录</button>
+      </div>
+
       <form id="login-form" novalidate>
         <div class="field">
           <label for="login-password" data-i18n="login.password_label">管理密码</label>
@@ -150,6 +155,7 @@
       </nav>
 
       <div class="sidebar-foot">
+        <div id="sidebar-sso-badge" class="sidebar-sso-badge mono" hidden></div>
         <div class="segmented block" role="group" aria-label="Theme" data-i18n-aria-label="topbar.theme_title">
           <button type="button" class="seg-btn" data-set-theme="auto" data-i18n="theme.auto">自动</button>
           <button type="button" class="seg-btn" data-set-theme="light" data-i18n="theme.light">浅色</button>
@@ -268,6 +274,18 @@
             </div>
           </div>
 
+          <div class="panel fleet-panel" id="fleet-panel" hidden>
+            <div class="panel-head">
+              <div class="panel-head-title">
+                <h2 data-i18n="fleet.title">多机舰队状态</h2>
+                <span id="fleet-summary-badge" class="badge badge-warn mono">--</span>
+                <span id="fleet-nodes-badge" class="badge mono">--</span>
+              </div>
+              <button type="button" id="btn-refresh-fleet" class="btn btn-secondary btn-sm" data-i18n="dashboard.refresh">刷新状态</button>
+            </div>
+            <div id="fleet-grid" class="fleet-grid"></div>
+          </div>
+
           <div class="panel failover-panel" id="failover-panel">
             <div class="panel-head">
               <div class="panel-head-title">
@@ -377,6 +395,7 @@
               <div class="panel">
                 <div class="panel-head">
                   <h2 data-i18n="topology.title">实时中转链路</h2>
+                  <span id="topo-tun-badge" class="badge badge-ok mono topo-tun-badge" hidden></span>
                 </div>
                 <div class="topology-wrap">
                   <svg class="topology-svg" viewBox="0 0 360 190" role="img" aria-label="Relay topology">
@@ -705,6 +724,77 @@
                 </div>
               </div>
             </details>
+
+            <details id="tun-disclosure" class="panel panel-disclosure tun-disclosure">
+              <summary class="panel-disclosure-summary">
+                <span class="panel-disclosure-title-wrap">
+                  <span class="panel-disclosure-title" data-i18n="tun.title">透明网关 / 旁路由模式（TUN）</span>
+                  <span id="tun-cap-badge" class="badge badge-warn">--</span>
+                  <span id="tun-enabled-badge" class="badge badge-ok" hidden data-i18n="notify.badge_on">已启用</span>
+                </span>
+                <span class="muted panel-disclosure-hint" data-i18n="tun.summary_hint">仅限 Linux 宿主机 · 默认关闭</span>
+              </summary>
+              <div class="panel-disclosure-body">
+                <div class="tun-cap-row">
+                  <span class="muted" id="tun-cap-reason"></span>
+                </div>
+                <div class="callout callout-warn tun-warning-box">
+                  <strong data-i18n="tun.warn_title">高风险网络功能 · 启用前必读</strong>
+                  <span data-i18n-html="tun.warn_body_html">1) 仅支持 Linux 宿主机并使用独立 <code>docker-compose.tun.yml</code>（不支持 macOS/Windows Docker Desktop）；2) 启用后强制要求上方 DNS 模式为 <code>custom</code>（防止 <code>local-dns</code> 死循环）；3) <code>tun_auto_route</code> 仅适用于局域网旁路由，公网 VPS 开启可能导致 SSH 失联。</span>
+                </div>
+                <div class="form-grid">
+                  <div class="field span-2">
+                    <label class="checkbox-inline">
+                      <input id="g-tun-enabled" type="checkbox">
+                      <span data-i18n="tun.enabled">启用 TUN 透明网关入站（rb-tun0）</span>
+                    </label>
+                  </div>
+                  <div class="field">
+                    <label for="g-tun-interface" data-i18n="tun.interface">虚拟网卡名称 (tun_interface_name)</label>
+                    <input id="g-tun-interface" type="text" class="mono" placeholder="rb-tun0">
+                  </div>
+                  <div class="field">
+                    <label for="g-tun-address" data-i18n="tun.address">TUN 网段地址 (tun_address)</label>
+                    <input id="g-tun-address" type="text" class="mono" placeholder="198.18.0.1/30">
+                  </div>
+                  <div class="field">
+                    <label for="g-tun-mtu" data-i18n="tun.mtu">MTU (1280–9000)</label>
+                    <input id="g-tun-mtu" type="number" min="1280" max="9000" value="1500" class="mono">
+                  </div>
+                  <div class="field">
+                    <label for="g-tun-stack" data-i18n="tun.stack">协议栈 (tun_stack)</label>
+                    <select id="g-tun-stack" class="mono">
+                      <option value="mixed">mixed</option>
+                      <option value="system">system</option>
+                      <option value="gvisor">gvisor</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="g-tun-outbound" data-i18n="tun.outbound">默认出站策略 (tun_outbound)</label>
+                    <select id="g-tun-outbound" class="mono">
+                      <option value="auto">auto</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label class="checkbox-inline" style="margin-top:1.45rem;">
+                      <input id="g-tun-auto-route" type="checkbox">
+                      <span data-i18n="tun.auto_route">自动接管系统路由 (tun_auto_route)</span>
+                    </label>
+                  </div>
+                  <div class="field span-2">
+                    <label class="checkbox-inline">
+                      <input id="g-tun-strict-route" type="checkbox">
+                      <span data-i18n="tun.strict_route">严格路由防泄露 (tun_strict_route)</span>
+                    </label>
+                  </div>
+                  <div class="field span-2">
+                    <label for="g-tun-exclude" data-i18n="tun.exclude">绕过网段 CIDR (tun_route_exclude_address)</label>
+                    <textarea id="g-tun-exclude" rows="3" class="mono" placeholder="127.0.0.0/8&#10;10.0.0.0/8&#10;172.16.0.0/12&#10;192.168.0.0/16"></textarea>
+                    <span class="hint" data-i18n="tun.exclude_hint">每行或逗号分隔一个 CIDR，最多 32 条。</span>
+                  </div>
+                </div>
+              </div>
+            </details>
           </form>
 
           <div class="panel">
@@ -730,6 +820,7 @@
                 </div>
                 <button type="submit" id="btn-save-pw" class="btn btn-primary btn-sm" data-i18n="global.pw_submit">更新密码</button>
               </div>
+              <div id="pw-sso-notice" class="callout callout-info" hidden data-i18n="sso.pw_locked_notice">当前处于可信反代 SSO 登录模式或已禁用本地密码登录，管理员密码修改已隐藏/禁用。</div>
               <div id="pw-env-notice" class="callout callout-info" hidden data-i18n="global.pw_env_locked">当前密码由环境变量 ADMIN_PASSWORD 管理，无法在页面修改；请更新 .env 后重启容器。</div>
               <div id="pw-form-fields" class="pw-fields-grid">
                 <div class="field span-2">
@@ -757,7 +848,7 @@
               <div class="backup-actions">
                 <button type="button" id="btn-backup-export" class="btn btn-secondary btn-sm" data-i18n="global.backup_export">导出备份 JSON</button>
                 <button type="button" id="btn-backup-import" class="btn btn-primary btn-sm" data-i18n="global.backup_import">从备份恢复</button>
-                <input id="backup-file-input" type="file" accept=".json,application/json" hidden>
+                <input id="backup-file-input" type="file" accept=".json,.enc.json,application/json" hidden>
               </div>
             </div>
           </div>
@@ -771,6 +862,7 @@
                 </div>
                 <span id="totp-badge" class="badge badge-warn" data-i18n="totp.badge_off">未启用</span>
               </div>
+              <div id="totp-sso-notice" class="callout callout-info" hidden style="margin-bottom:0.75rem;" data-i18n="sso.totp_notice">当前通过可信反代 SSO 登录；建议优先在 SSO 平台统一管理多因素认证（MFA）。</div>
               <div class="backup-actions">
                 <button type="button" id="btn-totp-setup" class="btn btn-primary btn-sm" data-i18n="totp.setup_btn">配置 2FA</button>
                 <button type="button" id="btn-totp-disable" class="btn btn-danger-outline btn-sm" hidden data-i18n="totp.disable_btn">关闭 2FA</button>
@@ -1076,6 +1168,65 @@
                 <button type="button" id="btn-new-sub" class="btn btn-primary btn-sm" data-i18n="subs.new_btn">+ 新建自定义订阅</button>
               </div>
               <div id="custom-subs-list" class="custom-subs-list"></div>
+            </section>
+
+            <section id="federation-section" class="export-section">
+              <div class="export-section-head">
+                <div>
+                  <h2 data-i18n="fed.title">多机联邦聚合订阅</h2>
+                  <p class="muted" data-i18n="fed.subtitle">只读聚合多台 relay-box 节点的状态摘要与订阅节点，生成独立的联邦合并订阅链接。</p>
+                </div>
+                <div class="head-actions">
+                  <span id="fed-status-badge" class="badge badge-warn" data-i18n="notify.badge_off">未启用</span>
+                  <span id="fed-node-count-badge" class="badge mono">0 nodes</span>
+                  <button type="button" id="btn-fed-sync" class="btn btn-secondary btn-sm" data-i18n="fed.sync_now">立即同步</button>
+                  <button type="button" id="btn-fed-save" class="btn btn-primary btn-sm" data-i18n="fed.save_btn">保存联邦配置</button>
+                </div>
+              </div>
+
+              <article class="panel sub-card-panel">
+                <div class="fed-toggle-row">
+                  <label class="checkbox-inline"><input id="fed-enabled" type="checkbox"><span data-i18n="fed.enabled">启用联邦聚合订阅</span></label>
+                  <label class="checkbox-inline"><input id="fed-merge-local" type="checkbox" checked><span data-i18n="fed.merge_local">合并本机节点</span></label>
+                  <label class="checkbox-inline"><input id="fed-expose-status" type="checkbox"><span data-i18n="fed.expose_status">暴露只读 /fed-status</span></label>
+                </div>
+                <div class="fed-controls-grid">
+                  <div class="field" style="margin-bottom:0;">
+                    <label for="fed-rule-template" data-i18n="global.sub_rule_template">客户端分流规则模板</label>
+                    <select id="fed-rule-template">
+                      <option value="minimal" data-i18n="global.sub_rule_minimal">极简 / 全局（Minimal）</option>
+                      <option value="cn_direct" data-i18n="global.sub_rule_cn_direct">国内直连（CN Direct）</option>
+                    </select>
+                  </div>
+                  <div class="field" style="margin-bottom:0;">
+                    <label for="fed-poll-interval" data-i18n="fed.poll_interval">轮询间隔（分钟）</label>
+                    <input id="fed-poll-interval" type="number" min="5" max="1440" value="15" class="mono">
+                  </div>
+                </div>
+                <p id="fed-allow-private-hint" class="muted" hidden style="margin:0;font-size:var(--text-sm);" data-i18n="fed.allow_private_hint">已通过 FEDERATION_ALLOW_PRIVATE=true 允许聚合私网/Tailscale Peer 节点。</p>
+
+                <div class="sub-card-head" style="margin-top:0.25rem;">
+                  <strong data-i18n="fed.merged_url_label">联邦合并订阅地址</strong>
+                  <div class="head-actions">
+                    <button type="button" id="btn-fed-copy-url" class="btn btn-primary btn-sm" data-i18n="export.copy_link">复制链接</button>
+                    <a id="btn-fed-deeplink" class="btn btn-secondary btn-sm" hidden data-i18n="export.quick_import">一键导入</a>
+                    <button type="button" id="btn-fed-qr" class="btn btn-secondary btn-sm" data-i18n="export.qr">二维码</button>
+                    <button type="button" id="btn-fed-rotate-token" class="btn btn-danger-outline btn-sm" data-i18n="fed.rotate_token">轮换 Token</button>
+                  </div>
+                </div>
+                <div class="code-box mono sub-card-url" id="fed-sub-url">--</div>
+
+                <div class="fed-peers-wrap">
+                  <div class="adv-sub-head">
+                    <span class="panel-disclosure-title-wrap">
+                      <strong data-i18n="fed.peers_title">远程节点列表 (Peers)</strong>
+                      <span id="fed-peers-count" class="badge mono">0</span>
+                    </span>
+                    <button type="button" id="btn-fed-add-peer" class="btn btn-secondary btn-sm" data-i18n="fed.add_peer_btn">+ 添加 Peer</button>
+                  </div>
+                  <div id="fed-peers-list" class="fed-peer-list"></div>
+                </div>
+              </article>
             </section>
 
             <div class="panel">
@@ -1415,6 +1566,78 @@
         <button type="button" id="btn-history-rollback-confirm" class="btn btn-danger btn-sm" data-i18n="history.rollback_btn">回滚到此版本</button>
       </div>
     </div>
+  </dialog>
+
+  <!-- Native Modal: Decrypt Encrypted Backup -->
+  <dialog id="backup-decrypt-dialog" closedby="any" aria-labelledby="backup-decrypt-title" class="modal-dialog modal-sm">
+    <div class="modal-head">
+      <h1 id="backup-decrypt-title" data-i18n="backup_decrypt.title">解密并恢复加密备份</h1>
+      <form method="dialog">
+        <button type="submit" value="close" class="icon-btn" aria-label="关闭" data-i18n-aria-label="confirm.cancel">✕</button>
+      </form>
+    </div>
+    <form id="backup-decrypt-form" class="modal-body" novalidate>
+      <p id="backup-decrypt-filename" class="muted mono" style="margin:0 0 0.65rem;font-size:var(--text-sm);word-break:break-all;"></p>
+      <div class="field">
+        <label for="backup-decrypt-passphrase" data-i18n="backup_decrypt.passphrase_label">解密口令</label>
+        <input id="backup-decrypt-passphrase" type="password" autocomplete="off" data-i18n-placeholder="backup_decrypt.passphrase_placeholder" placeholder="输入备份加密口令">
+      </div>
+      <div id="backup-decrypt-error" class="callout callout-danger" role="alert" hidden></div>
+      <div id="backup-decrypt-summary" class="callout callout-info backup-decrypt-summary" hidden></div>
+      <div class="modal-actions" style="margin-top:0.85rem;flex-wrap:wrap;">
+        <button type="button" id="btn-backup-decrypt-cancel" class="btn btn-secondary" data-i18n="confirm.cancel">取消</button>
+        <button type="button" id="btn-backup-decrypt-preview" class="btn btn-secondary" data-i18n="backup_decrypt.preview_btn">预览并校验</button>
+        <button type="submit" id="btn-backup-decrypt-confirm" class="btn btn-primary" disabled data-i18n="backup_decrypt.confirm_btn">解密并恢复</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Modal: Create / Edit Federation Peer -->
+  <dialog id="fed-peer-dialog" closedby="any" aria-labelledby="fed-peer-dialog-title" class="modal-dialog modal-md">
+    <div class="modal-head">
+      <h1 id="fed-peer-dialog-title" data-i18n="fed.peer_dialog_new">添加联邦节点 (Peer)</h1>
+      <form method="dialog">
+        <button type="submit" value="close" class="icon-btn" aria-label="关闭" data-i18n-aria-label="confirm.cancel">✕</button>
+      </form>
+    </div>
+    <form id="fed-peer-form" class="modal-body" novalidate>
+      <input id="fed-peer-id" type="hidden">
+      <div id="fed-peer-error" class="callout callout-danger" role="alert" hidden></div>
+      <div class="form-grid" style="margin-bottom:0.75rem;">
+        <div class="field" style="margin-bottom:0;">
+          <label for="fed-peer-name" data-i18n="fed.peer_name">节点名称</label>
+          <input id="fed-peer-name" type="text" required maxlength="60" placeholder="Tokyo VPS">
+        </div>
+        <div class="field" style="margin-bottom:0;">
+          <label for="fed-peer-prefix" data-i18n="fed.peer_prefix">前缀标识</label>
+          <input id="fed-peer-prefix" type="text" required maxlength="16" class="mono" placeholder="JP">
+        </div>
+      </div>
+      <div class="field">
+        <label for="fed-peer-sub-url" data-i18n="fed.peer_sub_url">订阅 URL (sub_url)</label>
+        <input id="fed-peer-sub-url" type="text" required class="mono" placeholder="https://jp.example.com:20880/sub/...">
+      </div>
+      <div class="field">
+        <label for="fed-peer-status-url" data-i18n="fed.peer_status_url">状态 URL（可选，/fed-status 或 /metrics）</label>
+        <input id="fed-peer-status-url" type="text" class="mono" placeholder="https://jp.example.com:20880/fed-status">
+      </div>
+      <div class="field">
+        <label for="fed-peer-metrics-token" data-i18n="fed.peer_metrics_token">状态鉴权 Token（可选 Bearer Token）</label>
+        <input id="fed-peer-metrics-token" type="password" class="mono" autocomplete="off" data-i18n-placeholder="fed.peer_token_placeholder" placeholder="留空则保持原有值或无鉴权">
+      </div>
+      <div class="field">
+        <label class="checkbox-inline">
+          <input id="fed-peer-enabled" type="checkbox" checked>
+          <span data-i18n="fed.peer_enabled">启用该节点</span>
+        </label>
+      </div>
+      <div id="fed-peer-test-result" class="callout callout-info" hidden></div>
+      <div class="modal-actions" style="flex-wrap:wrap;">
+        <button type="button" id="btn-fed-peer-test" class="btn btn-secondary" data-i18n="fed.peer_test">测试连通性</button>
+        <button type="button" id="btn-fed-peer-cancel" class="btn btn-secondary" data-i18n="confirm.cancel">取消</button>
+        <button type="submit" id="btn-fed-peer-submit" class="btn btn-primary" data-i18n="fed.peer_save_btn">保存节点</button>
+      </div>
+    </form>
   </dialog>
 
   <!-- Native Modal: Confirm Destructive Action -->

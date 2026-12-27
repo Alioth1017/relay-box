@@ -17,6 +17,13 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from app.federation import (
+    FEDERATION_DIR,
+    FEDERATION_FILE,
+    FEDERATION_LOOP_HEADER,
+    BearerFailureRateLimiter,
+    build_fed_status_payload,
+)
 from app.http_utils import (
     PooledHTTPServer,
     accepts_gzip,
@@ -25,6 +32,7 @@ from app.http_utils import (
     set_tcp_nodelay,
 )
 from app.quota_store import METRICS_DB_FILENAME, current_month_key, get_all_sub_usage, parse_expires_at
+from app.settings import format_url_host
 
 SUB_TOKEN_RE = re.compile(r"/(?:sub|portal)/[^/\s?#]+")
 _SUB_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
@@ -357,16 +365,19 @@ def _precompute_route_meta(
 
 
 class SubRegistryReloader:
-    """Thread-safe lazy multi-token registry reloaded when public_inbound.json changes."""
+    """Thread-safe lazy multi-token registry reloaded when public_inbound.json or federation.json changes."""
 
     def __init__(self, public_inbound_path: Path, data_dir: Path, check_interval: float = 2.0) -> None:
         self.public_inbound_path = public_inbound_path
+        self.federation_path = data_dir / FEDERATION_FILE
         self.data_dir = data_dir
         self.check_interval = check_interval
         self._lock = threading.Lock()
         self._last_check = 0.0
-        self._last_sig: tuple[int, int, int] | None = None
+        self._last_sig: tuple[tuple[int, int, int] | None, tuple[int, int, int] | None] | None = None
         self._routes: list[tuple[str, Path, str, str, str, int, int, str]] = []
+        self._fed_paths: set[str] = set()
+        self._expose_status: bool = False
         self._portal_enabled: bool = False
         self._portal_routes: list[tuple[str, dict[str, object]]] = []
         self.refresh(force=True)
@@ -380,70 +391,144 @@ class SubRegistryReloader:
             if not force and (now - self._last_check) < self.check_interval:
                 return self._routes
             self._last_check = now
-            sig = _file_sig(self.public_inbound_path)
+            pub_sig = _file_sig(self.public_inbound_path)
+            fed_sig = _file_sig(self.federation_path)
+            sig = (pub_sig, fed_sig)
             if sig == self._last_sig and not force:
                 return self._routes
-            if sig is None:
+            if pub_sig is None and fed_sig is None:
                 self._routes = []
-                self._last_sig = None
+                self._fed_paths = set()
+                self._expose_status = False
+                self._portal_routes = []
+                self._portal_enabled = False
+                self._last_sig = sig
                 return self._routes
             try:
-                pub = json.loads(self.public_inbound_path.read_text(encoding="utf-8"))
                 routes: list[tuple[str, Path, str, str, str, int, int, str]] = []
                 portal_routes: list[tuple[str, dict[str, object]]] = []
-                portal_enabled = bool(pub.get("portal_enabled", False))
-                default_tok = str(pub.get("sub_token") or "").strip()
-                if default_tok:
-                    safe_id, p_title, total_b, exp_ts = _precompute_route_meta("default", "relay-box", "", 0.0)
-                    routes.append((f"/sub/{default_tok}", self.data_dir, "default", safe_id, p_title, total_b, exp_ts, "relay-box"))
-                    portal_routes.append((
-                        f"/portal/{default_tok}",
-                        {
-                            "sub_id": "default",
-                            "token": default_tok,
-                            "name": "relay-box",
-                            "enabled": True,
-                            "disabled_reason": "",
-                            "expires_at": "",
-                            "limit_bytes": 0,
-                        },
-                    ))
-                subs_root = self.data_dir / "subs"
-                subs_root_resolved = subs_root.resolve()
-                for sub in pub.get("subscriptions") or []:
-                    if not isinstance(sub, dict):
-                        continue
-                    sub_id = str(sub.get("id") or "").strip()
-                    tok = str(sub.get("token") or "").strip()
-                    display_name = str(sub.get("name") or sub_id).strip() or sub_id
-                    expires_at = str(sub.get("expires_at") or "").strip()
-                    enabled = bool(sub.get("enabled", True))
-                    disabled_reason = str(sub.get("disabled_reason") or "").strip()
+                fed_paths: set[str] = set()
+                used_tokens: set[str] = set()
+                portal_enabled = False
+                pub_domain = ""
+                pub_sub_port = 0
+                if pub_sig is not None:
+                    pub = json.loads(self.public_inbound_path.read_text(encoding="utf-8"))
+                    portal_enabled = bool(pub.get("portal_enabled", False))
+                    pub_domain = str(pub.get("domain") or "").strip()
+                    if any(ch in pub_domain for ch in "\r\n\x00 /\\"):
+                        pub_domain = ""
                     try:
-                        limit_gb = max(0.0, float(sub.get("traffic_limit_gb") or 0.0))
+                        pub_sub_port = int(pub.get("sub_port") or 0)
+                        if not (1 <= pub_sub_port <= 65535):
+                            pub_sub_port = 0
                     except (TypeError, ValueError):
-                        limit_gb = 0.0
-                    if sub_id and tok and _SUB_ID_RE.match(sub_id):
+                        pub_sub_port = 0
+                    default_tok = str(pub.get("sub_token") or "").strip()
+                    if default_tok:
+                        used_tokens.add(default_tok)
+                        safe_id, p_title, total_b, exp_ts = _precompute_route_meta("default", "relay-box", "", 0.0)
+                        routes.append((f"/sub/{default_tok}", self.data_dir, "default", safe_id, p_title, total_b, exp_ts, "relay-box"))
                         portal_routes.append((
-                            f"/portal/{tok}",
+                            f"/portal/{default_tok}",
                             {
-                                "sub_id": sub_id,
-                                "token": tok,
-                                "name": display_name,
-                                "enabled": enabled,
-                                "disabled_reason": disabled_reason,
-                                "expires_at": expires_at,
-                                "limit_bytes": int(limit_gb * 1024 * 1024 * 1024) if limit_gb > 0 else 0,
+                                "sub_id": "default",
+                                "token": default_tok,
+                                "name": "relay-box",
+                                "enabled": True,
+                                "disabled_reason": "",
+                                "expires_at": "",
+                                "limit_bytes": 0,
+                                "domain": pub_domain,
+                                "sub_port": pub_sub_port,
                             },
                         ))
-                        if enabled:
-                            candidate_dir = subs_root / sub_id
-                            if candidate_dir.resolve().parent == subs_root_resolved:
-                                safe_id, p_title, total_b, exp_ts = _precompute_route_meta(
-                                    sub_id, display_name, expires_at, limit_gb
-                                )
-                                routes.append((f"/sub/{tok}", candidate_dir, sub_id, safe_id, p_title, total_b, exp_ts, display_name))
+                    subs_root = self.data_dir / "subs"
+                    subs_root_resolved = subs_root.resolve()
+                    for sub in pub.get("subscriptions") or []:
+                        if not isinstance(sub, dict):
+                            continue
+                        sub_id = str(sub.get("id") or "").strip()
+                        tok = str(sub.get("token") or "").strip()
+                        display_name = str(sub.get("name") or sub_id).strip() or sub_id
+                        expires_at = str(sub.get("expires_at") or "").strip()
+                        enabled = bool(sub.get("enabled", True))
+                        disabled_reason = str(sub.get("disabled_reason") or "").strip()
+                        try:
+                            limit_gb = max(0.0, float(sub.get("traffic_limit_gb") or 0.0))
+                        except (TypeError, ValueError):
+                            limit_gb = 0.0
+                        if sub_id and tok and _SUB_ID_RE.match(sub_id):
+                            used_tokens.add(tok)
+                            portal_routes.append((
+                                f"/portal/{tok}",
+                                {
+                                    "sub_id": sub_id,
+                                    "token": tok,
+                                    "name": display_name,
+                                    "enabled": enabled,
+                                    "disabled_reason": disabled_reason,
+                                    "expires_at": expires_at,
+                                    "limit_bytes": int(limit_gb * 1024 * 1024 * 1024) if limit_gb > 0 else 0,
+                                    "domain": pub_domain,
+                                    "sub_port": pub_sub_port,
+                                },
+                            ))
+                            if enabled:
+                                candidate_dir = subs_root / sub_id
+                                if candidate_dir.resolve().parent == subs_root_resolved:
+                                    safe_id, p_title, total_b, exp_ts = _precompute_route_meta(
+                                        sub_id, display_name, expires_at, limit_gb
+                                    )
+                                    routes.append((f"/sub/{tok}", candidate_dir, sub_id, safe_id, p_title, total_b, exp_ts, display_name))
+
+                expose_status = False
+                if fed_sig is not None:
+                    try:
+                        fed = json.loads(self.federation_path.read_text(encoding="utf-8"))
+                        if isinstance(fed, dict):
+                            expose_status = bool(fed.get("expose_status", False))
+                            fed_enabled = bool(fed.get("enabled", False))
+                            fed_tok = str(fed.get("fed_token") or "").strip()
+                            if fed_enabled and fed_tok:
+                                if fed_tok in used_tokens:
+                                    print(
+                                        "[sub_server] Warning: federation fed_token collides with an existing subscription token; ignoring",
+                                        file=sys.stderr,
+                                        flush=True,
+                                    )
+                                else:
+                                    fed_dir = self.data_dir / FEDERATION_DIR
+                                    fed_path = f"/sub/{fed_tok}"
+                                    safe_id, p_title, total_b, exp_ts = _precompute_route_meta(
+                                        "federation", "relay-box Federation", "", 0.0
+                                    )
+                                    routes.append((fed_path, fed_dir, "federation", safe_id, p_title, total_b, exp_ts, "relay-box Federation"))
+                                    fed_paths.add(fed_path)
+                                    portal_routes.append((
+                                        f"/portal/{fed_tok}",
+                                        {
+                                            "sub_id": "federation",
+                                            "token": fed_tok,
+                                            "name": "relay-box Federation",
+                                            "enabled": True,
+                                            "disabled_reason": "",
+                                            "expires_at": "",
+                                            "limit_bytes": 0,
+                                            "domain": pub_domain,
+                                            "sub_port": pub_sub_port,
+                                        },
+                                    ))
+                    except Exception as exc:
+                        print(
+                            f"[sub_server] Warning: failed to reload federation.json ({exc})",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+
                 self._routes = routes
+                self._fed_paths = fed_paths
+                self._expose_status = expose_status
                 self._portal_enabled = portal_enabled
                 self._portal_routes = portal_routes
                 self._last_sig = sig
@@ -462,6 +547,18 @@ class SubRegistryReloader:
             if hmac.compare_digest(req_path, expected_path):
                 matched = (base_dir, sub_id, safe_id, p_title, total_b, exp_ts, display_name)
         return matched
+
+    def is_federation_route(self, req_path: str) -> bool:
+        self.refresh(force=False)
+        matched = False
+        for fed_path in self._fed_paths:
+            if hmac.compare_digest(req_path, fed_path):
+                matched = True
+        return matched
+
+    def is_expose_status_enabled(self) -> bool:
+        self.refresh(force=False)
+        return self._expose_status
 
     def resolve(self, req_path: str) -> Path | None:
         entry = self.resolve_entry(req_path)
@@ -487,6 +584,7 @@ def make_handler(
     data_dir = sub_path.parent
     payload_cache = _PayloadCache()
     usage_cache = _UsageCache(data_dir)
+    fed_status_limiter = BearerFailureRateLimiter()
     default_entry = (
         data_dir,
         "default",
@@ -538,6 +636,69 @@ def make_handler(
                 return
             parsed = urlsplit(self.path)
             req_path = parsed.path
+            if req_path == "/fed-status":
+                if registry_reloader is None or not registry_reloader.is_expose_status_enabled():
+                    self.send_response(404)
+                    self._security_headers()
+                    self.send_header("Content-Length", "0")
+                    if self.close_connection:
+                        self.send_header("Connection", "close")
+                    self.end_headers()
+                    return
+                client_ip = self.client_address[0] if self.client_address else "unknown"
+                blocked, retry_after = fed_status_limiter.check(client_ip)
+                if blocked:
+                    body = json.dumps({"error": "Too many invalid bearer token attempts"}).encode("utf-8")
+                    self.send_response(429)
+                    self._security_headers()
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Retry-After", str(retry_after))
+                    self.send_header("Content-Length", str(len(body)))
+                    if self.close_connection:
+                        self.send_header("Connection", "close")
+                    self.end_headers()
+                    if send_body:
+                        self.wfile.write(body)
+                    return
+                from app.prometheus_metrics import verify_metrics_token
+
+                auth_hdr = self.headers.get("Authorization", "")
+                if not verify_metrics_token(data_dir, auth_hdr):
+                    now_blocked, retry_after = fed_status_limiter.record_failure(client_ip)
+                    if now_blocked:
+                        body = json.dumps({"error": "Too many invalid bearer token attempts"}).encode("utf-8")
+                        self.send_response(429)
+                        self._security_headers()
+                        self.send_header("Retry-After", str(retry_after))
+                    else:
+                        body = json.dumps({"error": "Unauthorized"}).encode("utf-8")
+                        self.send_response(401)
+                        self._security_headers()
+                        self.send_header("WWW-Authenticate", "Bearer")
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", str(len(body)))
+                    if self.close_connection:
+                        self.send_header("Connection", "close")
+                    self.end_headers()
+                    if send_body:
+                        self.wfile.write(body)
+                    return
+                fed_status_limiter.reset(client_ip)
+                body = json.dumps(build_fed_status_payload(data_dir), ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self._security_headers()
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                if self.close_connection:
+                    self.send_header("Connection", "close")
+                self.end_headers()
+                if send_body:
+                    self.wfile.write(body)
+                return
+
             if registry_reloader is not None and req_path.startswith("/portal/"):
                 portal_meta = registry_reloader.resolve_portal(req_path)
                 if portal_meta is None:
@@ -558,8 +719,19 @@ def make_handler(
                     q_lang = str(self.headers.get("Accept-Language") or "en").split(",", 1)[0]
                 up_b, down_b = usage_cache.get(str(portal_meta["sub_id"]))
                 scheme = "https" if isinstance(self.connection, ssl.SSLSocket) else "http"
-                host_hdr = str(self.headers.get("Host") or "127.0.0.1").strip()
-                base_sub_url = f"{scheme}://{host_hdr}/sub/{portal_meta['token']}"
+                cfg_domain = str(portal_meta.get("domain") or "").strip()
+                cfg_port = int(portal_meta.get("sub_port") or 0)
+                if cfg_domain:
+                    url_host = format_url_host(cfg_domain)
+                    if cfg_port and not (
+                        (scheme == "https" and cfg_port == 443) or (scheme == "http" and cfg_port == 80)
+                    ):
+                        base_sub_url = f"{scheme}://{url_host}:{cfg_port}/sub/{portal_meta['token']}"
+                    else:
+                        base_sub_url = f"{scheme}://{url_host}/sub/{portal_meta['token']}"
+                else:
+                    listen_port = int(self.server.server_address[1])
+                    base_sub_url = f"{scheme}://127.0.0.1:{listen_port}/sub/{portal_meta['token']}"
                 html_bytes = render_portal_html(
                     name=str(portal_meta["name"]),
                     enabled=bool(portal_meta["enabled"]),
@@ -599,6 +771,7 @@ def make_handler(
 
             if entry is not None:
                 base_dir, sub_id, safe_id, profile_title_hdr, total_bytes, expire_ts, display_name = entry
+                is_fed = registry_reloader is not None and registry_reloader.is_federation_route(req_path)
                 raw_fmt = ""
                 if parsed.query:
                     fmt_values = parse_qs(parsed.query).get("format", [])
@@ -636,6 +809,8 @@ def make_handler(
                 if etag_matches(self.headers.get("If-None-Match"), etag):
                     self.send_response(304)
                     self._security_headers()
+                    if is_fed:
+                        self.send_header(FEDERATION_LOOP_HEADER, "1")
                     self.send_header("ETag", etag)
                     self.send_header("Cache-Control", "no-store")
                     self.send_header("Vary", "User-Agent, Accept-Encoding")
@@ -646,6 +821,8 @@ def make_handler(
                 body = gz_payload if use_gzip and gz_payload is not None else raw_payload
                 self.send_response(200)
                 self._security_headers()
+                if is_fed:
+                    self.send_header(FEDERATION_LOOP_HEADER, "1")
                 self.send_header("Content-Type", content_type)
                 if use_gzip:
                     self.send_header("Content-Encoding", "gzip")

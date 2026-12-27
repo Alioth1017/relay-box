@@ -9,6 +9,8 @@ import os
 import re
 import shutil
 import socket
+import stat
+import sys
 import threading
 from pathlib import Path
 from typing import Any
@@ -47,7 +49,31 @@ PROTOCOL_ALIASES = {
 }
 
 TAG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
-RESERVED_TAGS = {"auto", "direct", "block", "dns", "dns-out"}
+RESERVED_TAGS = {"auto", "direct", "block", "dns", "dns-out", "tun"}
+TUN_STACKS = ("mixed", "system", "gvisor")
+DEFAULT_TUN_EXCLUDE_ADDRESSES = (
+    "127.0.0.0/8",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "169.254.0.0/16",
+    "100.64.0.0/10",
+)
+FORBIDDEN_TUN_IFACE_PREFIXES = (
+    "eth",
+    "ens",
+    "enp",
+    "eno",
+    "docker",
+    "br-",
+    "wg",
+    "tailscale",
+    "veth",
+    "tunl",
+)
+FORBIDDEN_TUN_IFACES = {"lo"}
+TUN_IFACE_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]{0,14}$")
+_CAP_NET_ADMIN_BIT = 1 << 12
 HOSTNAME_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 EMAIL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._%+-]*@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 MAX_REGEX_LENGTH = 512
@@ -60,6 +86,7 @@ _METADATA_IPS = {
 }
 _CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 _SUB_TOKEN_RE = re.compile(r"/sub/[^/\s?#\"'&]+")
+_PORTAL_TOKEN_RE = re.compile(r"/portal/[^/\s?#\"'&]+")
 _QUERY_SECRET_RE = re.compile(
     r"([?&](?:token|key|secret|password|pass|auth|access_token|api_key)=)[^&\s\"'#]+",
     re.IGNORECASE,
@@ -135,9 +162,10 @@ def validate_proxy_url(proxy_url: str, label: str = "fetch_proxy") -> str:
 
 
 def redact_sensitive_text(text: str) -> str:
-    """Redact subscription path tokens, sensitive query parameters, URL creds, auth headers, cookies, bot tokens, and keys."""
+    """Redact subscription/portal path tokens, sensitive query parameters, URL creds, auth headers, cookies, bot tokens, and keys."""
     if (
         "/sub/" not in text
+        and "/portal/" not in text
         and "/bot" not in text
         and "://" not in text
         and "=" not in text
@@ -148,6 +176,7 @@ def redact_sensitive_text(text: str) -> str:
     redacted = _PEM_PRIVATE_KEY_RE.sub("<redacted-private-key>", text)
     redacted = _TELEGRAM_BOT_RE.sub(r"\1<redacted>", redacted)
     redacted = _SUB_TOKEN_RE.sub("/sub/<redacted>", redacted)
+    redacted = _PORTAL_TOKEN_RE.sub("/portal/<redacted>", redacted)
     redacted = _QUERY_SECRET_RE.sub(r"\1<redacted>", redacted)
     redacted = _URL_AUTH_RE.sub(r"\1<redacted>@", redacted)
     redacted = _AUTH_HEADER_RE.sub(r"\1<redacted>", redacted)
@@ -226,6 +255,86 @@ def get_admin_host() -> str:
     """Resolve Web Admin listen host from environment (default 127.0.0.1 for safety)."""
     val = os.environ.get("ADMIN_HOST", "127.0.0.1").strip()
     return val or "127.0.0.1"
+
+
+def is_public_admin_allowed_in_tun_mode() -> bool:
+    """Return True when ALLOW_PUBLIC_ADMIN_IN_TUN_MODE explicitly opts in."""
+    val = os.environ.get("ALLOW_PUBLIC_ADMIN_IN_TUN_MODE", "").strip().lower()
+    return val in {"1", "true", "yes"}
+
+
+def check_tun_environment() -> dict[str, Any]:
+    """Check Linux TUN runtime prerequisites (3-gate check).
+
+    Requires:
+      1. sys.platform == "linux"
+      2. /dev/net/tun exists, is a character device, and can be opened O_RDWR
+      3. /proc/self/status CapEff hex mask has bit 12 (CAP_NET_ADMIN) set
+    """
+    dev_path = "/dev/net/tun"
+    proc_status = Path("/proc/self/status")
+
+    platform_ok = sys.platform == "linux"
+    dev_tun_ok = False
+    cap_net_admin_ok = False
+    reasons: list[str] = []
+
+    if not platform_ok:
+        reasons.append(
+            f"TUN mode is only supported on Linux hosts (current platform: {sys.platform})"
+        )
+    else:
+        try:
+            st = os.stat(dev_path)
+        except OSError as exc:
+            reasons.append(f"/dev/net/tun is unavailable ({exc})")
+        else:
+            if not stat.S_ISCHR(st.st_mode):
+                reasons.append("/dev/net/tun is not a character device")
+            else:
+                try:
+                    fd = os.open(dev_path, os.O_RDWR)
+                except OSError as exc:
+                    reasons.append(f"Cannot open /dev/net/tun read/write ({exc})")
+                else:
+                    os.close(fd)
+                    dev_tun_ok = True
+
+        try:
+            status_text = proc_status.read_text(encoding="utf-8")
+        except OSError as exc:
+            reasons.append(f"Cannot read /proc/self/status ({exc})")
+        else:
+            cap_eff_hex = ""
+            for line in status_text.splitlines():
+                if line.startswith("CapEff:"):
+                    cap_eff_hex = line.split(":", 1)[1].strip()
+                    break
+            if not cap_eff_hex:
+                reasons.append("CapEff entry missing from /proc/self/status")
+            else:
+                try:
+                    cap_eff = int(cap_eff_hex, 16)
+                except ValueError:
+                    reasons.append(
+                        f"Invalid CapEff value in /proc/self/status: {cap_eff_hex!r}"
+                    )
+                else:
+                    if cap_eff & _CAP_NET_ADMIN_BIT:
+                        cap_net_admin_ok = True
+                    else:
+                        reasons.append(
+                            "Missing CAP_NET_ADMIN capability (bit 12 not set in CapEff)"
+                        )
+
+    capable = platform_ok and dev_tun_ok and cap_net_admin_ok
+    return {
+        "capable": capable,
+        "platform_ok": platform_ok,
+        "dev_tun_ok": dev_tun_ok,
+        "cap_net_admin_ok": cap_net_admin_ok,
+        "reason": "" if capable else "; ".join(reasons),
+    }
 
 
 def get_runtime_dir() -> Path:
@@ -388,6 +497,15 @@ def default_settings_template() -> dict[str, Any]:
         "failover_timeout_ms": 5000,
         "metrics_enabled": False,
         "portal_enabled": False,
+        "tun_enabled": False,
+        "tun_interface_name": "rb-tun0",
+        "tun_address": "198.18.0.1/30",
+        "tun_mtu": 1500,
+        "tun_stack": "mixed",
+        "tun_auto_route": False,
+        "tun_strict_route": False,
+        "tun_route_exclude_address": list(DEFAULT_TUN_EXCLUDE_ADDRESSES),
+        "tun_outbound": "auto",
         "exit_nodes": [],
         "rule_sets": [],
         "route_rules": [],
@@ -562,6 +680,83 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
     portal_enabled = raw.get("portal_enabled", False)
     if not isinstance(portal_enabled, bool):
         raise ValueError("portal_enabled must be a boolean")
+
+    tun_enabled = raw.get("tun_enabled", False)
+    if not isinstance(tun_enabled, bool):
+        raise ValueError("tun_enabled must be a boolean")
+    tun_interface_name = str(raw.get("tun_interface_name") or "rb-tun0").strip()
+    if not TUN_IFACE_RE.match(tun_interface_name):
+        raise ValueError(
+            f"tun_interface_name must match {TUN_IFACE_RE.pattern!r}, got {tun_interface_name!r}"
+        )
+    tun_iface_lower = tun_interface_name.lower()
+    if tun_iface_lower in FORBIDDEN_TUN_IFACES or any(
+        tun_iface_lower.startswith(prefix) for prefix in FORBIDDEN_TUN_IFACE_PREFIXES
+    ):
+        raise ValueError(
+            f"tun_interface_name {tun_interface_name!r} uses a forbidden system or VPN interface name"
+        )
+    tun_address = str(raw.get("tun_address") or "198.18.0.1/30").strip()
+    if "/" not in tun_address:
+        raise ValueError(f"tun_address must be a valid CIDR (e.g. '198.18.0.1/30'), got {tun_address!r}")
+    try:
+        tun_net = ipaddress.ip_network(tun_address, strict=False)
+        tun_iface_ip = ipaddress.ip_interface(tun_address).ip
+    except ValueError as exc:
+        raise ValueError(f"tun_address must be a valid IPv4/IPv6 CIDR, got {tun_address!r}") from exc
+    if tun_net.prefixlen == 0:
+        raise ValueError(f"tun_address must not be a /0 catch-all prefix, got {tun_address!r}")
+    if (
+        tun_iface_ip.is_unspecified
+        or tun_iface_ip.is_multicast
+        or tun_net.network_address.is_unspecified
+        or tun_net.network_address.is_multicast
+    ):
+        raise ValueError(f"tun_address must not use an unspecified or multicast address, got {tun_address!r}")
+    raw_tun_mtu = raw.get("tun_mtu", 1500)
+    tun_mtu = _parse_int(1500 if raw_tun_mtu is None or raw_tun_mtu == "" else raw_tun_mtu, "tun_mtu")
+    if not (1280 <= tun_mtu <= 9000):
+        raise ValueError(f"tun_mtu must be between 1280 and 9000, got {tun_mtu}")
+    tun_stack = str(raw.get("tun_stack") or "mixed").strip().lower()
+    if tun_stack not in TUN_STACKS:
+        raise ValueError(f"tun_stack must be one of {list(TUN_STACKS)}, got {tun_stack!r}")
+    tun_auto_route = raw.get("tun_auto_route", False)
+    if not isinstance(tun_auto_route, bool):
+        raise ValueError("tun_auto_route must be a boolean")
+    tun_strict_route = raw.get("tun_strict_route", False)
+    if not isinstance(tun_strict_route, bool):
+        raise ValueError("tun_strict_route must be a boolean")
+    raw_tun_excl = raw.get("tun_route_exclude_address")
+    if raw_tun_excl is None:
+        tun_route_exclude_address = list(DEFAULT_TUN_EXCLUDE_ADDRESSES)
+    else:
+        if not isinstance(raw_tun_excl, list):
+            raise ValueError("tun_route_exclude_address must be a list of CIDR strings")
+        tun_route_exclude_address = []
+        seen_excl: set[str] = set()
+        for entry_raw in raw_tun_excl:
+            if not isinstance(entry_raw, str):
+                raise ValueError("tun_route_exclude_address entries must be strings")
+            entry = entry_raw.strip()
+            if not entry:
+                continue
+            if "/" not in entry:
+                raise ValueError(
+                    f"tun_route_exclude_address entry must be a valid CIDR, got {entry!r}"
+                )
+            try:
+                excl_net = ipaddress.ip_network(entry, strict=False)
+            except ValueError as exc:
+                raise ValueError(
+                    f"tun_route_exclude_address entry is not a valid CIDR: {entry!r}"
+                ) from exc
+            norm_excl = str(excl_net)
+            if norm_excl not in seen_excl:
+                seen_excl.add(norm_excl)
+                tun_route_exclude_address.append(norm_excl)
+                if len(tun_route_exclude_address) > 32:
+                    raise ValueError("tun_route_exclude_address cannot exceed 32 entries")
+    tun_outbound = str(raw.get("tun_outbound") or "auto").strip().lower()
     public_hy2_masquerade = str(raw.get("public_hy2_masquerade") or "").strip()
     if public_hy2_masquerade:
         if any(ch.isspace() for ch in public_hy2_masquerade) or "\x00" in public_hy2_masquerade:
@@ -755,8 +950,23 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
             }
         )
 
-    if not any(r["enabled"] for r in regions):
+    enabled_tags = {str(r["tag"]) for r in regions if r["enabled"]}
+    if not enabled_tags:
         raise ValueError(f"{source_label} must have at least one enabled region")
+
+    if tun_enabled:
+        if dns_mode != "custom":
+            raise ValueError(
+                "TUN mode requires dns_mode='custom' (dns_mode='local' is forbidden to prevent DNS routing loops)"
+            )
+        if tun_outbound != "auto" and tun_outbound not in enabled_tags:
+            raise ValueError(
+                f"tun_outbound {tun_outbound!r} must be 'auto' or an enabled region tag"
+            )
+    elif tun_outbound != "auto" and tun_outbound not in used_tags:
+        raise ValueError(
+            f"tun_outbound {tun_outbound!r} must be 'auto' or a configured region tag"
+        )
 
     sync_interval = _parse_int(raw.get("sync_interval_minutes", 60), "sync_interval_minutes")
     if sync_interval < 0:
@@ -1149,6 +1359,15 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         "failover_timeout_ms": failover_timeout_ms,
         "metrics_enabled": metrics_enabled,
         "portal_enabled": portal_enabled,
+        "tun_enabled": tun_enabled,
+        "tun_interface_name": tun_interface_name,
+        "tun_address": tun_address,
+        "tun_mtu": tun_mtu,
+        "tun_stack": tun_stack,
+        "tun_auto_route": tun_auto_route,
+        "tun_strict_route": tun_strict_route,
+        "tun_route_exclude_address": tun_route_exclude_address,
+        "tun_outbound": tun_outbound,
         "exit_nodes": exit_nodes,
         "rule_sets": rule_sets,
         "route_rules": route_rules,

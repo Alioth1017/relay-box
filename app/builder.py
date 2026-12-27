@@ -27,12 +27,23 @@ from app.fetcher import fetch_region_nodes, fetch_text
 from app.parsers import parse_subscription
 from app.parsers.models import ParsedNode
 from app.settings import format_url_host, load_settings
+from app.sub_exporter import (
+    CN_DIRECT_SUFFIXES as _CN_DIRECT_SUFFIXES,
+)
+from app.sub_exporter import (
+    build_clash_yaml_from_nodes,
+    build_loon_from_nodes,
+    build_singbox_json_from_nodes,
+    build_surge_from_nodes,
+    write_subscription_bundle_from_nodes,
+)
 
 PUBLIC_INBOUND_TAG = "in-vless-public"
 PUBLIC_HY2_INBOUND_TAG = "in-hy2-public"
 PUBLIC_WS_INBOUND_TAG = "in-vless-ws-public"
 PUBLIC_ANYTLS_INBOUND_TAG = "in-anytls-public"
 PUBLIC_TUIC_INBOUND_TAG = "in-tuic-public"
+TUN_INBOUND_TAG = "in-tun"
 SUB_ID_RE = re.compile(r"^sub_[a-f0-9]{8}$")
 _TOKEN_ALPHABET = string.ascii_letters + string.digits
 SYNC_LOCK_FILENAME = ".sync.lock"
@@ -42,42 +53,6 @@ CLASH_API_FILENAME = "clash_api.json"
 def generate_hy2_password() -> str:
     """Generate a strong 24-character random password for Hysteria2 authentication."""
     return "".join(secrets.choice(_TOKEN_ALPHABET) for _ in range(24))
-_CN_DIRECT_SUFFIXES = (
-    "cn",
-    "qq.com",
-    "wechat.com",
-    "alicdn.com",
-    "alipay.com",
-    "alibaba.com",
-    "aliyun.com",
-    "taobao.com",
-    "tmall.com",
-    "jd.com",
-    "360buyimg.com",
-    "baidu.com",
-    "bdstatic.com",
-    "bilibili.com",
-    "hdslb.com",
-    "bilivideo.com",
-    "zhihu.com",
-    "zhimg.com",
-    "douyin.com",
-    "bytedance.com",
-    "163.com",
-    "126.net",
-    "netease.com",
-    "meituan.com",
-    "dianping.com",
-    "xiaomi.com",
-    "mi.com",
-    "huawei.com",
-    "ctrip.com",
-    "weibo.com",
-    "csdn.net",
-    "gitee.com",
-    "feishu.cn",
-    "dingtalk.com",
-)
 _sync_tls = threading.local()
 _validated_cfg_lock = threading.Lock()
 _validated_cfg_cache: dict[
@@ -627,6 +602,19 @@ def build_config(
     auto_port = int(settings["lan_auto_port"])
     lan_listen = str(settings.get("lan_listen") or "0.0.0.0").strip() or "0.0.0.0"
     auto_inbound_tag = "in-auto"
+    tun_enabled = bool(settings.get("tun_enabled", False))
+    tun_outbound = str(settings.get("tun_outbound") or "auto").strip().lower()
+    active_tags = {str(r["tag"]) for r in regions}
+    if tun_enabled:
+        dns_mode = str(settings.get("dns_mode") or "local").strip().lower()
+        if dns_mode != "custom":
+            raise ValueError(
+                "TUN mode requires dns_mode='custom' to prevent DNS routing loops"
+            )
+        if tun_outbound != "auto" and tun_outbound not in active_tags:
+            raise ValueError(
+                f"tun_outbound {tun_outbound!r} must be 'auto' or an enabled region tag"
+            )
     hy2_enabled = bool(settings.get("public_hy2_enabled", False))
     ws_enabled = bool(settings.get("public_ws_enabled", False))
     ws_mode = str(settings.get("public_ws_mode") or "tls").strip().lower()
@@ -654,18 +642,45 @@ def build_config(
             "users": users,
         }
     ]
+    if tun_enabled:
+        tun_inbound: dict[str, Any] = {
+            "type": "tun",
+            "tag": TUN_INBOUND_TAG,
+            "interface_name": str(settings.get("tun_interface_name") or "rb-tun0"),
+            "address": [str(settings.get("tun_address") or "198.18.0.1/30")],
+            "mtu": int(settings.get("tun_mtu", 1500)),
+            "stack": str(settings.get("tun_stack") or "mixed"),
+            "auto_route": bool(settings.get("tun_auto_route", False)),
+            "strict_route": bool(settings.get("tun_strict_route", False)),
+        }
+        tun_exclude = [
+            str(x).strip()
+            for x in (settings.get("tun_route_exclude_address") or [])
+            if str(x).strip()
+        ]
+        if tun_exclude:
+            tun_inbound["route_exclude_address"] = tun_exclude
+        inbounds.append(tun_inbound)
     outbounds: list[dict[str, Any]] = []
     endpoints: list[dict[str, Any]] = []
     route_rules: list[dict[str, Any]] = [
         {"action": "sniff", "timeout": "300ms"},
-        {"inbound": list(public_inbounds), "ip_is_private": True, "action": "reject"},
-        {
-            "inbound": list(public_inbounds),
-            "ip_cidr": ["169.254.0.0/16", "fe80::/10", "100.64.0.0/10"],
-            "action": "reject",
-        },
-        {"ip_is_private": True, "outbound": "direct"},
     ]
+    if tun_enabled:
+        route_rules.append(
+            {"inbound": [TUN_INBOUND_TAG], "protocol": "dns", "action": "hijack-dns"}
+        )
+    route_rules.extend(
+        [
+            {"inbound": list(public_inbounds), "ip_is_private": True, "action": "reject"},
+            {
+                "inbound": list(public_inbounds),
+                "ip_cidr": ["169.254.0.0/16", "fe80::/10", "100.64.0.0/10"],
+                "action": "reject",
+            },
+            {"ip_is_private": True, "outbound": "direct"},
+        ]
+    )
 
     exit_nodes_map = {
         str(e["id"]): e
@@ -772,7 +787,6 @@ def build_config(
     public_anytls_map = public_cfg.get("anytls_users") if isinstance(public_cfg.get("anytls_users"), dict) else {}
     public_tuic_map = public_cfg.get("tuic_users") if isinstance(public_cfg.get("tuic_users"), dict) else {}
     public_sni = str(public_cfg["sni"])
-    active_tags = {str(r["tag"]) for r in regions}
 
     vless_users: list[dict[str, str]] = [
         {
@@ -1042,6 +1056,11 @@ def build_config(
         settings.get("rule_sets"),
         active_tags,
     )
+    auto_rule_inbounds = (
+        [auto_inbound_tag, TUN_INBOUND_TAG]
+        if (tun_enabled and tun_outbound == "auto")
+        else [auto_inbound_tag]
+    )
     for rule in enabled_route_rules:
         r_out = str(rule.get("outbound") or "").strip().lower()
         r_domains = [str(d).strip().lower() for d in (rule.get("domains") or []) if str(d).strip()]
@@ -1058,7 +1077,7 @@ def build_config(
         target_spec: dict[str, Any] = (
             {"action": "reject"} if r_out == "block" else {"outbound": r_out}
         )
-        route_rules.append({"inbound": [auto_inbound_tag], **match_fields, **target_spec})
+        route_rules.append({"inbound": list(auto_rule_inbounds), **match_fields, **target_spec})
         route_rules.append(
             {
                 "inbound": list(public_inbounds),
@@ -1069,6 +1088,13 @@ def build_config(
         )
 
     route_rules.append({"inbound": [auto_inbound_tag], "outbound": "auto"})
+    if tun_enabled:
+        route_rules.append(
+            {
+                "inbound": [TUN_INBOUND_TAG],
+                "outbound": "auto" if tun_outbound == "auto" else tun_outbound,
+            }
+        )
     for region in regions:
         tag = str(region["tag"])
         route_rules.append(
@@ -1091,6 +1117,8 @@ def build_config(
         "rules": route_rules,
         "final": "auto",
     }
+    if tun_enabled:
+        route_doc["auto_detect_interface"] = True
     if sb_rule_sets:
         route_doc["rule_set"] = sb_rule_sets
 
@@ -1208,13 +1236,21 @@ def _build_dns_config(settings: dict[str, Any]) -> dict[str, Any]:
         return doc
 
     servers: list[dict[str, Any]] = [{"type": "local", "tag": "local-dns"}]
+    tun_enabled = bool(settings.get("tun_enabled", False))
+    tun_outbound = str(settings.get("tun_outbound") or "auto").strip().lower()
     raw_remote = str(settings.get("dns_remote") or "").strip()
     raw_direct = str(settings.get("dns_direct") or "").strip()
     if raw_remote:
-        servers.append(_parse_dns_server_entry(raw_remote, "remote-dns"))
+        remote_entry = _parse_dns_server_entry(raw_remote, "remote-dns")
+        if tun_enabled:
+            remote_entry["detour"] = tun_outbound
+        servers.append(remote_entry)
     rules: list[dict[str, Any]] = []
     if raw_direct:
-        servers.append(_parse_dns_server_entry(raw_direct, "direct-dns"))
+        direct_entry = _parse_dns_server_entry(raw_direct, "direct-dns")
+        if tun_enabled:
+            direct_entry["detour"] = "direct"
+        servers.append(direct_entry)
         rules.append(
             {
                 "domain_suffix": [f".{s}" if "." not in s else s for s in _CN_DIRECT_SUFFIXES],
@@ -1248,7 +1284,7 @@ def _node_order_and_remarks(
     return user_order, remark_map
 
 
-def build_clash_yaml_subscription(
+def build_local_export_nodes(
     public_cfg: dict[str, Any],
     settings: dict[str, Any],
     regions: list[dict[str, Any]],
@@ -1258,11 +1294,8 @@ def build_clash_yaml_subscription(
     hy2_users_override: dict[str, str] | None = None,
     anytls_users_override: dict[str, str] | None = None,
     tuic_users_override: dict[str, str] | None = None,
-    rule_template: str | None = None,
-) -> str:
-    """Build a Clash / Mihomo YAML subscription profile for relay nodes."""
-    import yaml
-
+) -> list[ParsedNode]:
+    """Convert local relay-box public inbound definitions into normalized ParsedNode objects."""
     domain = str(public_cfg["domain"])
     port = int(public_cfg["vless_port"])
     sni = str(public_cfg["sni"])
@@ -1291,124 +1324,150 @@ def build_clash_yaml_subscription(
     assert isinstance(users_map, dict)
 
     user_order, remark_map = _node_order_and_remarks(regions, settings, include_auto=include_auto)
-    proxies: list[dict[str, Any]] = []
-    proxy_names: list[str] = []
+    nodes: list[ParsedNode] = []
     for name in user_order:
-        if name not in users_map or not users_map[name]:
+        uid = users_map.get(name)
+        if not uid:
             continue
         display_name = remark_map[name]
-        proxy_names.append(display_name)
-        proxies.append(
-            {
-                "name": display_name,
-                "type": "vless",
-                "server": domain,
-                "port": port,
-                "uuid": str(users_map[name]),
-                "network": "tcp",
-                "tls": True,
-                "udp": True,
-                "flow": "xtls-rprx-vision",
-                "servername": sni,
-                "client-fingerprint": "chrome",
-                "reality-opts": {
-                    "public-key": pbk,
-                    "short-id": sid,
+        nodes.append(
+            ParsedNode(
+                protocol="vless",
+                remark=display_name,
+                outbound={
+                    "type": "vless",
+                    "server": domain,
+                    "server_port": port,
+                    "uuid": str(uid),
+                    "flow": "xtls-rprx-vision",
+                    "tls": {
+                        "enabled": True,
+                        "server_name": sni,
+                        "utls": {
+                            "enabled": True,
+                            "fingerprint": "chrome",
+                        },
+                        "reality": {
+                            "enabled": True,
+                            "public_key": pbk,
+                            "short_id": sid,
+                        },
+                    },
                 },
-            }
+            )
         )
         if hy2_enabled and isinstance(hy2_map, dict) and hy2_map.get(name):
-            hy2_name = f"{display_name} [Hy2]"
-            proxy_names.append(hy2_name)
-            proxies.append(
-                {
-                    "name": hy2_name,
-                    "type": "hysteria2",
-                    "server": domain,
-                    "port": hy2_port,
-                    "password": str(hy2_map[name]),
-                    "sni": domain,
-                    "alpn": ["h3"],
-                    "udp": True,
-                }
+            nodes.append(
+                ParsedNode(
+                    protocol="hysteria2",
+                    remark=f"{display_name} [Hy2]",
+                    outbound={
+                        "type": "hysteria2",
+                        "server": domain,
+                        "server_port": hy2_port,
+                        "password": str(hy2_map[name]),
+                        "tls": {
+                            "enabled": True,
+                            "server_name": domain,
+                            "alpn": ["h3"],
+                        },
+                    },
+                )
             )
         if ws_enabled:
-            ws_name = f"{display_name} [WS]"
-            proxy_names.append(ws_name)
-            proxies.append(
-                {
-                    "name": ws_name,
-                    "type": "vless",
-                    "server": ws_host,
-                    "port": ws_port,
-                    "uuid": str(users_map[name]),
-                    "network": "ws",
-                    "tls": True,
-                    "udp": True,
-                    "servername": ws_host,
-                    "client-fingerprint": "chrome",
-                    "ws-opts": {
-                        "path": ws_path,
-                        "headers": {"Host": ws_host},
+            nodes.append(
+                ParsedNode(
+                    protocol="vless",
+                    remark=f"{display_name} [WS]",
+                    outbound={
+                        "type": "vless",
+                        "server": ws_host,
+                        "server_port": ws_port,
+                        "uuid": str(uid),
+                        "tls": {
+                            "enabled": True,
+                            "server_name": ws_host,
+                            "utls": {
+                                "enabled": True,
+                                "fingerprint": "chrome",
+                            },
+                        },
+                        "transport": {
+                            "type": "ws",
+                            "path": ws_path,
+                            "headers": {"Host": ws_host},
+                            "max_early_data": 2048,
+                            "early_data_header_name": "Sec-WebSocket-Protocol",
+                        },
                     },
-                }
+                )
             )
         if anytls_enabled and isinstance(anytls_map, dict) and anytls_map.get(name):
-            at_name = f"{display_name} [AnyTLS]"
-            proxy_names.append(at_name)
-            proxies.append(
-                {
-                    "name": at_name,
-                    "type": "anytls",
-                    "server": domain,
-                    "port": anytls_port,
-                    "password": str(anytls_map[name]),
-                    "sni": domain,
-                    "udp": True,
-                }
+            nodes.append(
+                ParsedNode(
+                    protocol="anytls",
+                    remark=f"{display_name} [AnyTLS]",
+                    outbound={
+                        "type": "anytls",
+                        "server": domain,
+                        "server_port": anytls_port,
+                        "password": str(anytls_map[name]),
+                        "tls": {
+                            "enabled": True,
+                            "server_name": domain,
+                        },
+                    },
+                )
             )
         if tuic_enabled and isinstance(tuic_map, dict) and tuic_map.get(name):
-            tu_name = f"{display_name} [TUIC]"
-            proxy_names.append(tu_name)
-            proxies.append(
-                {
-                    "name": tu_name,
-                    "type": "tuic",
-                    "server": domain,
-                    "port": tuic_port,
-                    "uuid": str(users_map[name]),
-                    "password": str(tuic_map[name]),
-                    "congestion-controller": tuic_cc,
-                    "alpn": ["h3"],
-                    "sni": domain,
-                    "udp-relay-mode": "native",
-                    "udp": True,
-                }
+            nodes.append(
+                ParsedNode(
+                    protocol="tuic",
+                    remark=f"{display_name} [TUIC]",
+                    outbound={
+                        "type": "tuic",
+                        "server": domain,
+                        "server_port": tuic_port,
+                        "uuid": str(uid),
+                        "password": str(tuic_map[name]),
+                        "congestion_control": tuic_cc,
+                        "udp_relay_mode": "native",
+                        "tls": {
+                            "enabled": True,
+                            "server_name": domain,
+                            "alpn": ["h3"],
+                        },
+                    },
+                )
             )
+    return nodes
 
+
+def build_clash_yaml_subscription(
+    public_cfg: dict[str, Any],
+    settings: dict[str, Any],
+    regions: list[dict[str, Any]],
+    *,
+    include_auto: bool = True,
+    users_override: dict[str, str] | None = None,
+    hy2_users_override: dict[str, str] | None = None,
+    anytls_users_override: dict[str, str] | None = None,
+    tuic_users_override: dict[str, str] | None = None,
+    rule_template: str | None = None,
+) -> str:
+    """Build a Clash / Mihomo YAML subscription profile for relay nodes."""
+    nodes = build_local_export_nodes(
+        public_cfg,
+        settings,
+        regions,
+        include_auto=include_auto,
+        users_override=users_override,
+        hy2_users_override=hy2_users_override,
+        anytls_users_override=anytls_users_override,
+        tuic_users_override=tuic_users_override,
+    )
     tpl = (rule_template or str(settings.get("sub_rule_template") or "minimal")).strip().lower()
-    clash_rules = ["GEOIP,PRIVATE,DIRECT,no-resolve"]
-    if tpl == "cn_direct":
-        clash_rules.extend(f"DOMAIN-SUFFIX,{suffix},DIRECT" for suffix in _CN_DIRECT_SUFFIXES)
-    clash_rules.append("MATCH,RELAY")
-
-    doc: dict[str, Any] = {
-        "mixed-port": 7890,
-        "allow-lan": False,
-        "mode": "rule",
-        "log-level": "info",
-        "proxies": proxies,
-        "proxy-groups": [
-            {
-                "name": "RELAY",
-                "type": "select",
-                "proxies": [*proxy_names, "DIRECT"],
-            }
-        ],
-        "rules": clash_rules,
-    }
-    dumper = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
-    return yaml.dump(doc, Dumper=dumper, allow_unicode=True, sort_keys=False)
+    return build_clash_yaml_from_nodes(nodes, rule_template=tpl)
 
 
 def build_singbox_json_subscription(
@@ -1424,194 +1483,18 @@ def build_singbox_json_subscription(
     rule_template: str | None = None,
 ) -> str:
     """Build a sing-box 1.14 client JSON subscription profile for relay nodes."""
-    domain = str(public_cfg["domain"])
-    port = int(public_cfg["vless_port"])
-    sni = str(public_cfg["sni"])
-    pbk = str(public_cfg["public_key"])
-    sid = str(public_cfg["short_id"])
-    users_map = users_override if users_override is not None else public_cfg["users"]
-    hy2_enabled = bool(settings.get("public_hy2_enabled", False))
-    hy2_map = hy2_users_override if hy2_users_override is not None else (public_cfg.get("hy2_users") or {})
-    hy2_port = int(settings.get("public_hy2_port", 20821))
-    anytls_enabled = bool(settings.get("public_anytls_enabled", False))
-    anytls_map = anytls_users_override if anytls_users_override is not None else (public_cfg.get("anytls_users") or {})
-    anytls_port = int(settings.get("public_anytls_port", 20823))
-    tuic_enabled = bool(settings.get("public_tuic_enabled", False))
-    tuic_map = tuic_users_override if tuic_users_override is not None else (public_cfg.get("tuic_users") or {})
-    tuic_port = int(settings.get("public_tuic_port", 20824))
-    tuic_cc = str(settings.get("public_tuic_congestion") or "bbr")
-    ws_enabled = bool(settings.get("public_ws_enabled", False))
-    ws_mode = str(settings.get("public_ws_mode") or "tls").strip().lower()
-    ws_host = str(settings.get("public_ws_host") or "").strip() or domain
-    ws_port = (
-        int(settings.get("public_ws_port", 20822))
-        if ws_mode == "tls"
-        else int(settings.get("public_ws_public_port", 443))
+    nodes = build_local_export_nodes(
+        public_cfg,
+        settings,
+        regions,
+        include_auto=include_auto,
+        users_override=users_override,
+        hy2_users_override=hy2_users_override,
+        anytls_users_override=anytls_users_override,
+        tuic_users_override=tuic_users_override,
     )
-    ws_path = str(settings.get("public_ws_path") or "/ws").strip()
-    assert isinstance(users_map, dict)
-
-    user_order, remark_map = _node_order_and_remarks(regions, settings, include_auto=include_auto)
-    node_outbounds: list[dict[str, Any]] = []
-    node_tags: list[str] = []
-    for name in user_order:
-        if name not in users_map or not users_map[name]:
-            continue
-        tag = remark_map[name]
-        node_tags.append(tag)
-        node_outbounds.append(
-            {
-                "type": "vless",
-                "tag": tag,
-                "server": domain,
-                "server_port": port,
-                "uuid": str(users_map[name]),
-                "flow": "xtls-rprx-vision",
-                "tls": {
-                    "enabled": True,
-                    "server_name": sni,
-                    "utls": {
-                        "enabled": True,
-                        "fingerprint": "chrome",
-                    },
-                    "reality": {
-                        "enabled": True,
-                        "public_key": pbk,
-                        "short_id": sid,
-                    },
-                },
-            }
-        )
-        if hy2_enabled and isinstance(hy2_map, dict) and hy2_map.get(name):
-            hy2_tag = f"{tag} [Hy2]"
-            node_tags.append(hy2_tag)
-            node_outbounds.append(
-                {
-                    "type": "hysteria2",
-                    "tag": hy2_tag,
-                    "server": domain,
-                    "server_port": hy2_port,
-                    "password": str(hy2_map[name]),
-                    "tls": {
-                        "enabled": True,
-                        "server_name": domain,
-                        "alpn": ["h3"],
-                    },
-                }
-            )
-        if ws_enabled:
-            ws_tag = f"{tag} [WS]"
-            node_tags.append(ws_tag)
-            node_outbounds.append(
-                {
-                    "type": "vless",
-                    "tag": ws_tag,
-                    "server": ws_host,
-                    "server_port": ws_port,
-                    "uuid": str(users_map[name]),
-                    "tls": {
-                        "enabled": True,
-                        "server_name": ws_host,
-                        "utls": {
-                            "enabled": True,
-                            "fingerprint": "chrome",
-                        },
-                    },
-                    "transport": {
-                        "type": "ws",
-                        "path": ws_path,
-                        "headers": {"Host": ws_host},
-                        "max_early_data": 2048,
-                        "early_data_header_name": "Sec-WebSocket-Protocol",
-                    },
-                }
-            )
-        if anytls_enabled and isinstance(anytls_map, dict) and anytls_map.get(name):
-            at_tag = f"{tag} [AnyTLS]"
-            node_tags.append(at_tag)
-            node_outbounds.append(
-                {
-                    "type": "anytls",
-                    "tag": at_tag,
-                    "server": domain,
-                    "server_port": anytls_port,
-                    "password": str(anytls_map[name]),
-                    "tls": {
-                        "enabled": True,
-                        "server_name": domain,
-                    },
-                }
-            )
-        if tuic_enabled and isinstance(tuic_map, dict) and tuic_map.get(name):
-            tu_tag = f"{tag} [TUIC]"
-            node_tags.append(tu_tag)
-            node_outbounds.append(
-                {
-                    "type": "tuic",
-                    "tag": tu_tag,
-                    "server": domain,
-                    "server_port": tuic_port,
-                    "uuid": str(users_map[name]),
-                    "password": str(tuic_map[name]),
-                    "congestion_control": tuic_cc,
-                    "tls": {
-                        "enabled": True,
-                        "server_name": domain,
-                        "alpn": ["h3"],
-                    },
-                }
-            )
-
     tpl = (rule_template or str(settings.get("sub_rule_template") or "minimal")).strip().lower()
-    sb_rules: list[dict[str, Any]] = [
-        {"action": "sniff"},
-        {"ip_is_private": True, "outbound": "direct"},
-    ]
-    if tpl == "cn_direct":
-        sb_rules.append(
-            {
-                "domain_suffix": [f".{s}" if "." not in s else s for s in _CN_DIRECT_SUFFIXES],
-                "outbound": "direct",
-            }
-        )
-
-    doc: dict[str, Any] = {
-        "log": {"level": "info", "timestamp": True},
-        "dns": {
-            "servers": [{"type": "local", "tag": "local-dns"}],
-            "final": "local-dns",
-        },
-        "inbounds": [
-            {
-                "type": "mixed",
-                "tag": "mixed-in",
-                "listen": "127.0.0.1",
-                "listen_port": 2080,
-            }
-        ],
-        "outbounds": [
-            {
-                "type": "selector",
-                "tag": "proxy",
-                "outbounds": [*node_tags, "direct"],
-                "default": node_tags[0] if node_tags else "direct",
-            },
-            *node_outbounds,
-            {"type": "direct", "tag": "direct"},
-        ],
-        "route": {
-            "default_domain_resolver": "local-dns",
-            "rules": sb_rules,
-            "final": "proxy",
-        },
-    }
-    return json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
-
-
-def _sanitize_ini_name(name: str) -> str:
-    """Strip characters that can break or inject directives in Surge/Loon INI configs."""
-    cleaned = re.sub(r"[\r\n,=;\[\]]+", " ", str(name or "")).strip()
-    return cleaned or "relay-node"
+    return build_singbox_json_from_nodes(nodes, rule_template=tpl)
 
 
 def build_surge_subscription(
@@ -1627,65 +1510,18 @@ def build_surge_subscription(
     rule_template: str | None = None,
 ) -> str:
     """Build a Surge 5+ INI subscription profile (supports native Hysteria2 and TUIC v5)."""
-    domain = _sanitize_ini_name(str(public_cfg["domain"]))
-    users_map = users_override if users_override is not None else public_cfg["users"]
-    hy2_enabled = bool(settings.get("public_hy2_enabled", False))
-    hy2_map = hy2_users_override if hy2_users_override is not None else (public_cfg.get("hy2_users") or {})
-    hy2_port = int(settings.get("public_hy2_port", 20821))
-    tuic_enabled = bool(settings.get("public_tuic_enabled", False))
-    tuic_map = tuic_users_override if tuic_users_override is not None else (public_cfg.get("tuic_users") or {})
-    tuic_port = int(settings.get("public_tuic_port", 20824))
-    user_order, remark_map = _node_order_and_remarks(regions, settings, include_auto=include_auto)
-
-    proxy_lines: list[str] = []
-    proxy_names: list[str] = []
-    for name in user_order:
-        if hy2_enabled and isinstance(hy2_map, dict) and hy2_map.get(name):
-            disp = _sanitize_ini_name(f"{remark_map[name]} [Hy2]")
-            safe_pw = _sanitize_ini_name(str(hy2_map[name]))
-            proxy_names.append(disp)
-            proxy_lines.append(
-                f"{disp} = hysteria2, {domain}, {hy2_port}, password={safe_pw}, sni={domain}"
-            )
-        if (
-            tuic_enabled
-            and isinstance(users_map, dict)
-            and users_map.get(name)
-            and isinstance(tuic_map, dict)
-            and tuic_map.get(name)
-        ):
-            disp = _sanitize_ini_name(f"{remark_map[name]} [TUIC]")
-            safe_pw = _sanitize_ini_name(str(tuic_map[name]))
-            proxy_names.append(disp)
-            proxy_lines.append(
-                f"{disp} = tuic-v5, {domain}, {tuic_port}, password={safe_pw}, uuid={users_map[name]}, sni={domain}"
-            )
-    if not proxy_lines:
-        proxy_lines.append(
-            "# Tip: Enable Public Hysteria2 or TUIC v5 in relay-box for native Surge 5+ proxy nodes"
-        )
-
-    group_members = ", ".join([*proxy_names, "DIRECT"]) if proxy_names else "DIRECT"
+    nodes = build_local_export_nodes(
+        public_cfg,
+        settings,
+        regions,
+        include_auto=include_auto,
+        users_override=users_override,
+        hy2_users_override=hy2_users_override,
+        anytls_users_override=anytls_users_override,
+        tuic_users_override=tuic_users_override,
+    )
     tpl = (rule_template or str(settings.get("sub_rule_template") or "minimal")).strip().lower()
-    rules = ["GEOIP,PRIVATE,DIRECT,no-resolve"]
-    if tpl == "cn_direct":
-        rules.extend(f"DOMAIN-SUFFIX,{suffix},DIRECT" for suffix in _CN_DIRECT_SUFFIXES)
-    rules.append("FINAL,RELAY")
-
-    sections = [
-        "[General]",
-        "loglevel = notify",
-        "",
-        "[Proxy]",
-        *proxy_lines,
-        "",
-        "[Proxy Group]",
-        f"RELAY = select, {group_members}",
-        "",
-        "[Rule]",
-        *rules,
-    ]
-    return "\n".join(sections) + "\n"
+    return build_surge_from_nodes(nodes, rule_template=tpl)
 
 
 def build_loon_subscription(
@@ -1701,85 +1537,18 @@ def build_loon_subscription(
     rule_template: str | None = None,
 ) -> str:
     """Build a Loon INI subscription profile (supports VLESS-Reality, Hysteria2, VLESS+WS, and TUIC v5)."""
-    domain = _sanitize_ini_name(str(public_cfg["domain"]))
-    port = int(public_cfg["vless_port"])
-    sni = _sanitize_ini_name(str(public_cfg["sni"]))
-    pbk = _sanitize_ini_name(str(public_cfg["public_key"]))
-    sid = _sanitize_ini_name(str(public_cfg["short_id"]))
-    users_map = users_override if users_override is not None else public_cfg["users"]
-    hy2_enabled = bool(settings.get("public_hy2_enabled", False))
-    hy2_map = hy2_users_override if hy2_users_override is not None else (public_cfg.get("hy2_users") or {})
-    hy2_port = int(settings.get("public_hy2_port", 20821))
-    tuic_enabled = bool(settings.get("public_tuic_enabled", False))
-    tuic_map = tuic_users_override if tuic_users_override is not None else (public_cfg.get("tuic_users") or {})
-    tuic_port = int(settings.get("public_tuic_port", 20824))
-    tuic_cc = str(settings.get("public_tuic_congestion") or "bbr")
-    ws_enabled = bool(settings.get("public_ws_enabled", False))
-    ws_mode = str(settings.get("public_ws_mode") or "tls").strip().lower()
-    ws_host = _sanitize_ini_name(str(settings.get("public_ws_host") or "").strip() or domain)
-    ws_port = (
-        int(settings.get("public_ws_port", 20822))
-        if ws_mode == "tls"
-        else int(settings.get("public_ws_public_port", 443))
+    nodes = build_local_export_nodes(
+        public_cfg,
+        settings,
+        regions,
+        include_auto=include_auto,
+        users_override=users_override,
+        hy2_users_override=hy2_users_override,
+        anytls_users_override=anytls_users_override,
+        tuic_users_override=tuic_users_override,
     )
-    ws_path = str(settings.get("public_ws_path") or "/ws").strip().replace("\r", "").replace("\n", "")
-    assert isinstance(users_map, dict)
-
-    user_order, remark_map = _node_order_and_remarks(regions, settings, include_auto=include_auto)
-    proxy_lines: list[str] = []
-    proxy_names: list[str] = []
-    for name in user_order:
-        uid = users_map.get(name)
-        if not uid:
-            continue
-        disp = _sanitize_ini_name(remark_map[name])
-        proxy_names.append(disp)
-        proxy_lines.append(
-            f'{disp} = VLESS, {domain}, {port}, "{uid}", flow=xtls-rprx-vision, '
-            f"transport=tcp, over-tls=true, tls-name={sni}, "
-            f"reality-base64-pubkey={pbk}, reality-short-id={sid}, udp=true"
-        )
-        if hy2_enabled and isinstance(hy2_map, dict) and hy2_map.get(name):
-            hy2_name = _sanitize_ini_name(f"{remark_map[name]} [Hy2]")
-            safe_pw = str(hy2_map[name]).replace('"', "").replace("\r", "").replace("\n", "")
-            proxy_names.append(hy2_name)
-            proxy_lines.append(
-                f'{hy2_name} = Hysteria2, {domain}, {hy2_port}, "{safe_pw}", tls-name={domain}, udp=true'
-            )
-        if ws_enabled:
-            ws_name = _sanitize_ini_name(f"{remark_map[name]} [WS]")
-            proxy_names.append(ws_name)
-            proxy_lines.append(
-                f'{ws_name} = VLESS, {ws_host}, {ws_port}, "{uid}", '
-                f"transport=ws, path={ws_path}, host={ws_host}, over-tls=true, tls-name={ws_host}, udp=true"
-            )
-        if tuic_enabled and isinstance(tuic_map, dict) and tuic_map.get(name):
-            tu_name = _sanitize_ini_name(f"{remark_map[name]} [TUIC]")
-            safe_pw = str(tuic_map[name]).replace('"', "").replace("\r", "").replace("\n", "")
-            proxy_names.append(tu_name)
-            proxy_lines.append(
-                f'{tu_name} = TUIC, {domain}, {tuic_port}, "{safe_pw}", uuid="{uid}", '
-                f"version=5, congestion-control={tuic_cc}, sni={domain}"
-            )
-
-    group_members = ", ".join([*proxy_names, "DIRECT"]) if proxy_names else "DIRECT"
     tpl = (rule_template or str(settings.get("sub_rule_template") or "minimal")).strip().lower()
-    rules = ["GEOIP,PRIVATE,DIRECT,no-resolve"]
-    if tpl == "cn_direct":
-        rules.extend(f"DOMAIN-SUFFIX,{suffix},DIRECT" for suffix in _CN_DIRECT_SUFFIXES)
-    rules.append("FINAL,RELAY")
-
-    sections = [
-        "[Proxy]",
-        *proxy_lines,
-        "",
-        "[Proxy Group]",
-        f"RELAY = select, {group_members}",
-        "",
-        "[Rule]",
-        *rules,
-    ]
-    return "\n".join(sections) + "\n"
+    return build_loon_from_nodes(nodes, rule_template=tpl)
 
 
 def write_subscription_bundle(
@@ -1794,152 +1563,19 @@ def write_subscription_bundle(
     anytls_users_override: dict[str, str] | None = None,
     tuic_users_override: dict[str, str] | None = None,
 ) -> tuple[Path, Path, Path, Path]:
-    """Write v2rayN, share_links, Clash YAML, and sing-box JSON subscription files into target_dir."""
-    target_dir.mkdir(parents=True, exist_ok=True)
-    domain = str(public_cfg["domain"])
-    port = int(public_cfg["vless_port"])
-    sni = str(public_cfg["sni"])
-    pbk = str(public_cfg["public_key"])
-    sid = str(public_cfg["short_id"])
-    users_map = users_override if users_override is not None else public_cfg["users"]
-    hy2_enabled = bool(settings.get("public_hy2_enabled", False))
-    hy2_map = hy2_users_override if hy2_users_override is not None else (public_cfg.get("hy2_users") or {})
-    hy2_port = int(settings.get("public_hy2_port", 20821))
-    anytls_enabled = bool(settings.get("public_anytls_enabled", False))
-    anytls_map = anytls_users_override if anytls_users_override is not None else (public_cfg.get("anytls_users") or {})
-    anytls_port = int(settings.get("public_anytls_port", 20823))
-    tuic_enabled = bool(settings.get("public_tuic_enabled", False))
-    tuic_map = tuic_users_override if tuic_users_override is not None else (public_cfg.get("tuic_users") or {})
-    tuic_port = int(settings.get("public_tuic_port", 20824))
-    tuic_cc = str(settings.get("public_tuic_congestion") or "bbr")
-    ws_enabled = bool(settings.get("public_ws_enabled", False))
-    ws_mode = str(settings.get("public_ws_mode") or "tls").strip().lower()
-    ws_host = str(settings.get("public_ws_host") or "").strip() or domain
-    ws_port = (
-        int(settings.get("public_ws_port", 20822))
-        if ws_mode == "tls"
-        else int(settings.get("public_ws_public_port", 443))
+    """Write v2rayN, share_links, Clash YAML, sing-box JSON, Surge, and Loon subscription files."""
+    nodes = build_local_export_nodes(
+        public_cfg,
+        settings,
+        regions,
+        include_auto=include_auto,
+        users_override=users_override,
+        hy2_users_override=hy2_users_override,
+        anytls_users_override=anytls_users_override,
+        tuic_users_override=tuic_users_override,
     )
-    ws_path = str(settings.get("public_ws_path") or "/ws").strip()
-    ws_url_host = format_url_host(ws_host)
-    assert isinstance(users_map, dict)
-    user_order, remark_map = _node_order_and_remarks(regions, settings, include_auto=include_auto)
-    filtered_order = [name for name in user_order if users_map.get(name)]
-    query = urlencode(
-        {
-            "encryption": "none",
-            "flow": "xtls-rprx-vision",
-            "security": "reality",
-            "sni": sni,
-            "fp": "chrome",
-            "pbk": pbk,
-            "sid": sid,
-            "type": "tcp",
-        }
-    )
-    ws_query = urlencode(
-        {
-            "encryption": "none",
-            "security": "tls",
-            "sni": ws_host,
-            "fp": "chrome",
-            "type": "ws",
-            "host": ws_host,
-            "path": ws_path,
-        }
-    )
-    url_host = format_url_host(domain)
-    links: list[str] = []
-    for name in filtered_order:
-        links.append(f"vless://{users_map[name]}@{url_host}:{port}?{query}#{quote(remark_map[name])}")
-        if hy2_enabled and isinstance(hy2_map, dict) and hy2_map.get(name):
-            hy2_q = urlencode({"sni": domain, "alpn": "h3"})
-            links.append(
-                f"hysteria2://{quote(str(hy2_map[name]), safe='')}@{url_host}:{hy2_port}?{hy2_q}#{quote(remark_map[name] + ' [Hy2]')}"
-            )
-        if ws_enabled:
-            links.append(
-                f"vless://{users_map[name]}@{ws_url_host}:{ws_port}?{ws_query}#{quote(remark_map[name] + ' [WS]')}"
-            )
-        if anytls_enabled and isinstance(anytls_map, dict) and anytls_map.get(name):
-            at_q = urlencode({"sni": domain})
-            links.append(
-                f"anytls://{quote(str(anytls_map[name]), safe='')}@{url_host}:{anytls_port}?{at_q}#{quote(remark_map[name] + ' [AnyTLS]')}"
-            )
-        if tuic_enabled and isinstance(tuic_map, dict) and tuic_map.get(name):
-            tu_q = urlencode(
-                {
-                    "congestion_control": tuic_cc,
-                    "alpn": "h3",
-                    "sni": domain,
-                    "udp_relay_mode": "native",
-                }
-            )
-            links.append(
-                f"tuic://{users_map[name]}:{quote(str(tuic_map[name]), safe='')}@{url_host}:{tuic_port}?{tu_q}#{quote(remark_map[name] + ' [TUIC]')}"
-            )
-    plain_text = ("\n".join(links) + "\n") if links else ""
-    b64_text = (base64.b64encode(plain_text.encode("utf-8")).decode("ascii") + "\n") if plain_text else ""
-
-    share_links_path = target_dir / "share_links.txt"
-    sub_path = target_dir / "sub.txt"
-    sub_clash_path = target_dir / "sub_clash.yaml"
-    sub_singbox_path = target_dir / "sub_singbox.json"
-    write_secure_file_if_changed(share_links_path, plain_text)
-    write_secure_file_if_changed(sub_path, b64_text)
-    write_secure_file_if_changed(
-        sub_clash_path,
-        build_clash_yaml_subscription(
-            public_cfg,
-            settings,
-            regions,
-            include_auto=include_auto,
-            users_override=users_override,
-            hy2_users_override=hy2_users_override,
-            anytls_users_override=anytls_users_override,
-            tuic_users_override=tuic_users_override,
-        ),
-    )
-    write_secure_file_if_changed(
-        sub_singbox_path,
-        build_singbox_json_subscription(
-            public_cfg,
-            settings,
-            regions,
-            include_auto=include_auto,
-            users_override=users_override,
-            hy2_users_override=hy2_users_override,
-            anytls_users_override=anytls_users_override,
-            tuic_users_override=tuic_users_override,
-        ),
-    )
-    write_secure_file_if_changed(
-        target_dir / "sub_surge.conf",
-        build_surge_subscription(
-            public_cfg,
-            settings,
-            regions,
-            include_auto=include_auto,
-            users_override=users_override,
-            hy2_users_override=hy2_users_override,
-            anytls_users_override=anytls_users_override,
-            tuic_users_override=tuic_users_override,
-        ),
-    )
-    write_secure_file_if_changed(
-        target_dir / "sub_loon.conf",
-        build_loon_subscription(
-            public_cfg,
-            settings,
-            regions,
-            include_auto=include_auto,
-            users_override=users_override,
-            hy2_users_override=hy2_users_override,
-            anytls_users_override=anytls_users_override,
-            tuic_users_override=tuic_users_override,
-        ),
-    )
-    return sub_path, share_links_path, sub_clash_path, sub_singbox_path
+    tpl = str(settings.get("sub_rule_template") or "minimal").strip().lower()
+    return write_subscription_bundle_from_nodes(target_dir, nodes, rule_template=tpl)
 
 
 def _stat_sig(path: Path) -> tuple[int, int, int] | None:

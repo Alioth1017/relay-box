@@ -10,6 +10,7 @@ from app.builder import load_or_create_clash_api_secret
 from app.clash_client import close_connection as clash_close_connection
 from app.clash_client import extract_region_selectors, summarize_subscription_ips
 from app.clash_client import summarize_connections as clash_summarize_connections
+from app.federation import BearerFailureRateLimiter
 from app.health_guard import load_failover_state
 from app.prometheus_metrics import (
     load_or_create_metrics_token,
@@ -280,7 +281,7 @@ class TelemetryRoutesMixin:
                 )
             )
         clash_close_connection(c_port, c_secret, conn_id)
-        record_audit_event(self.state.data_dir, "connection_close", self.client_address[0], f"closed {conn_id}")
+        record_audit_event(self.state.data_dir, "connection_close", self._audit_actor(), f"closed {conn_id}")
         self._send_json(200, {"ok": True, "id": conn_id})
 
     def _is_metrics_enabled(self) -> bool:
@@ -296,15 +297,40 @@ class TelemetryRoutesMixin:
         if not self._is_metrics_enabled():
             self._send_json(404, {"error": "Metrics endpoint disabled"}, compress=False)
             return
-        auth_hdr = self.headers.get("Authorization", "")
-        if not verify_metrics_token(self.state.data_dir, auth_hdr):
+        limiter = getattr(self.state, "metrics_rate_limiter", None)
+        if limiter is None:
+            limiter = BearerFailureRateLimiter()
+            self.state.metrics_rate_limiter = limiter
+        client_ip_fn = getattr(self, "_effective_client_ip", None)
+        client_ip = client_ip_fn() if callable(client_ip_fn) else self.client_address[0]
+        blocked, retry_after = limiter.check(client_ip)
+        if blocked:
             self._send_json(
-                401,
-                {"error": "Unauthorized"},
-                extra_headers=[("WWW-Authenticate", "Bearer")],
+                429,
+                {"error": "Too many invalid bearer token attempts"},
+                extra_headers=[("Retry-After", str(retry_after))],
                 compress=False,
             )
             return
+        auth_hdr = self.headers.get("Authorization", "")
+        if not verify_metrics_token(self.state.data_dir, auth_hdr):
+            now_blocked, retry_after = limiter.record_failure(client_ip)
+            if now_blocked:
+                self._send_json(
+                    429,
+                    {"error": "Too many invalid bearer token attempts"},
+                    extra_headers=[("Retry-After", str(retry_after))],
+                    compress=False,
+                )
+            else:
+                self._send_json(
+                    401,
+                    {"error": "Unauthorized"},
+                    extra_headers=[("WWW-Authenticate", "Bearer")],
+                    compress=False,
+                )
+            return
+        limiter.reset(client_ip)
         clash_state = None
         sub_online_ips = None
         try:
@@ -343,5 +369,5 @@ class TelemetryRoutesMixin:
     def _handle_rotate_metrics_token(self) -> None:
         self._drain_optional_body()
         tok = rotate_metrics_token(self.state.data_dir)
-        record_audit_event(self.state.data_dir, "metrics_token_rotate", self.client_address[0], "Rotated /metrics bearer token")
+        record_audit_event(self.state.data_dir, "metrics_token_rotate", self._audit_actor(), "Rotated /metrics bearer token")
         self._send_json(200, {"ok": True, "token": tok}, compress=False)

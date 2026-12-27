@@ -244,8 +244,8 @@ class ManagedProcess:
                 pass
         self.proc = None
 
-    def restart(self) -> None:
-        self.stop()
+    def restart(self, timeout: float = 5.0) -> None:
+        self.stop(timeout=timeout)
         self.backoff_idx = 0
         self.next_start_at = 0.0
         self.start()
@@ -668,23 +668,13 @@ def main() -> int:
                 in_setup = bool(state["setup_mode"])
             if not in_setup:
                 try:
-                    from app.acme_manager import load_tls_state
-                    from app.backup_sync import maybe_run_scheduled_backup
+                    from app.backup_sync import build_backup_snapshot, maybe_run_scheduled_backup
 
-                    def _build_snapshot() -> dict[str, Any]:
-                        snap: dict[str, Any] = {"version": 1, "exported_at": _iso_now()}
-                        for k, fn in (
-                            ("settings", "settings.json"),
-                            ("auth", "auth.json"),
-                            ("public_inbound", "public_inbound.json"),
-                        ):
-                            p = data_dir / fn
-                            if p.is_file():
-                                snap[k] = json.loads(p.read_text(encoding="utf-8"))
-                        snap["tls_state"] = load_tls_state(data_dir)
-                        return snap
-
-                    res = maybe_run_scheduled_backup(data_dir, _build_snapshot, log_fn=logger.write)
+                    res = maybe_run_scheduled_backup(
+                        data_dir,
+                        lambda: build_backup_snapshot(data_dir),
+                        log_fn=logger.write,
+                    )
                     if res.get("action") == "failed":
                         dispatch_event_async(
                             data_dir,
@@ -695,6 +685,44 @@ def main() -> int:
                 except Exception as exc:
                     logger.write(f"[backup_sync] Loop error: {exc}")
             if stop_event.wait(timeout=1800.0):
+                return
+
+    def _get_sing_box_stop_timeout() -> float:
+        try:
+            if settings_path.is_file():
+                from app.settings import load_settings
+
+                if bool(load_settings(settings_path).get("tun_enabled", False)):
+                    return 10.0
+        except Exception:
+            pass
+        return 5.0
+
+    def _federation_loop() -> None:
+        fed_path = data_dir / "federation.json"
+        if stop_event.wait(timeout=30.0):
+            return
+        last_sync_mono = 0.0
+        while not stop_event.is_set():
+            sleep_sec = 60.0
+            try:
+                if fed_path.is_file():
+                    from app.federation import load_federation_config, sync_federation
+
+                    fed_cfg = load_federation_config(data_dir)
+                    if fed_cfg.get("enabled", False):
+                        interval_sec = max(300.0, float(fed_cfg.get("poll_interval_minutes", 15)) * 60.0)
+                        now_mono = time.monotonic()
+                        if last_sync_mono == 0.0 or (now_mono - last_sync_mono) >= interval_sec:
+                            res = sync_federation(data_dir, allow_empty=True)
+                            last_sync_mono = time.monotonic()
+                            logger.write(
+                                f"[federation] Sync complete: ok={res['ok']}, total_nodes={res['total_nodes']}, "
+                                f"peer_nodes={res['peer_nodes']}"
+                            )
+            except Exception as exc:
+                logger.write(f"[federation] Loop error: {exc}")
+            if stop_event.wait(timeout=sleep_sec):
                 return
 
     if admin_enabled:
@@ -714,6 +742,8 @@ def main() -> int:
     failover_thread.start()
     backup_sync_thread = threading.Thread(target=_backup_sync_loop, name="backup-sync-loop", daemon=True)
     backup_sync_thread.start()
+    federation_thread = threading.Thread(target=_federation_loop, name="federation-loop", daemon=True)
+    federation_thread.start()
 
     try:
         while not stop_event.is_set():
@@ -742,7 +772,7 @@ def main() -> int:
                         logger.write("[supervisor] Exiting Setup Mode; starting sing-box and sub_server")
                     else:
                         logger.write("[supervisor] Full reload requested; restarting sing-box and sub_server")
-                    sing_box_proc.restart()
+                    sing_box_proc.restart(timeout=_get_sing_box_stop_timeout())
                     sub_server_proc.restart()
                     _flush_state()
 
@@ -763,7 +793,7 @@ def main() -> int:
                         state["last_sync_at"] = _iso_now()
                         state["last_sync_ok"] = True
                         state["last_sync_error"] = ""
-                    sing_box_proc.restart()
+                    sing_box_proc.restart(timeout=_get_sing_box_stop_timeout())
                     _flush_state()
 
             if admin_enabled:
@@ -779,7 +809,7 @@ def main() -> int:
     finally:
         admin_server_proc.stop()
         sub_server_proc.stop()
-        sing_box_proc.stop()
+        sing_box_proc.stop(timeout=_get_sing_box_stop_timeout())
         for p in (pid_file, state_file):
             try:
                 p.unlink(missing_ok=True)

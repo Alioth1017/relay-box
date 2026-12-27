@@ -39,9 +39,12 @@ from app.settings import (
     DEFAULT_EXCLUDE_REGEX,
     DEFAULT_PROTOCOLS,
     MAX_REGEX_LENGTH,
+    check_tun_environment,
     default_settings_template,
+    get_admin_host,
     get_log_file,
     get_state_file,
+    is_public_admin_allowed_in_tun_mode,
     load_settings,
     normalize_protocol_name,
     validate_proxy_url,
@@ -241,6 +244,17 @@ class SettingsRoutesMixin:
                 except Exception:
                     pass
 
+        tun_env = check_tun_environment()
+        tun_enabled = (
+            bool(loaded_settings.get("tun_enabled", False))
+            if loaded_settings is not None
+            else False
+        )
+        tun_interface_name = (
+            str(loaded_settings.get("tun_interface_name") or "rb-tun0")
+            if loaded_settings is not None
+            else "rb-tun0"
+        )
         self._send_json(
             200,
             {
@@ -263,6 +277,10 @@ class SettingsRoutesMixin:
                 "sub_https": is_sub_https_active(self.state.data_dir),
                 "tls_auto_renew": bool(tls_state["auto_renew"]),
                 "tls_last_job_state": str(tls_state["last_job"].get("state") or "idle"),
+                "tun_capable": bool(tun_env["capable"]),
+                "tun_reason": str(tun_env["reason"]),
+                "tun_enabled": tun_enabled,
+                "tun_interface_name": tun_interface_name,
             },
         )
 
@@ -295,6 +313,32 @@ class SettingsRoutesMixin:
         body = self._read_json_body()
         raw_settings = body.get("settings") if isinstance(body.get("settings"), dict) else body
         validated = validate_settings_dict(raw_settings, source_label="settings payload")
+
+        if validated.get("tun_enabled", False):
+            if get_admin_host() == "0.0.0.0" and not is_public_admin_allowed_in_tun_mode():
+                self._send_json(
+                    400,
+                    {
+                        "error": self._msg(
+                            "TUN 模式禁止在 ADMIN_HOST=0.0.0.0 下启用（防止管理端暴露公网）。请设置 ADMIN_BIND_IP=127.0.0.1（推荐）或显式设置 ALLOW_PUBLIC_ADMIN_IN_TUN_MODE=true。",
+                            "Refusing to enable TUN mode with ADMIN_HOST=0.0.0.0 (would expose Web Admin on public interfaces). Set ADMIN_BIND_IP=127.0.0.1 (recommended) or explicitly set ALLOW_PUBLIC_ADMIN_IN_TUN_MODE=true.",
+                        )
+                    },
+                )
+                return
+            tun_env = check_tun_environment()
+            if not tun_env["capable"]:
+                reason = str(tun_env["reason"] or "TUN prerequisites not met")
+                self._send_json(
+                    400,
+                    {
+                        "error": self._msg(
+                            f"当前运行环境不支持 TUN 模式: {reason}",
+                            f"TUN mode is not supported in this runtime environment: {reason}",
+                        )
+                    },
+                )
+                return
 
         with self.state.mutation_guard():
             settings_path = self.state.data_dir / "settings.json"
@@ -539,6 +583,7 @@ class SettingsRoutesMixin:
                 timeout=int(settings.get("fetch_timeout_seconds", 15)),
                 user_agent=str(settings.get("fetch_user_agent", "v2rayN/7.0")),
                 proxy_url=str(settings.get("fetch_proxy") or ""),
+                allowed_file_root=self.state.data_dir,
             )
             write_secure_file(cache_path, raw_text)
         nodes = parse_subscription(raw_text)

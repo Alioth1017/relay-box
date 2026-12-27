@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Unified Multi-Format Subscription Exporter (`app/sub_exporter.py`)**: Extracted normalized 6-format generation (`v2rayn`, `shadowrocket`, `clash`, `singbox`, `surge`, `loon`) with deterministic tag deduplication, reserved-name avoidance (`auto`/`direct`/`block`/`proxy`/`reject`), and strict Surge/Loon INI delimiter/control-character sanitization.
+- **Encrypted Backup UI Restore & Legacy Compatibility (`app/backup_sync.py`, `app/routes/backup.py`)**: Added unified `build_backup_snapshot()` (`schema_version: 1` + `tls_prefs`), legacy scheduled backup (`version: 1` / `tls_state`) restoration that strips runtime `last_job` state, local `.enc.json` upload/decrypt/preview (`dry_run: true`) in **TLS & Logs**, in-process OpenSSL `libcrypto` EVP AES-256-CBC decryption (avoiding argv key exposure), HMAC-before-decrypt validation, and strict `10 MiB` / PBKDF2 `iter` bounds checks.
+- **Trusted Reverse-Proxy SSO Authentication (`app/admin_auth.py`, `app/admin_server.py`, `app/routes/auth.py`)**: Added fail-closed pure-env SSO (`ADMIN_TRUSTED_PROXIES`, `ADMIN_SSO_USER_HEADER`, `ADMIN_SSO_ALLOWED_USERS`, `ADMIN_SSO_TRUST_PROTO`, `ADMIN_SSO_DISABLE_PASSWORD_LOGIN`) with IPv4-mapped IPv6 normalization, `/0` rejection, header-smuggling guards (`403`), unified `_is_effective_https()` handling for `Origin`/`Secure`/HSTS, real-IP `X-Forwarded-For` extraction, instant per-request SSO revocation, logout loop prevention (`relay_sso_logged_out`), and `POST /api/sso/login`.
+- **Lightweight Multi-Node Federation Hub (`app/federation.py`, `app/routes/federation.py`, `app/web/js/federation.mjs`)**: Added read-only multi-peer aggregation with isolated `data/federation/` bundles, opt-in Bearer-authenticated & rate-limited `GET /fed-status` on `sub_server` (plus compatibility with `v1.2.0` Prometheus `/metrics`), pinned-IP SSRF-safe HTTP fetching with zero redirects, self-loop blocking (`X-Relay-Box-Federation: 1`), node sanitization/quotas, immediate cache purge on `401`/`403`/`404`, 24h cache fallback on timeout/`5xx`, Dashboard fleet panel, and Export federation controls.
+- **Opt-In Linux Transparent Gateway / TUN Mode (`docker-compose.tun.yml`)**: Added isolated Linux-only Compose deployment (`network_mode: host`, `cap_drop: [ALL]`, `cap_add: [NET_ADMIN]`, `/dev/net/tun`, pinned `ADMIN_HOST`, no `ports:`/`sysctls:`), 3-gate `check_tun_environment()`, fail-closed validation (`dns_mode=custom`, reserved `tun` tag, safe iface/CIDR rules, `ADMIN_HOST=0.0.0.0` guard), `in-tun`-scoped `hijack-dns`, `route_rules` inheritance when `tun_outbound="auto"`, 10s graceful `sing-box` shutdown, `doctor` Step 7, and collapsible UI panel (`#tun-disclosure`).
+
+### Security
+- Expanded `SENSITIVE_DATA_FILES`/`DIRS` in `app/fetcher.py` (`federation.json`, `backup_sync.json`, `totp.json`, `metrics_token.json`, `failover_state.json`, `history/`), enforced `allowed_file_root` in `GET /api/regions/<tag>/nodes`, redacted `/portal/<token>` in `redact_sensitive_text()`, and isolated `/portal/` subscription links from spoofed `Host` headers.
+- Added bounded per-IP Bearer failure rate limiting (`429`) to `/fed-status` and `/metrics`, plus incremental `mypy` static type checks in `pyproject.toml` and `.github/workflows/ci.yml`.
+
 ## [v1.2.0] - 2026-12-28
 
 ### Added

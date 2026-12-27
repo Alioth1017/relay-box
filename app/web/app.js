@@ -30,6 +30,12 @@ import {
   renderTelemetry,
 } from "./js/dashboard.mjs";
 import { bindExportEvents, loadExport, renderCustomSubscriptions, renderExport } from "./js/export.mjs";
+import {
+  bindFederationEvents,
+  loadFederation,
+  renderFederation,
+  renderFederationFormat,
+} from "./js/federation.mjs";
 import { bindHistoryEvents, loadSettingsHistory } from "./js/history.mjs";
 import {
   bindRegionsAndGlobalEvents,
@@ -39,6 +45,7 @@ import {
   renderExitNodes,
   renderRegions,
   renderRouteRules,
+  renderTunCapability,
 } from "./js/regions.mjs";
 import {
   bindTlsAndOpsEvents,
@@ -100,10 +107,13 @@ function applyLanguage(lang) {
   applyTheme(state.themePref);
 
   if (state.lastStatus) renderStatus(state.lastStatus);
+  else renderTunCapability(null);
   if (state.lastDoctor) renderDoctorResults(state.lastDoctor);
   if (state.settings) renderRegions();
   renderAuthUsers();
+  applyPasswordSourceUi();
   if (state.exportData) renderExport(state.exportData);
+  if (state.lastFederation) renderFederation(state.lastFederation);
   if (state.lastTls) renderTls(state.lastTls);
   if (state.lastTelemetry) renderTelemetry(state.lastTelemetry);
   if (state.lastNotifications) renderNotifications(state.lastNotifications);
@@ -151,6 +161,7 @@ function switchTab(tab, { updateHash = true } = {}) {
   if (tab === "dashboard") {
     loadStatus();
     loadTelemetry();
+    loadFederation({ silent: true });
   } else if (tab === "regions") {
     if (!state.loaded.settings) loadSettings();
   } else if (tab === "global") {
@@ -160,6 +171,7 @@ function switchTab(tab, { updateHash = true } = {}) {
   } else if (tab === "export") {
     loadExport();
     loadTelemetry();
+    loadFederation({ silent: true });
   }
   if (tab === "tls") {
     loadTls();
@@ -297,6 +309,31 @@ function bindShellEvents() {
     }
   });
 
+  // SSO Login button
+  $("#btn-sso-login")?.addEventListener("click", async () => {
+    const btn = $("#btn-sso-login");
+    const box = $("#login-api-error");
+    if (box) box.hidden = true;
+    setBtnLoading(btn, true, t("btn.checking"));
+    try {
+      const res = await api("/api/sso/login", { method: "POST" });
+      state.csrfToken = res.csrf_token || "";
+      state.setupMode = !!res.setup_mode;
+      state.authMode = res.auth_mode || "sso";
+      state.ssoUser = res.sso_user || state.ssoUser;
+      state.ssoLoggedOut = false;
+      applyPasswordSourceUi();
+      await showApp();
+    } catch (err) {
+      if (box) {
+        box.textContent = err.message;
+        box.hidden = false;
+      }
+    } finally {
+      setBtnLoading(btn, false);
+    }
+  });
+
   // Logout
   $("#btn-logout").addEventListener("click", async () => {
     try {
@@ -305,7 +342,21 @@ function bindShellEvents() {
       /* ignore */
     }
     state.csrfToken = "";
-    showLogin(state.setupMode);
+    state.authMode = "local";
+    try {
+      const me = await api("/api/me");
+      state.setupMode = !!me.setup_mode;
+      state.passwordSource = me.password_source || "file";
+      state.ssoEnabled = !!me.sso_enabled;
+      state.ssoAvailable = !!me.sso_available;
+      state.ssoUser = me.sso_user || "";
+      state.ssoLoggedOut = !!me.sso_logged_out;
+      state.passwordLoginEnabled = me.password_login_enabled !== false;
+      applyPasswordSourceUi();
+      showLogin(state.setupMode, Number(me.retry_after || 0));
+    } catch {
+      showLogin(state.setupMode);
+    }
   });
 }
 
@@ -328,6 +379,10 @@ registerHooks({
   loadBackupSyncConfig,
   loadMetricsConfig,
   loadSettingsHistory,
+  loadFederation,
+  renderFederationFormat,
+  renderFederationI18n: renderFederation,
+  renderTunCapability,
   renderCustomSubscriptions,
   renderExport,
   showLogin,
@@ -338,6 +393,7 @@ function bindEvents() {
   bindDashboardEvents();
   bindRegionsAndGlobalEvents();
   bindExportEvents();
+  bindFederationEvents();
   bindTlsAndOpsEvents();
   bindHistoryEvents();
   bindVersionEvents();
@@ -350,6 +406,12 @@ async function init() {
     const me = await api("/api/me");
     state.setupMode = !!me.setup_mode;
     state.passwordSource = me.password_source || "file";
+    state.authMode = me.auth_mode || "local";
+    state.ssoEnabled = !!me.sso_enabled;
+    state.ssoAvailable = !!me.sso_available;
+    state.ssoUser = me.sso_user || "";
+    state.ssoLoggedOut = !!me.sso_logged_out;
+    state.passwordLoginEnabled = me.password_login_enabled !== false;
     applyPasswordSourceUi();
     if (me.authenticated) {
       state.csrfToken = me.csrf_token || "";

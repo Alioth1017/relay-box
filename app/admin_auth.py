@@ -6,18 +6,48 @@ import base64
 import contextlib
 import hashlib
 import hmac
+import ipaddress
 import json
 import math
 import os
+import re
 import secrets
 import string
+import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from app.builder import write_secure_file
+
+IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
+IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
+
+SSO_LOGGED_OUT_COOKIE_NAME = "relay_sso_logged_out"
+SSO_USER_HEADER_RE = re.compile(r"^[A-Za-z0-9-]+$")
+_FORBIDDEN_SSO_HEADERS = frozenset(
+    {
+        "host",
+        "cookie",
+        "content-length",
+        "transfer-encoding",
+        "x-forwarded-for",
+        "x-forwarded-proto",
+        "x-csrf-token",
+        "origin",
+        "referer",
+    }
+)
+_DOCKER_BRIDGE_NETS = (
+    ipaddress.ip_network("172.17.0.0/16"),
+    ipaddress.ip_network("172.18.0.0/16"),
+)
+_CF_ACCESS_EMAIL_HEADER = "cf-access-authenticated-user-email"
+_TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
+_FALSE_VALUES = frozenset({"0", "false", "no", "off"})
 
 ADMIN_FILE = "admin.json"
 ADMIN_PASSWORD_FILE = "admin_password.txt"
@@ -170,11 +200,302 @@ def change_admin_password(
     return new_session_secret
 
 
-def issue_session(session_secret: str, ttl_seconds: int = SESSION_TTL_SECONDS) -> tuple[str, str]:
+def _emit_sso_warning(message: str, *, log_warnings: bool) -> None:
+    if log_warnings:
+        sys.stderr.write(f"[admin] WARNING: {message}\n")
+        sys.stderr.flush()
+
+
+def _parse_env_bool(raw: str | None, *, default: bool) -> bool:
+    if raw is None:
+        return default
+    val = str(raw).strip().lower()
+    if not val:
+        return default
+    if val in _TRUE_VALUES:
+        return True
+    if val in _FALSE_VALUES:
+        return False
+    return default
+
+
+def parse_normalized_ip(addr: str) -> IPAddress | None:
+    """Parse an IP literal and normalize IPv4-mapped IPv6 addresses (e.g. ::ffff:10.0.0.5 -> 10.0.0.5)."""
+    raw = str(addr or "").strip()
+    if not raw or any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in raw):
+        return None
+    if raw.startswith("[") and raw.endswith("]"):
+        raw = raw[1:-1]
+    raw = raw.split("%", 1)[0]
+    try:
+        ip_obj = ipaddress.ip_address(raw)
+    except ValueError:
+        return None
+    mapped = getattr(ip_obj, "ipv4_mapped", None)
+    return mapped if mapped is not None else ip_obj
+
+
+def normalize_ip_str(addr: str) -> str:
+    """Return canonical normalized IP string, falling back to stripped input when unparseable."""
+    ip_obj = parse_normalized_ip(addr)
+    return str(ip_obj) if ip_obj is not None else str(addr or "").strip()
+
+
+def _normalize_network(net: IPNetwork) -> IPNetwork:
+    if isinstance(net, ipaddress.IPv6Network) and net.network_address.ipv4_mapped is not None and net.prefixlen >= 96:
+        return ipaddress.IPv4Network((net.network_address.ipv4_mapped, net.prefixlen - 96), strict=False)
+    return net
+
+
+def parse_trusted_proxies(
+    raw: str,
+    *,
+    log_warnings: bool = False,
+) -> tuple[IPNetwork, ...]:
+    """Parse ADMIN_TRUSTED_PROXIES CIDR/IP list, rejecting /0 networks and warning on overly broad ranges."""
+    entries: list[IPNetwork] = []
+    if not raw:
+        return ()
+    for item in str(raw).split(","):
+        token = item.strip()
+        if not token:
+            continue
+        try:
+            net = _normalize_network(ipaddress.ip_network(token, strict=False))
+        except ValueError:
+            _emit_sso_warning(
+                f"Ignoring invalid CIDR/IP in ADMIN_TRUSTED_PROXIES: {token!r}",
+                log_warnings=log_warnings,
+            )
+            continue
+        if net.prefixlen == 0:
+            _emit_sso_warning(
+                f"Rejecting overly permissive /0 network in ADMIN_TRUSTED_PROXIES: {token!r} (fail-closed)",
+                log_warnings=log_warnings,
+            )
+            continue
+        if isinstance(net, ipaddress.IPv4Network):
+            if net.prefixlen <= 16:
+                _emit_sso_warning(
+                    f"Broad IPv4 CIDR in ADMIN_TRUSTED_PROXIES ({net}); restrict to the exact proxy IP or a narrow subnet",
+                    log_warnings=log_warnings,
+                )
+            for bridge in _DOCKER_BRIDGE_NETS:
+                if net.overlaps(bridge):
+                    _emit_sso_warning(
+                        f"ADMIN_TRUSTED_PROXIES entry {net} overlaps common Docker bridge subnet {bridge}; "
+                        "any container on that bridge could spoof SSO headers",
+                        log_warnings=log_warnings,
+                    )
+        elif isinstance(net, ipaddress.IPv6Network) and net.prefixlen <= 48:
+            _emit_sso_warning(
+                f"Broad IPv6 CIDR in ADMIN_TRUSTED_PROXIES ({net}); restrict to the exact proxy IP or a narrow subnet",
+                log_warnings=log_warnings,
+            )
+        if net not in entries:
+            entries.append(net)
+    return tuple(entries)
+
+
+def is_ip_obj_trusted(ip_obj: IPAddress, trusted_proxies: tuple[IPNetwork, ...]) -> bool:
+    return any(ip_obj.version == net.version and ip_obj in net for net in trusted_proxies)
+
+
+def is_ip_trusted(addr: str, trusted_proxies: tuple[IPNetwork, ...]) -> bool:
+    """Return True iff addr normalizes to an IP strictly inside trusted_proxies."""
+    if not trusted_proxies:
+        return False
+    ip_obj = parse_normalized_ip(addr)
+    if ip_obj is None:
+        return False
+    return is_ip_obj_trusted(ip_obj, trusted_proxies)
+
+
+@dataclass(frozen=True)
+class SSOConfig:
+    """Pure environment-variable configuration for trusted reverse-proxy SSO.
+
+    NOTE: `Cf-Access-Authenticated-User-Email` is ONLY safe behind a private
+    `cloudflared` tunnel IP, never Cloudflare public edge IP ranges.
+    """
+
+    trusted_proxies: tuple[IPNetwork, ...] = ()
+    user_header: str = ""
+    allowed_users: frozenset[str] = frozenset()
+    trust_proto: bool = True
+    disable_password_login: bool = False
+    enabled: bool = False
+
+
+def load_sso_config(
+    env: Mapping[str, str] | None = None,
+    *,
+    log_warnings: bool = False,
+) -> SSOConfig:
+    """Load and validate trusted reverse-proxy SSO settings purely from environment variables.
+
+    Fail-closed gate: SSO activates ONLY when ADMIN_TRUSTED_PROXIES,
+    ADMIN_SSO_USER_HEADER, and ADMIN_SSO_ALLOWED_USERS are all valid and non-empty.
+    Note: `Cf-Access-Authenticated-User-Email` is only safe behind a private
+    `cloudflared` tunnel IP, never Cloudflare public edge IP ranges.
+    """
+    source = os.environ if env is None else env
+    raw_proxies = str(source.get("ADMIN_TRUSTED_PROXIES") or "").strip()
+    raw_header = str(source.get("ADMIN_SSO_USER_HEADER") or "").strip()
+    raw_users = str(source.get("ADMIN_SSO_ALLOWED_USERS") or "").strip()
+    trust_proto = _parse_env_bool(source.get("ADMIN_SSO_TRUST_PROTO"), default=True)
+    disable_pw = _parse_env_bool(source.get("ADMIN_SSO_DISABLE_PASSWORD_LOGIN"), default=False)
+
+    trusted_proxies = parse_trusted_proxies(raw_proxies, log_warnings=log_warnings)
+
+    user_header = ""
+    if raw_header:
+        if (
+            not SSO_USER_HEADER_RE.match(raw_header)
+            or raw_header.lower() in _FORBIDDEN_SSO_HEADERS
+        ):
+            _emit_sso_warning(
+                f"Invalid ADMIN_SSO_USER_HEADER {raw_header!r}; SSO disabled (fail-closed)",
+                log_warnings=log_warnings,
+            )
+        else:
+            user_header = raw_header
+            if user_header.lower() == _CF_ACCESS_EMAIL_HEADER:
+                _emit_sso_warning(
+                    "Cf-Access-Authenticated-User-Email is ONLY safe behind a private cloudflared tunnel IP; "
+                    "NEVER add Cloudflare public edge IP ranges to ADMIN_TRUSTED_PROXIES",
+                    log_warnings=log_warnings,
+                )
+
+    allowed_set: set[str] = set()
+    if raw_users:
+        for item in raw_users.split(","):
+            entry = item.strip()
+            if not entry:
+                continue
+            if len(entry) > 256 or any(ch in entry for ch in ("\r", "\n", "\x00")):
+                _emit_sso_warning(
+                    f"Ignoring invalid entry in ADMIN_SSO_ALLOWED_USERS: {entry!r}",
+                    log_warnings=log_warnings,
+                )
+                continue
+            allowed_set.add(entry.lower())
+    allowed_users = frozenset(allowed_set)
+
+    enabled = bool(trusted_proxies and user_header and allowed_users)
+
+    sso_attempted = bool(raw_header or raw_users or disable_pw)
+    if not enabled and sso_attempted:
+        missing: list[str] = []
+        if not trusted_proxies:
+            missing.append("ADMIN_TRUSTED_PROXIES")
+        if not user_header:
+            missing.append("ADMIN_SSO_USER_HEADER")
+        if not allowed_users:
+            missing.append("ADMIN_SSO_ALLOWED_USERS")
+        _emit_sso_warning(
+            f"SSO configuration incomplete/invalid (missing or invalid: {', '.join(missing)}); "
+            "failing closed to local password mode",
+            log_warnings=log_warnings,
+        )
+
+    return SSOConfig(
+        trusted_proxies=trusted_proxies,
+        user_header=user_header,
+        allowed_users=allowed_users,
+        trust_proto=trust_proto,
+        disable_password_login=disable_pw,
+        enabled=enabled,
+    )
+
+
+def _has_header_smuggling_chars(value: str) -> bool:
+    return any(ch in value for ch in (",", "\r", "\n", "\x00")) or any(
+        ord(ch) < 32 or ord(ch) == 127 for ch in value
+    )
+
+
+def parse_sso_user_header(headers: Any, header_name: str) -> tuple[str | None, bool]:
+    """Read an SSO identity header via get_all(); returns (value, is_smuggled)."""
+    if not header_name or headers is None:
+        return None, False
+    values = headers.get_all(header_name)
+    if not values:
+        return None, False
+    if len(values) > 1:
+        return None, True
+    raw = str(values[0])
+    if _has_header_smuggling_chars(raw):
+        return None, True
+    cleaned = raw.strip()
+    if not cleaned:
+        return None, False
+    if len(cleaned) > 256:
+        return None, True
+    return cleaned, False
+
+
+def parse_forwarded_proto(headers: Any) -> tuple[str | None, bool]:
+    """Read X-Forwarded-Proto via get_all(); returns ('http'|'https'|None, is_smuggled)."""
+    if headers is None:
+        return None, False
+    values = headers.get_all("X-Forwarded-Proto")
+    if not values:
+        return None, False
+    if len(values) > 1:
+        return None, True
+    raw = str(values[0])
+    if _has_header_smuggling_chars(raw):
+        return None, True
+    proto = raw.strip().lower()
+    if proto not in {"http", "https"}:
+        return None, True
+    return proto, False
+
+
+def extract_client_ip(
+    peer_ip: str,
+    headers: Any,
+    trusted_proxies: tuple[IPNetwork, ...],
+) -> str:
+    """Resolve effective client IP from X-Forwarded-For (right-to-left) when peer is a trusted proxy."""
+    norm_peer = normalize_ip_str(peer_ip)
+    if not trusted_proxies or not is_ip_trusted(peer_ip, trusted_proxies) or headers is None:
+        return norm_peer
+    xff_values = headers.get_all("X-Forwarded-For")
+    if not xff_values:
+        return norm_peer
+    parts = [part.strip() for raw in xff_values for part in str(raw).split(",") if part.strip()]
+    for part in reversed(parts):
+        ip_obj = parse_normalized_ip(part)
+        if ip_obj is None:
+            return norm_peer
+        if is_ip_obj_trusted(ip_obj, trusted_proxies):
+            continue
+        return str(ip_obj)
+    return norm_peer
+
+
+def issue_session(
+    session_secret: str,
+    ttl_seconds: int = SESSION_TTL_SECONDS,
+    *,
+    auth_method: str = "password",
+    subject: str = "",
+) -> tuple[str, str]:
     """Return (cookie_value, csrf_token) signed with HMAC-SHA256."""
+    norm_auth = "sso" if auth_method == "sso" else "password"
     exp = int(time.time()) + ttl_seconds
     csrf_token = secrets.token_urlsafe(24)
-    payload_dict = {"exp": exp, "csrf": csrf_token, "nonce": secrets.token_hex(8)}
+    payload_dict: dict[str, Any] = {
+        "exp": exp,
+        "csrf": csrf_token,
+        "nonce": secrets.token_hex(8),
+        "auth": norm_auth,
+    }
+    clean_sub = str(subject or "").strip()
+    if clean_sub:
+        payload_dict["sub"] = clean_sub
     payload_b64 = base64.urlsafe_b64encode(
         json.dumps(payload_dict, separators=(",", ":")).encode("utf-8")
     ).decode("ascii").rstrip("=")
@@ -191,8 +512,8 @@ def hash_session_token(cookie_value: str) -> str:
     return hashlib.sha256(cookie_value.encode("utf-8")).hexdigest()
 
 
-def verify_session(session_secret: str, cookie_value: str) -> str | None:
-    """Validate signed session cookie; return expected CSRF token or None if invalid/expired."""
+def verify_session_claims(session_secret: str, cookie_value: str) -> dict[str, Any] | None:
+    """Validate signed session cookie; return {'csrf', 'auth', 'sub', 'exp'} or None."""
     if not cookie_value or "." not in cookie_value:
         return None
     parts = cookie_value.split(".")
@@ -211,11 +532,26 @@ def verify_session(session_secret: str, cookie_value: str) -> str | None:
         payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
         exp = int(payload["exp"])
         csrf = str(payload["csrf"])
+        raw_auth = payload.get("auth", "password")
+        raw_sub = payload.get("sub", "")
     except Exception:
         return None
     if exp < int(time.time()) or not csrf:
         return None
-    return csrf
+    if not isinstance(raw_auth, str) or raw_auth not in {"password", "sso"}:
+        return None
+    if not isinstance(raw_sub, str):
+        return None
+    sub = raw_sub.strip()
+    if raw_auth == "sso" and not sub:
+        return None
+    return {"csrf": csrf, "auth": raw_auth, "sub": sub, "exp": exp}
+
+
+def verify_session(session_secret: str, cookie_value: str) -> str | None:
+    """Validate signed session cookie; return expected CSRF token or None if invalid/expired."""
+    claims = verify_session_claims(session_secret, cookie_value)
+    return str(claims["csrf"]) if claims is not None else None
 
 
 def clear_admin_lockout(data_dir: Path) -> bool:
