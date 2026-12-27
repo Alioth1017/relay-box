@@ -1,0 +1,1128 @@
+import {
+  ALL_PROTOCOLS,
+  DEFAULT_EXCLUDE_REGEX,
+  $,
+  $$,
+  api,
+  confirmAction,
+  escapeHtml,
+  escapeRegexLiteral,
+  hooks,
+  isPlaceholderOrLoopback,
+  randomPassword,
+  runDeduped,
+  setBtnLoading,
+  setGlobalDirty,
+  showToast,
+  state,
+  t,
+} from "./core.mjs";
+import { loadStatus } from "./dashboard.mjs";
+
+function loadSettings() {
+  return runDeduped("settings", async () => {
+    try {
+      const data = await api("/api/settings");
+      state.settings = structuredClone(data.settings);
+      state.builtinRuleSets = Array.isArray(data.builtin_rule_sets) ? data.builtin_rule_sets : [];
+      state.loaded.settings = true;
+      state.originalPorts = {
+        public_vless_port: state.settings.public_vless_port,
+        sub_port: state.settings.sub_port,
+        lan_auto_port: state.settings.lan_auto_port,
+      };
+      state.regionsDirty = false;
+      setGlobalDirty(false);
+      $("#regions-sticky-bar").hidden = true;
+      $("#regions-save-error").hidden = true;
+      $("#global-save-error").hidden = true;
+      renderRegions();
+      populateGlobalForm();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+}
+
+function markRegionsDirty() {
+  state.regionsDirty = true;
+  $("#regions-sticky-bar").hidden = false;
+}
+
+function nextFreeLanPort() {
+  const used = new Set([
+    Number(state.settings?.lan_auto_port || 20810),
+    Number(state.settings?.public_vless_port || 20820),
+    Number(state.settings?.sub_port || 20880),
+    ...(state.settings?.regions || []).map((r) => Number(r.lan_port)),
+  ]);
+  let candidate = Number(state.settings?.lan_auto_port || 20810) + 1;
+  while (used.has(candidate) && candidate < 65535) candidate++;
+  return candidate;
+}
+
+function renderRegions() {
+  const list = $("#regions-list");
+  const regions = state.settings?.regions || [];
+  const openAdvanced = new Set(
+    $$(".region-card", list)
+      .filter((card) => card.querySelector("details.advanced-box")?.open)
+      .map((card) => Number(card.dataset.idx))
+  );
+  if (!regions.length) {
+    list.innerHTML = `<div class="panel"><p class="muted">${escapeHtml(t("regions.empty"))}</p></div>`;
+    return;
+  }
+
+  list.innerHTML = regions
+    .map((r, idx) => {
+      const protos = Array.isArray(r.protocols) && r.protocols.length ? r.protocols : [...ALL_PROTOCOLS];
+      const orderedProtos = [
+        ...protos.filter((p) => ALL_PROTOCOLS.includes(p)),
+        ...ALL_PROTOCOLS.filter((p) => !protos.includes(p)),
+      ];
+      const protoChips = orderedProtos.map((p) => {
+        const activeIdx = protos.indexOf(p);
+        const enabled = activeIdx !== -1;
+        return `
+          <span class="proto-chip">
+            <label style="display:inline-flex;align-items:center;gap:0.25rem;font-weight:500;cursor:pointer;">
+              <input type="checkbox" data-action="toggle-proto" data-idx="${idx}" data-proto="${p}" ${enabled ? "checked" : ""}>
+              <span>${enabled ? `${activeIdx + 1}.` : ""}${p}</span>
+            </label>
+            ${enabled && activeIdx > 0 ? `<button type="button" data-action="move-proto" data-idx="${idx}" data-proto="${p}" data-dir="-1" title="${escapeHtml(t("regions.proto_up"))}">↑</button>` : ""}
+            ${enabled && activeIdx < protos.length - 1 ? `<button type="button" data-action="move-proto" data-idx="${idx}" data-proto="${p}" data-dir="1" title="${escapeHtml(t("regions.proto_down"))}">↓</button>` : ""}
+          </span>`;
+      }).join("");
+
+      const isEnabled = r.enabled !== false;
+      const protosSummary = protos.slice(0, 3).join(" > ") + (protos.length > 3 ? " …" : "");
+      return `
+      <article class="region-card${isEnabled ? "" : " is-paused"}" data-idx="${idx}">
+        <div class="region-card-head">
+          <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+            <span class="region-card-index mono">#${idx + 1}</span>
+            <strong class="region-card-title">${escapeHtml(r.remark || r.tag || t("regions.new_name"))}</strong>
+            <span class="muted mono region-card-port">:${escapeHtml(r.lan_port)}</span>
+            ${isEnabled ? "" : `<span class="badge badge-warn">${escapeHtml(t("regions.paused_badge"))}</span>`}
+          </div>
+          <div class="head-actions">
+            <button type="button" class="btn btn-ghost btn-sm" data-action="toggle-enabled" data-idx="${idx}">${escapeHtml(t(isEnabled ? "regions.pause" : "regions.resume"))}</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="preview" data-idx="${idx}">${escapeHtml(t("regions.preview"))}</button>
+            <button type="button" class="btn btn-danger-outline btn-sm" data-action="delete" data-idx="${idx}">${escapeHtml(t("regions.delete"))}</button>
+          </div>
+        </div>
+
+        <div class="field" style="margin-bottom:0.85rem;">
+          <label>${escapeHtml(t("regions.field_sub_url"))}</label>
+          <div class="input-group">
+            <input type="password" class="mono" data-field="sub_url" data-idx="${idx}" value="${escapeHtml(r.sub_url || "")}" placeholder="${escapeHtml(t("regions.field_sub_url_placeholder"))}">
+            <button type="button" class="btn btn-ghost btn-sm" data-action="toggle-secret" data-idx="${idx}">${escapeHtml(t("regions.show"))}</button>
+          </div>
+        </div>
+
+        <div class="region-card-grid">
+          <div class="field">
+            <label>${escapeHtml(t("regions.field_tag"))}</label>
+            <input type="text" class="mono" data-field="tag" data-idx="${idx}" value="${escapeHtml(r.tag)}" placeholder="seattle">
+          </div>
+          <div class="field">
+            <label>${escapeHtml(t("regions.field_remark"))}</label>
+            <input type="text" data-field="remark" data-idx="${idx}" value="${escapeHtml(r.remark)}" placeholder="${escapeHtml(t("regions.field_remark_placeholder"))}">
+          </div>
+          <div class="field">
+            <label>${escapeHtml(t("regions.field_lan_port"))}</label>
+            <input type="number" min="1" max="65535" class="mono" data-field="lan_port" data-idx="${idx}" value="${escapeHtml(r.lan_port)}">
+          </div>
+        </div>
+
+        <details class="advanced-box"${openAdvanced.has(idx) ? " open" : ""}>
+          <summary>${escapeHtml(t("regions.advanced_summary", { protos: protosSummary }))}</summary>
+          <div class="field" style="margin-top:0.65rem;">
+            <label>${escapeHtml(t("regions.proto_priority"))}</label>
+            <div class="proto-list">${protoChips}</div>
+          </div>
+          <div class="form-grid" style="margin-top:0.65rem;">
+            <div class="field">
+              <label>${escapeHtml(t("regions.field_node_regex"))}</label>
+              <input type="text" class="mono" data-field="node_regex" data-idx="${idx}" value="${escapeHtml(r.node_regex || "")}" placeholder="${escapeHtml(t("regions.field_node_regex_placeholder"))}">
+            </div>
+            <div class="field">
+              <label>${escapeHtml(t("regions.field_exclude_regex"))}</label>
+              <input type="text" class="mono" data-field="exclude_regex" data-idx="${idx}" value="${escapeHtml(r.exclude_regex ?? DEFAULT_EXCLUDE_REGEX)}">
+            </div>
+            <div class="field">
+              <label>${escapeHtml(t("regions.field_top_n"))}</label>
+              <input type="number" min="1" max="5" class="mono" data-field="top_n" data-idx="${idx}" value="${escapeHtml(r.top_n ?? 1)}">
+              <span class="hint">${escapeHtml(t("regions.field_top_n_hint"))}</span>
+            </div>
+            <div class="field">
+              <label>${escapeHtml(t("regions.field_detour_exit"))}</label>
+              <select data-field="detour_exit" data-idx="${idx}">
+                <option value="">${escapeHtml(t("regions.detour_none"))}</option>
+                ${(state.settings?.exit_nodes || []).map((ex) => `<option value="${escapeHtml(ex.id)}"${r.detour_exit === ex.id ? " selected" : ""}>${escapeHtml(ex.remark || ex.id)} (${escapeHtml(ex.id)})</option>`).join("")}
+              </select>
+            </div>
+          </div>
+        </details>
+      </article>`;
+    })
+    .join("");
+}
+
+function populateGlobalForm() {
+  const s = state.settings;
+  if (!s) return;
+  let domainVal = s.domain || "";
+  const setupHostPanel = $("#regions-setup-host-panel");
+  setupHostPanel.hidden = !state.setupMode;
+  if (state.setupMode && domainVal === "relay.example.com") {
+    const host = String(location.hostname || "").trim();
+    domainVal = !isPlaceholderOrLoopback(host) ? host : "";
+  }
+  $("#g-domain").value = domainVal;
+  $("#setup-domain").value = domainVal;
+  $("#g-sni").value = s.sni || "";
+  $("#g-vless-port").value = s.public_vless_port;
+  $("#g-sub-port").value = s.sub_port;
+  $("#g-auto-port").value = s.lan_auto_port;
+  $("#g-auto-remark").value = s.lan_auto_remark || "";
+  $("#g-acme-email").value = s.acme_email || "";
+  $("#g-lan-listen").value = s.lan_listen || "0.0.0.0";
+  $("#g-sync-interval").value = s.sync_interval_minutes ?? 60;
+  $("#g-fetch-timeout").value = s.fetch_timeout_seconds ?? 15;
+  $("#g-fetch-ua").value = s.fetch_user_agent || "v2rayN/7.0";
+  $("#g-fetch-proxy").value = s.fetch_proxy || "";
+  $("#g-default-sub-url").value = s.default_sub_url || "";
+  $("#g-sub-rule-template").value = s.sub_rule_template === "cn_direct" ? "cn_direct" : "minimal";
+  $("#g-clash-api-port").value = s.clash_api_port ?? 20891;
+  $("#g-hy2-enabled").checked = Boolean(s.public_hy2_enabled);
+  $("#g-hy2-port").value = s.public_hy2_port ?? 20821;
+  $("#g-hy2-up").value = s.public_hy2_up_mbps ?? 100;
+  $("#g-hy2-down").value = s.public_hy2_down_mbps ?? 100;
+  $("#g-hy2-masquerade").value = s.public_hy2_masquerade || "";
+  $("#g-ws-enabled").checked = Boolean(s.public_ws_enabled);
+  $("#g-ws-mode").value = s.public_ws_mode === "reverse_proxy" ? "reverse_proxy" : "tls";
+  $("#g-ws-port").value = s.public_ws_port ?? 20822;
+  $("#g-ws-path").value = s.public_ws_path || "/ws";
+  $("#g-ws-host").value = s.public_ws_host || "";
+  $("#g-ws-public-port").value = s.public_ws_public_port ?? 443;
+  const wsPubPortField = $("#g-ws-pub-port-field");
+  if (wsPubPortField) wsPubPortField.hidden = $("#g-ws-mode").value !== "reverse_proxy";
+  $("#g-failover-enabled").checked = Boolean(s.failover_enabled);
+  $("#g-failover-interval").value = s.failover_interval_seconds ?? 60;
+  $("#g-failover-threshold").value = s.failover_threshold ?? 3;
+  $("#g-failover-timeout").value = s.failover_timeout_ms ?? 5000;
+  $("#g-metrics-enabled").checked = Boolean(s.metrics_enabled);
+  $("#g-portal-enabled").checked = Boolean(s.portal_enabled);
+  $("#g-default-exclude").value = s.default_exclude_regex ?? DEFAULT_EXCLUDE_REGEX;
+  renderExitNodes();
+  renderRouteRules();
+  renderRuleSets();
+  hooks.loadTotpStatus();
+  hooks.loadMetricsConfig();
+  hooks.loadBackupSyncConfig();
+  $("#global-port-warn").hidden = true;
+}
+
+function checkPortChangedWarning() {
+  if (!state.originalPorts) return;
+  const changed =
+    Number($("#g-vless-port").value) !== Number(state.originalPorts.public_vless_port) ||
+    Number($("#g-sub-port").value) !== Number(state.originalPorts.sub_port) ||
+    Number($("#g-auto-port").value) !== Number(state.originalPorts.lan_auto_port);
+  $("#global-port-warn").hidden = !changed;
+}
+
+function readGlobalIntoSettings() {
+  const s = structuredClone(state.settings);
+  s.domain = $("#g-domain").value.trim();
+  s.sni = $("#g-sni").value.trim();
+  s.public_vless_port = Number($("#g-vless-port").value);
+  s.sub_port = Number($("#g-sub-port").value);
+  s.lan_auto_port = Number($("#g-auto-port").value);
+  s.lan_auto_remark = $("#g-auto-remark").value.trim();
+  s.acme_email = $("#g-acme-email").value.trim();
+  s.lan_listen = $("#g-lan-listen").value.trim() || "0.0.0.0";
+  s.sync_interval_minutes = Number($("#g-sync-interval").value);
+  s.fetch_timeout_seconds = Number($("#g-fetch-timeout").value);
+  s.fetch_user_agent = $("#g-fetch-ua").value.trim() || "v2rayN/7.0";
+  s.fetch_proxy = $("#g-fetch-proxy").value.trim();
+  s.default_sub_url = $("#g-default-sub-url").value.trim();
+  s.sub_rule_template = $("#g-sub-rule-template").value === "cn_direct" ? "cn_direct" : "minimal";
+  s.clash_api_port = Number($("#g-clash-api-port").value);
+  s.public_hy2_enabled = $("#g-hy2-enabled").checked;
+  s.public_hy2_port = Number($("#g-hy2-port").value) || 20821;
+  s.public_hy2_up_mbps = Number($("#g-hy2-up").value) || 100;
+  s.public_hy2_down_mbps = Number($("#g-hy2-down").value) || 100;
+  s.public_hy2_masquerade = $("#g-hy2-masquerade").value.trim();
+  s.public_ws_enabled = $("#g-ws-enabled").checked;
+  s.public_ws_mode = $("#g-ws-mode").value === "reverse_proxy" ? "reverse_proxy" : "tls";
+  s.public_ws_port = Number($("#g-ws-port").value) || 20822;
+  s.public_ws_path = $("#g-ws-path").value.trim() || "/ws";
+  s.public_ws_host = $("#g-ws-host").value.trim();
+  s.public_ws_public_port = Number($("#g-ws-public-port").value) || 443;
+  s.failover_enabled = $("#g-failover-enabled").checked;
+  s.failover_interval_seconds = Number($("#g-failover-interval").value) || 60;
+  s.failover_threshold = Number($("#g-failover-threshold").value) || 3;
+  s.failover_timeout_ms = Number($("#g-failover-timeout").value) || 5000;
+  s.metrics_enabled = $("#g-metrics-enabled").checked;
+  s.portal_enabled = $("#g-portal-enabled").checked;
+  s.default_exclude_regex = $("#g-default-exclude").value;
+  s.exit_nodes = Array.isArray(state.settings?.exit_nodes) ? state.settings.exit_nodes : [];
+  s.rule_sets = Array.isArray(state.settings?.rule_sets) ? state.settings.rule_sets : [];
+  s.route_rules = Array.isArray(state.settings?.route_rules) ? state.settings.route_rules : [];
+  return s;
+}
+
+async function saveSettings(candidateSettings, errorBoxEl = $("#regions-save-error"), submitBtn = null) {
+  errorBoxEl.hidden = true;
+  const regionSaveBtn = $("#btn-save-regions");
+  const stickySaveBtn = $("#regions-sticky-save");
+  const globalSaveBtn = $("#global-form button[type='submit']");
+  const globalStickySaveBtn = $("#global-sticky-save");
+  const busyText = t("btn.saving");
+  setBtnLoading(regionSaveBtn, true, busyText);
+  setBtnLoading(stickySaveBtn, true, busyText);
+  setBtnLoading(globalSaveBtn, true, busyText);
+  setBtnLoading(globalStickySaveBtn, true, busyText);
+  if (submitBtn && submitBtn !== regionSaveBtn && submitBtn !== stickySaveBtn && submitBtn !== globalSaveBtn && submitBtn !== globalStickySaveBtn) {
+    setBtnLoading(submitBtn, true, busyText);
+  }
+  try {
+    const res = await api("/api/settings", {
+      method: "PUT",
+      body: { settings: candidateSettings },
+    });
+    state.settings = candidateSettings;
+    state.regionsDirty = false;
+    setGlobalDirty(false);
+    $("#regions-sticky-bar").hidden = true;
+    state.originalPorts = {
+      public_vless_port: candidateSettings.public_vless_port,
+      sub_port: candidateSettings.sub_port,
+      lan_auto_port: candidateSettings.lan_auto_port,
+    };
+    $("#global-port-warn").hidden = true;
+    const msg = res.exited_setup_mode
+      ? t("save.ok_init")
+      : res.changed
+        ? t("save.ok_reloaded")
+        : t("save.ok_unchanged");
+    showToast(msg, "ok");
+    if (res.exited_setup_mode) {
+      state.setupMode = false;
+      setTimeout(() => {
+        loadStatus();
+        if (state.loaded.export) hooks.loadExport();
+        if (state.loaded.tls) hooks.loadTls();
+      }, 1200);
+    } else {
+      const refreshes = [loadStatus()];
+      if (state.loaded.export) refreshes.push(hooks.loadExport());
+      if (state.loaded.tls) refreshes.push(hooks.loadTls());
+      if ($("#settings-history-disclosure")?.open) refreshes.push(hooks.loadSettingsHistory());
+      await Promise.all(refreshes);
+    }
+    await loadSettings();
+  } catch (err) {
+    errorBoxEl.textContent = err.message;
+    errorBoxEl.hidden = false;
+    showToast(t("save.failed"), "error");
+  } finally {
+    setBtnLoading(regionSaveBtn, false);
+    setBtnLoading(stickySaveBtn, false);
+    setBtnLoading(globalSaveBtn, false);
+    setBtnLoading(globalStickySaveBtn, false);
+    if (submitBtn && submitBtn !== regionSaveBtn && submitBtn !== stickySaveBtn && submitBtn !== globalSaveBtn && submitBtn !== globalStickySaveBtn) {
+      setBtnLoading(submitBtn, false);
+    }
+  }
+}
+
+async function previewRegion(idx) {
+  const r = state.settings.regions[idx];
+  const url = (r.sub_url || $("#g-default-sub-url").value || "").trim();
+  const dialog = $("#preview-dialog");
+  const body = $("#preview-dialog-body");
+  $("#preview-dialog-title").textContent = t("preview.title", { name: r.remark || r.tag });
+  body.innerHTML = `<p class="muted">${escapeHtml(t("preview.loading"))}</p>`;
+  dialog.showModal();
+
+  try {
+    const data = await api("/api/subscriptions/preview", {
+      method: "POST",
+      body: {
+        sub_url: url,
+        protocols: r.protocols,
+        node_regex: r.node_regex || "",
+        exclude_regex: r.exclude_regex ?? DEFAULT_EXCLUDE_REGEX,
+        fetch_timeout_seconds: Number($("#g-fetch-timeout").value) || 15,
+        fetch_user_agent: $("#g-fetch-ua").value.trim() || "v2rayN/7.0",
+        fetch_proxy: $("#g-fetch-proxy").value.trim(),
+      },
+    });
+
+    const summary = `
+      <div class="callout ${data.ok ? "callout-info" : "callout-danger"}">
+        <div><strong>${escapeHtml(t("preview.format"))}</strong><span class="badge mono">${escapeHtml(data.format)}</span> · ${escapeHtml(t("preview.total"))} <strong>${data.total_nodes}</strong> · ${escapeHtml(t("preview.filtered"))} <strong>${data.filtered_count}</strong></div>
+        ${
+          data.selected_node
+            ? `<div><strong>${escapeHtml(t("preview.selected"))}</strong><span class="badge badge-ok">${escapeHtml(data.selected_node.protocol)}</span> ${escapeHtml(data.selected_node.remark)} (<code class="mono">${escapeHtml(data.selected_node.server)}:${escapeHtml(data.selected_node.server_port)}</code>)</div>`
+            : `<div><strong>${escapeHtml(t("preview.unmatched"))}</strong>${escapeHtml(data.selection_error)}</div>`
+        }
+      </div>`;
+
+    const rows = (data.candidates || [])
+      .map((c) => {
+        const rowCls = c.selected ? "selected-row" : c.excluded ? "excluded-row" : "";
+        const badge = c.selected
+          ? `<span class="badge badge-ok">${escapeHtml(t("preview.badge_selected"))}</span>`
+          : c.excluded
+            ? `<span class="badge badge-warn">${escapeHtml(t("preview.badge_excluded"))}</span>`
+            : c.matched
+              ? `<span class="badge">${escapeHtml(t("preview.badge_candidate"))}</span>`
+              : `<span class="badge">${escapeHtml(t("preview.badge_unmatched"))}</span>`;
+        return `
+          <tr class="${rowCls}">
+            <td data-label="${escapeHtml(t("preview.col_status"))}">${badge}</td>
+            <td data-label="${escapeHtml(t("preview.col_proto"))}"><span class="badge">${escapeHtml(c.protocol)}</span></td>
+            <td data-label="${escapeHtml(t("preview.col_remark"))}">${escapeHtml(c.remark)}</td>
+            <td class="mono" data-label="${escapeHtml(t("preview.col_addr"))}">${escapeHtml(c.server)}:${escapeHtml(c.server_port)}</td>
+            <td class="preview-row-actions" data-label="${escapeHtml(t("preview.col_action"))}">
+              <button type="button" class="btn btn-secondary btn-sm" data-pick-remark="${escapeHtml(c.remark)}" data-pick-idx="${idx}">${escapeHtml(t("preview.pick_btn"))}</button>
+            </td>
+          </tr>`;
+      })
+      .join("");
+
+    body.innerHTML = `${summary}
+      <div tabindex="0" role="region" aria-label="${escapeHtml(t("preview.table_aria"))}" class="table-wrapper">
+        <table class="data-table">
+          <thead>
+            <tr><th>${escapeHtml(t("preview.col_status"))}</th><th>${escapeHtml(t("preview.col_proto"))}</th><th>${escapeHtml(t("preview.col_remark"))}</th><th>${escapeHtml(t("preview.col_addr"))}</th><th>${escapeHtml(t("preview.col_action"))}</th></tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`;
+  } catch (err) {
+    body.innerHTML = `<div class="callout callout-danger"><strong>${escapeHtml(t("preview.failed"))}</strong><span>${escapeHtml(err.message)}</span></div>`;
+  }
+}
+
+/* ================= LAN Auth ================= */
+function loadAuthUsers() {
+  return runDeduped("auth", async () => {
+    try {
+      const data = await api("/api/auth");
+      state.authUsers = Array.isArray(data.users) ? data.users : [];
+      state.loaded.auth = true;
+      renderAuthUsers();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+}
+
+function renderAuthUsers() {
+  const container = $("#auth-users-list");
+  if (!state.authUsers.length) {
+    container.innerHTML = `<p class="muted">${escapeHtml(t("global.auth_empty"))}</p>`;
+    return;
+  }
+  container.innerHTML = state.authUsers
+    .map(
+      (u, idx) => `
+    <div class="auth-row">
+      <input type="text" class="mono" data-auth-field="username" data-idx="${idx}" value="${escapeHtml(u.username)}" placeholder="${escapeHtml(t("global.auth_user_placeholder"))}">
+      <input type="password" class="mono" data-auth-field="password" data-idx="${idx}" value="${escapeHtml(u.password)}" placeholder="${escapeHtml(t("global.auth_pass_placeholder"))}">
+      <div class="head-actions">
+        <button type="button" class="btn btn-ghost btn-sm" data-auth-action="toggle" data-idx="${idx}">${escapeHtml(t("global.auth_toggle"))}</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-auth-action="gen" data-idx="${idx}">${escapeHtml(t("global.auth_gen"))}</button>
+      </div>
+      <button type="button" class="btn btn-danger-outline btn-sm" data-auth-action="del" data-idx="${idx}">${escapeHtml(t("regions.delete"))}</button>
+    </div>`
+    )
+    .join("");
+}
+
+function renderExitNodes() {
+  const listEl = $("#exit-nodes-list");
+  const countEl = $("#exit-nodes-count");
+  if (!listEl) return;
+  const exits = Array.isArray(state.settings?.exit_nodes) ? state.settings.exit_nodes : [];
+  if (countEl) countEl.textContent = String(exits.length);
+  if (!exits.length) {
+    listEl.innerHTML = `<p class="muted" style="margin:0.5rem 0 0;">${escapeHtml(t("exit.empty"))}</p>`;
+    return;
+  }
+  listEl.innerHTML = exits
+    .map((ex, idx) => {
+      const etype = ["socks", "http", "wireguard", "uri"].includes(ex.type) ? ex.type : "socks";
+      let detailHtml = "";
+      if (etype === "wireguard") {
+        const localVal = Array.isArray(ex.local_address) ? ex.local_address.join(", ") : ex.local_address || "";
+        const resVal = Array.isArray(ex.reserved) ? ex.reserved.join(",") : ex.reserved || "";
+        detailHtml = `
+        <div class="adv-extra-grid">
+          <input type="text" class="input-sm mono" data-exit-field="server" data-idx="${idx}" value="${escapeHtml(ex.server || "")}" placeholder="engage.cloudflareclient.com">
+          <input type="number" class="input-sm mono" min="1" max="65535" data-exit-field="server_port" data-idx="${idx}" value="${escapeHtml(ex.server_port || 2408)}">
+          <input type="text" class="input-sm mono" data-exit-field="local_address" data-idx="${idx}" value="${escapeHtml(localVal)}" placeholder="${escapeHtml(t("exit.local_address"))}">
+          <input type="number" class="input-sm mono" min="576" max="1500" data-exit-field="mtu" data-idx="${idx}" value="${escapeHtml(ex.mtu || 1280)}" placeholder="${escapeHtml(t("exit.mtu"))}">
+          <input type="password" class="input-sm mono" data-exit-field="private_key" data-idx="${idx}" value="${escapeHtml(ex.private_key || "")}" placeholder="${escapeHtml(t("exit.private_key"))}">
+          <input type="text" class="input-sm mono" data-exit-field="peer_public_key" data-idx="${idx}" value="${escapeHtml(ex.peer_public_key || "")}" placeholder="${escapeHtml(t("exit.peer_public_key"))}">
+          <input type="password" class="input-sm mono" data-exit-field="pre_shared_key" data-idx="${idx}" value="${escapeHtml(ex.pre_shared_key || "")}" placeholder="${escapeHtml(t("exit.pre_shared_key"))}">
+          <input type="text" class="input-sm mono" data-exit-field="reserved" data-idx="${idx}" value="${escapeHtml(resVal)}" placeholder="${escapeHtml(t("exit.reserved"))}">
+        </div>`;
+      } else if (etype === "uri") {
+        detailHtml = `
+        <div class="adv-extra-grid">
+          <input type="text" class="input-sm mono" data-exit-field="uri" data-idx="${idx}" value="${escapeHtml(ex.uri || "")}" placeholder="${escapeHtml(t("exit.uri_placeholder"))}">
+        </div>`;
+      } else {
+        detailHtml = `
+        <div class="adv-extra-grid">
+          <input type="text" class="input-sm mono" data-exit-field="server" data-idx="${idx}" value="${escapeHtml(ex.server || "")}" placeholder="203.0.113.10">
+          <input type="number" class="input-sm mono" min="1" max="65535" data-exit-field="server_port" data-idx="${idx}" value="${escapeHtml(ex.server_port || 1080)}">
+          <input type="text" class="input-sm mono" data-exit-field="username" data-idx="${idx}" value="${escapeHtml(ex.username || "")}" placeholder="user">
+          <input type="password" class="input-sm mono" data-exit-field="password" data-idx="${idx}" value="${escapeHtml(ex.password || "")}" placeholder="pass">
+        </div>`;
+      }
+      return `
+    <div class="adv-item-row" data-exit-idx="${idx}">
+      <div class="adv-item-grid">
+        <input type="text" class="input-sm mono" data-exit-field="id" data-idx="${idx}" value="${escapeHtml(ex.id || "")}" placeholder="res-us">
+        <input type="text" class="input-sm" data-exit-field="remark" data-idx="${idx}" value="${escapeHtml(ex.remark || "")}" placeholder="US Residential">
+        <select class="input-sm mono" data-exit-field="type" data-idx="${idx}">
+          <option value="socks"${etype === "socks" ? " selected" : ""}>socks</option>
+          <option value="http"${etype === "http" ? " selected" : ""}>http</option>
+          <option value="wireguard"${etype === "wireguard" ? " selected" : ""}>${escapeHtml(t("exit.type_wireguard"))}</option>
+          <option value="uri"${etype === "uri" ? " selected" : ""}>${escapeHtml(t("exit.type_uri"))}</option>
+        </select>
+        <button type="button" class="btn btn-danger-outline btn-sm" data-remove-exit="${idx}">${escapeHtml(t("exit.remove"))}</button>
+      </div>
+      ${detailHtml}
+    </div>`;
+    })
+    .join("");
+}
+
+function getAvailableRuleSets() {
+  const builtins = Array.isArray(state.builtinRuleSets) ? state.builtinRuleSets : [];
+  const custom = Array.isArray(state.settings?.rule_sets) ? state.settings.rule_sets : [];
+  return [
+    ...builtins.map((rs) => ({
+      id: rs.id,
+      label: state.lang === "en" ? rs.name_en || rs.id : rs.name_zh || rs.id,
+    })),
+    ...custom.filter((rs) => rs.id).map((rs) => ({
+      id: rs.id,
+      label: rs.name || rs.id,
+    })),
+  ];
+}
+
+function renderRuleSets() {
+  const listEl = $("#rule-sets-list");
+  if (!listEl) return;
+  const ruleSets = Array.isArray(state.settings?.rule_sets) ? state.settings.rule_sets : [];
+  const regionTags = (state.settings?.regions || []).map((r) => r.tag).filter(Boolean);
+  const detours = ["auto", "direct", ...regionTags];
+  if (!ruleSets.length) {
+    listEl.innerHTML = `<p class="muted" style="margin:0.35rem 0 0;">${escapeHtml(t("rules.custom_rs_empty"))}</p>`;
+    return;
+  }
+  listEl.innerHTML = ruleSets
+    .map(
+      (rs, idx) => `
+    <div class="adv-item-row" data-rs-idx="${idx}">
+      <div class="adv-extra-grid">
+        <input type="text" class="input-sm mono" data-rs-field="id" data-idx="${idx}" value="${escapeHtml(rs.id || "")}" placeholder="my-rules">
+        <input type="text" class="input-sm" data-rs-field="name" data-idx="${idx}" value="${escapeHtml(rs.name || "")}" placeholder="Custom List">
+        <input type="text" class="input-sm mono" data-rs-field="url" data-idx="${idx}" value="${escapeHtml(rs.url || "")}" placeholder="https://example.com/list.srs">
+        <select class="input-sm mono" data-rs-field="format" data-idx="${idx}">
+          <option value="binary"${rs.format !== "source" ? " selected" : ""}>binary (.srs)</option>
+          <option value="source"${rs.format === "source" ? " selected" : ""}>source (.json)</option>
+        </select>
+        <select class="input-sm mono" data-rs-field="download_detour" data-idx="${idx}">
+          ${detours.map((d) => `<option value="${escapeHtml(d)}"${(rs.download_detour || "auto") === d ? " selected" : ""}>${escapeHtml(d)}</option>`).join("")}
+        </select>
+        <button type="button" class="btn btn-danger-outline btn-sm" data-remove-rs="${idx}">${escapeHtml(t("rules.custom_rs_remove"))}</button>
+      </div>
+    </div>`
+    )
+    .join("");
+}
+
+function renderRouteRules() {
+  const listEl = $("#route-rules-list");
+  const countEl = $("#route-rules-count");
+  if (!listEl) return;
+  const rules = Array.isArray(state.settings?.route_rules) ? state.settings.route_rules : [];
+  const regionTags = (state.settings?.regions || []).map((r) => r.tag).filter(Boolean);
+  const outbounds = ["auto", "direct", "block", ...regionTags];
+  const allRuleSets = getAvailableRuleSets();
+  if (countEl) countEl.textContent = String(rules.length);
+  if (!rules.length) {
+    listEl.innerHTML = `<p class="muted" style="margin:0.5rem 0 0;">${escapeHtml(t("rules.empty"))}</p>`;
+    return;
+  }
+  listEl.innerHTML = rules
+    .map((rule, idx) => {
+      const selectedSets = new Set(Array.isArray(rule.rule_sets) ? rule.rule_sets : []);
+      const rsHtml = allRuleSets.length
+        ? `<div class="rs-chip-group"><span class="rs-chip-label">${escapeHtml(t("rules.rule_sets_label"))}:</span>${allRuleSets
+            .map(
+              (rs) =>
+                `<label class="checkbox-inline"><input type="checkbox" data-rule-rs="${escapeHtml(rs.id)}" data-idx="${idx}" ${selectedSets.has(rs.id) ? "checked" : ""}><span>${escapeHtml(rs.label)}</span></label>`
+            )
+            .join("")}</div>`
+        : "";
+      return `
+    <div class="adv-item-row" data-rule-idx="${idx}">
+      <div class="adv-rule-grid">
+        <label class="checkbox-inline"><input type="checkbox" data-rule-field="enabled" data-idx="${idx}" ${rule.enabled !== false ? "checked" : ""}><span>${escapeHtml(t("rules.enable"))}</span></label>
+        <input type="text" class="input-sm" data-rule-field="name" data-idx="${idx}" value="${escapeHtml(rule.name || "")}" placeholder="AI Services">
+        <select class="input-sm mono" data-rule-field="outbound" data-idx="${idx}">
+          ${outbounds.map((ob) => `<option value="${escapeHtml(ob)}"${rule.outbound === ob ? " selected" : ""}>${escapeHtml(ob === "block" ? t("rules.block_option") : ob)}</option>`).join("")}
+        </select>
+        <input type="text" class="input-sm mono" data-rule-field="domains" data-idx="${idx}" value="${escapeHtml((rule.domains || []).join(", "))}" placeholder="${escapeHtml(t("rules.domains_placeholder"))}">
+        <button type="button" class="btn btn-danger-outline btn-sm" data-remove-rule="${idx}">${escapeHtml(t("rules.remove"))}</button>
+      </div>
+      ${rsHtml}
+    </div>`;
+    })
+    .join("");
+}
+
+function bindRegionsAndGlobalEvents() {
+  $("#preview-dialog-body").addEventListener("click", (e) => {
+    const pickBtn = e.target.closest("button[data-pick-remark]");
+    if (!pickBtn) return;
+    const idx = Number(pickBtn.dataset.pickIdx);
+    const remark = pickBtn.dataset.pickRemark || "";
+    if (Number.isNaN(idx) || !state.settings?.regions?.[idx]) return;
+    state.settings.regions[idx].node_regex = `^${escapeRegexLiteral(remark)}$`;
+    markRegionsDirty();
+    renderRegions();
+    $("#preview-dialog").close();
+    showToast(t("preview.picked_toast", { name: remark }), "ok");
+  });
+
+  $("#g-ws-mode").addEventListener("change", () => {
+    const field = $("#g-ws-pub-port-field");
+    if (field) field.hidden = $("#g-ws-mode").value !== "reverse_proxy";
+    setGlobalDirty(true);
+  });
+  $("#btn-probe-sni").addEventListener("click", async () => {
+    const sni = $("#g-sni").value.trim();
+    const box = $("#sni-probe-result");
+    const btn = $("#btn-probe-sni");
+    if (!sni || !box) return;
+    btn.disabled = true;
+    box.hidden = false;
+    box.className = "sni-probe-result";
+    box.textContent = t("global.sni_probing");
+    try {
+      const res = await api("/api/probe/sni", { method: "POST", body: JSON.stringify({ sni }) });
+      if (res.error) {
+        box.className = "sni-probe-result is-err";
+        box.textContent = t("global.sni_fail", { error: res.error });
+      } else if (res.ok) {
+        box.className = "sni-probe-result is-ok";
+        box.textContent = t("global.sni_ok", {
+          host: res.host,
+          ip: res.ip || "--",
+          tls: res.tls_version || "--",
+          alpn: res.alpn || "--",
+          ms: res.latency_ms ?? "--",
+        });
+      } else {
+        const warnLabels = (res.warnings || []).map((w) => t(`global.sni_warn_${w}`)).join(", ");
+        box.className = "sni-probe-result is-warn";
+        box.textContent = t("global.sni_warn", {
+          host: res.host,
+          ip: res.ip || "--",
+          tls: res.tls_version || "--",
+          alpn: res.alpn || "--",
+          ms: res.latency_ms ?? "--",
+          warns: warnLabels || "--",
+        });
+      }
+    } catch (err) {
+      box.className = "sni-probe-result is-err";
+      box.textContent = t("global.sni_fail", { error: err.message });
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // Exit nodes & smart domain routing rules
+  $("#btn-add-exit-node").addEventListener("click", () => {
+    if (!state.settings) return;
+    if (!Array.isArray(state.settings.exit_nodes)) state.settings.exit_nodes = [];
+    const n = state.settings.exit_nodes.length + 1;
+    state.settings.exit_nodes.push({
+      id: `exit-${n}`,
+      remark: `Exit ${n}`,
+      type: "socks",
+      server: "",
+      server_port: 1080,
+      username: "",
+      password: "",
+      tls: false,
+    });
+    setGlobalDirty(true);
+    renderExitNodes();
+    renderRegions();
+  });
+  $("#exit-nodes-list").addEventListener("input", (e) => {
+    const el = e.target;
+    const field = el.dataset?.exitField;
+    if (!field || !state.settings?.exit_nodes) return;
+    const idx = Number(el.dataset.idx);
+    const ex = state.settings.exit_nodes[idx];
+    if (!ex) return;
+    if (field === "server_port" || field === "mtu") {
+      ex[field] = Number(el.value);
+    } else if (field === "local_address") {
+      ex[field] = el.value.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+    } else if (field === "reserved") {
+      ex[field] = el.value.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean).map(Number);
+    } else {
+      ex[field] = el.value;
+    }
+    setGlobalDirty(true);
+  });
+  $("#exit-nodes-list").addEventListener("change", (e) => {
+    const el = e.target;
+    if (el.dataset?.exitField !== "type" || !state.settings?.exit_nodes) return;
+    const idx = Number(el.dataset.idx);
+    const ex = state.settings.exit_nodes[idx];
+    if (!ex) return;
+    ex.type = el.value;
+    if (el.value === "wireguard" && !ex.server_port) ex.server_port = 2408;
+    if (el.value === "wireguard" && !ex.mtu) ex.mtu = 1280;
+    setGlobalDirty(true);
+    renderExitNodes();
+  });
+  $("#exit-nodes-list").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-remove-exit]");
+    if (!btn || !state.settings?.exit_nodes) return;
+    const idx = Number(btn.dataset.removeExit);
+    const removed = state.settings.exit_nodes[idx];
+    state.settings.exit_nodes.splice(idx, 1);
+    if (removed?.id && Array.isArray(state.settings.regions)) {
+      state.settings.regions.forEach((r) => {
+        if (r.detour_exit === removed.id) r.detour_exit = "";
+      });
+    }
+    setGlobalDirty(true);
+    renderExitNodes();
+    renderRegions();
+  });
+
+  const addRule = (id, name, domains, outbound) => {
+    if (!state.settings) return;
+    if (!Array.isArray(state.settings.route_rules)) state.settings.route_rules = [];
+    let rid = id;
+    const used = new Set(state.settings.route_rules.map((r) => r.id));
+    let n = 1;
+    while (used.has(rid)) rid = `${id}-${++n}`;
+    state.settings.route_rules.push({ id: rid, name, enabled: true, domains, outbound });
+    setGlobalDirty(true);
+    renderRouteRules();
+  };
+  $("#btn-add-route-rule").addEventListener("click", () => {
+    const firstTag = state.settings?.regions?.[0]?.tag || "auto";
+    addRule("rule", "Custom Rule", [], firstTag);
+  });
+  $("#btn-preset-ai").addEventListener("click", () => {
+    const firstTag = state.settings?.regions?.find((r) => r.tag === "us")?.tag || state.settings?.regions?.[0]?.tag || "auto";
+    addRule("ai-services", "AI Services", ["openai.com", "chatgpt.com", "anthropic.com", "claude.ai", "gemini.google.com"], firstTag);
+  });
+  $("#btn-preset-cn").addEventListener("click", () => {
+    addRule("cn-direct", "CN Direct", ["cn", "qq.com", "baidu.com", "bilibili.com", "aliyun.com", "taobao.com", "jd.com"], "direct");
+  });
+  $("#route-rules-list").addEventListener("input", (e) => {
+    const el = e.target;
+    const field = el.dataset?.ruleField;
+    if (!field || !state.settings?.route_rules) return;
+    const idx = Number(el.dataset.idx);
+    const rule = state.settings.route_rules[idx];
+    if (!rule) return;
+    if (field === "enabled") rule.enabled = el.checked;
+    else if (field === "domains") rule.domains = el.value.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+    else rule[field] = el.value;
+    setGlobalDirty(true);
+  });
+  $("#btn-add-rule-set").addEventListener("click", () => {
+    if (!state.settings) return;
+    if (!Array.isArray(state.settings.rule_sets)) state.settings.rule_sets = [];
+    let n = state.settings.rule_sets.length + 1;
+    const used = new Set(state.settings.rule_sets.map((rs) => rs.id));
+    while (used.has(`custom-rs-${n}`)) n += 1;
+    state.settings.rule_sets.push({
+      id: `custom-rs-${n}`,
+      name: `Custom RS ${n}`,
+      url: "",
+      format: "binary",
+      update_interval: "24h",
+      download_detour: "auto",
+    });
+    setGlobalDirty(true);
+    renderRuleSets();
+    renderRouteRules();
+  });
+  $("#rule-sets-list").addEventListener("input", (e) => {
+    const el = e.target;
+    const field = el.dataset?.rsField;
+    if (!field || !state.settings?.rule_sets) return;
+    const rs = state.settings.rule_sets[Number(el.dataset.idx)];
+    if (!rs) return;
+    rs[field] = el.value;
+    setGlobalDirty(true);
+  });
+  $("#rule-sets-list").addEventListener("change", (e) => {
+    const el = e.target;
+    const field = el.dataset?.rsField;
+    if (!field || !state.settings?.rule_sets) return;
+    const rs = state.settings.rule_sets[Number(el.dataset.idx)];
+    if (!rs) return;
+    rs[field] = el.value;
+    setGlobalDirty(true);
+    if (field === "id" || field === "name") renderRouteRules();
+  });
+  $("#rule-sets-list").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-remove-rs]");
+    if (!btn || !state.settings?.rule_sets) return;
+    const idx = Number(btn.dataset.removeRs);
+    const removed = state.settings.rule_sets[idx];
+    state.settings.rule_sets.splice(idx, 1);
+    if (removed?.id && Array.isArray(state.settings.route_rules)) {
+      state.settings.route_rules.forEach((r) => {
+        if (Array.isArray(r.rule_sets)) {
+          r.rule_sets = r.rule_sets.filter((id) => id !== removed.id);
+        }
+      });
+    }
+    setGlobalDirty(true);
+    renderRuleSets();
+    renderRouteRules();
+  });
+
+  $("#route-rules-list").addEventListener("change", (e) => {
+    const el = e.target;
+    const rsId = el.dataset?.ruleRs;
+    if (rsId && state.settings?.route_rules) {
+      const rule = state.settings.route_rules[Number(el.dataset.idx)];
+      if (!rule) return;
+      const set = new Set(Array.isArray(rule.rule_sets) ? rule.rule_sets : []);
+      if (el.checked) set.add(rsId);
+      else set.delete(rsId);
+      rule.rule_sets = Array.from(set);
+      setGlobalDirty(true);
+      return;
+    }
+    const field = el.dataset?.ruleField;
+    if (!field || !state.settings?.route_rules) return;
+    const idx = Number(el.dataset.idx);
+    const rule = state.settings.route_rules[idx];
+    if (!rule) return;
+    if (field === "enabled") rule.enabled = el.checked;
+    else if (field === "outbound") rule.outbound = el.value;
+    setGlobalDirty(true);
+  });
+  $("#route-rules-list").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-remove-rule]");
+    if (!btn || !state.settings?.route_rules) return;
+    state.settings.route_rules.splice(Number(btn.dataset.removeRule), 1);
+    setGlobalDirty(true);
+    renderRouteRules();
+  });
+
+  // Regions editing delegation
+  $("#btn-add-region").addEventListener("click", () => {
+    if (!state.settings) return;
+    const idx = (state.settings.regions || []).length + 1;
+    state.settings.regions.push({
+      tag: `region${idx}`,
+      enabled: true,
+      remark: t("regions.default_remark", { idx }),
+      lan_port: nextFreeLanPort(),
+      sub_url: "",
+      protocols: [...ALL_PROTOCOLS],
+      node_regex: "",
+      exclude_regex: DEFAULT_EXCLUDE_REGEX,
+      top_n: 1,
+      detour_exit: "",
+    });
+    markRegionsDirty();
+    renderRegions();
+  });
+
+  $("#btn-save-regions").addEventListener("click", () => {
+    if (!state.settings) return;
+    if (state.setupMode) {
+      const setupDomain = $("#setup-domain").value.trim();
+      if (!setupDomain || setupDomain.toLowerCase() === "relay.example.com") {
+        const errBox = $("#regions-save-error");
+        errBox.textContent = t("regions.setup_host_required");
+        errBox.hidden = false;
+        $("#setup-domain").focus();
+        return;
+      }
+      $("#g-domain").value = setupDomain;
+    }
+    const merged = readGlobalIntoSettings();
+    saveSettings(merged, $("#regions-save-error"));
+  });
+  $("#regions-sticky-save").addEventListener("click", () => $("#btn-save-regions").click());
+  $("#btn-discard-regions").addEventListener("click", () => loadSettings());
+
+  $("#setup-domain").addEventListener("input", () => {
+    $("#g-domain").value = $("#setup-domain").value;
+  });
+  $("#g-domain").addEventListener("input", () => {
+    $("#setup-domain").value = $("#g-domain").value;
+  });
+  $("#export-goto-global").addEventListener("click", () => {
+    hooks.switchTab("global");
+    $("#g-domain").focus();
+  });
+
+  $("#regions-list").addEventListener("input", (e) => {
+    const el = e.target;
+    const field = el.dataset.field;
+    const idx = Number(el.dataset.idx);
+    if (!field || Number.isNaN(idx)) return;
+    state.settings.regions[idx][field] = (field === "lan_port" || field === "top_n") ? Number(el.value) : el.value;
+    if (field === "remark" || field === "tag" || field === "lan_port") {
+      const card = el.closest(".region-card");
+      if (card) {
+        const r = state.settings.regions[idx];
+        const titleEl = card.querySelector(".region-card-title");
+        const portEl = card.querySelector(".region-card-port");
+        if (titleEl) titleEl.textContent = r.remark || r.tag || t("regions.new_name");
+        if (portEl) portEl.textContent = `:${r.lan_port || ""}`;
+      }
+    }
+    markRegionsDirty();
+  });
+
+  $("#regions-list").addEventListener("change", (e) => {
+    const el = e.target;
+    if (el.dataset.action === "toggle-proto") {
+      const idx = Number(el.dataset.idx);
+      const proto = el.dataset.proto;
+      const r = state.settings.regions[idx];
+      const list = Array.isArray(r.protocols) ? [...r.protocols] : [...ALL_PROTOCOLS];
+      if (el.checked) {
+        if (!list.includes(proto)) list.push(proto);
+      } else {
+        if (list.length <= 1) {
+          el.checked = true;
+          showToast(t("regions.min_proto"), "error");
+          return;
+        }
+        const pos = list.indexOf(proto);
+        if (pos !== -1) list.splice(pos, 1);
+      }
+      r.protocols = list;
+      markRegionsDirty();
+      renderRegions();
+    }
+  });
+
+  $("#regions-list").addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-action]");
+    if (!btn) return;
+    const action = btn.dataset.action;
+    const idx = Number(btn.dataset.idx);
+
+    if (action === "toggle-enabled") {
+      const r = state.settings.regions[idx];
+      const currentlyEnabled = r.enabled !== false;
+      if (currentlyEnabled) {
+        const enabledCount = state.settings.regions.filter((x) => x.enabled !== false).length;
+        if (enabledCount <= 1) {
+          showToast(t("regions.min_enabled"), "error");
+          return;
+        }
+      }
+      r.enabled = !currentlyEnabled;
+      markRegionsDirty();
+      renderRegions();
+    } else if (action === "preview") {
+      await previewRegion(idx);
+    } else if (action === "delete") {
+      if (state.settings.regions.length <= 1) {
+        showToast(t("regions.min_region"), "error");
+        return;
+      }
+      const ok = await confirmAction(
+        t("regions.delete_title"),
+        t("regions.delete_confirm", { name: state.settings.regions[idx].remark || state.settings.regions[idx].tag })
+      );
+      if (!ok) return;
+      state.settings.regions.splice(idx, 1);
+      markRegionsDirty();
+      renderRegions();
+    } else if (action === "toggle-secret") {
+      const input = btn.previousElementSibling;
+      if (input.type === "password") {
+        input.type = "text";
+        btn.textContent = t("regions.hide");
+      } else {
+        input.type = "password";
+        btn.textContent = t("regions.show");
+      }
+    } else if (action === "move-proto") {
+      const proto = btn.dataset.proto;
+      const dir = Number(btn.dataset.dir);
+      const r = state.settings.regions[idx];
+      const list = [...(r.protocols || ALL_PROTOCOLS)];
+      const pos = list.indexOf(proto);
+      const target = pos + dir;
+      if (pos === -1 || target < 0 || target >= list.length) return;
+      [list[pos], list[target]] = [list[target], list[pos]];
+      r.protocols = list;
+      markRegionsDirty();
+      renderRegions();
+    }
+  });
+
+  // Global form
+  $("#global-form").addEventListener("input", () => {
+    setGlobalDirty(true);
+  });
+  ["#g-vless-port", "#g-sub-port", "#g-auto-port"].forEach((sel) =>
+    $(sel).addEventListener("input", checkPortChangedWarning)
+  );
+  $("#global-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (!state.settings) return;
+    const advDetails = $("#global-advanced-details");
+    if (advDetails && advDetails.querySelector(":invalid")) {
+      advDetails.open = true;
+    }
+    if (!e.target.checkValidity()) {
+      e.target.reportValidity();
+      return;
+    }
+    const merged = readGlobalIntoSettings();
+    saveSettings(merged, $("#global-save-error"), e.submitter || null);
+  });
+  $("#global-sticky-save").addEventListener("click", () => {
+    $("#global-form").requestSubmit();
+  });
+  $("#btn-discard-global").addEventListener("click", () => loadSettings());
+
+  // Auth users
+  $("#btn-add-auth-user").addEventListener("click", () => {
+    const existing = new Set(state.authUsers.map((u) => String(u.username || "")));
+    let n = state.authUsers.length + 1;
+    while (existing.has(`user${n}`)) n += 1;
+    state.authUsers.push({ username: `user${n}`, password: randomPassword(20) });
+    renderAuthUsers();
+  });
+  $("#auth-users-list").addEventListener("input", (e) => {
+    const el = e.target;
+    const field = el.dataset.authField;
+    const idx = Number(el.dataset.idx);
+    if (!field || Number.isNaN(idx)) return;
+    state.authUsers[idx][field] = el.value;
+  });
+  $("#auth-users-list").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-auth-action]");
+    if (!btn) return;
+    const idx = Number(btn.dataset.idx);
+    const act = btn.dataset.authAction;
+    if (act === "toggle") {
+      const pwInput = $(`input[data-auth-field="password"][data-idx="${idx}"]`);
+      pwInput.type = pwInput.type === "password" ? "text" : "password";
+    } else if (act === "gen") {
+      state.authUsers[idx].password = randomPassword(20);
+      renderAuthUsers();
+      const pwInput = $(`input[data-auth-field="password"][data-idx="${idx}"]`);
+      if (pwInput) pwInput.type = "text";
+    } else if (act === "del") {
+      if (state.authUsers.length <= 1) {
+        showToast(t("global.auth_min"), "error");
+        return;
+      }
+      state.authUsers.splice(idx, 1);
+      renderAuthUsers();
+    }
+  });
+  $("#btn-save-auth").addEventListener("click", async () => {
+    const btn = $("#btn-save-auth");
+    setBtnLoading(btn, true, t("btn.saving"));
+    try {
+      const res = await api("/api/auth", {
+        method: "PUT",
+        body: { users: state.authUsers },
+      });
+      state.authUsers = res.users;
+      renderAuthUsers();
+      showToast(res.reloaded ? t("global.auth_saved_reload") : t("global.auth_saved"), "ok");
+      await hooks.loadExport();
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      setBtnLoading(btn, false);
+    }
+  });
+
+  // Admin Password Change
+  $("#admin-password-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const cur = $("#pw-current").value;
+    const next = $("#pw-new").value;
+    const confirmVal = $("#pw-confirm").value;
+    if (next.length < 8 || next.length > 128) {
+      showToast(t("global.pw_length"), "error");
+      return;
+    }
+    if (next !== confirmVal) {
+      showToast(t("global.pw_mismatch"), "error");
+      return;
+    }
+    const btn = $("#btn-save-pw");
+    setBtnLoading(btn, true, t("btn.saving"));
+    try {
+      const res = await api("/api/admin/password", {
+        method: "POST",
+        body: { current_password: cur, new_password: next },
+      });
+      if (res.csrf_token) state.csrfToken = res.csrf_token;
+      $("#pw-current").value = "";
+      $("#pw-new").value = "";
+      $("#pw-confirm").value = "";
+      showToast(t("global.pw_updated"), "ok");
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      setBtnLoading(btn, false);
+    }
+  });
+}
+
+export {
+  loadSettings,
+  markRegionsDirty,
+  nextFreeLanPort,
+  renderRegions,
+  populateGlobalForm,
+  checkPortChangedWarning,
+  readGlobalIntoSettings,
+  saveSettings,
+  previewRegion,
+  loadAuthUsers,
+  renderAuthUsers,
+  renderExitNodes,
+  getAvailableRuleSets,
+  renderRuleSets,
+  renderRouteRules,
+  bindRegionsAndGlobalEvents,
+};

@@ -59,6 +59,12 @@ def _file_sig(path: Path) -> tuple[int, int, int] | None:
 def detect_format_from_ua(user_agent: str) -> str:
     """Detect subscription output format from client User-Agent when ?format= is omitted."""
     ua = str(user_agent or "").lower()
+    if "surge" in ua:
+        return "surge"
+    if "loon" in ua:
+        return "loon"
+    if "shadowrocket" in ua:
+        return "shadowrocket"
     if any(tok in ua for tok in ("clash", "mihomo", "stash", "flclash", "verge")):
         return "clash"
     if any(tok in ua for tok in ("sing-box", "singbox", "sfa", "sfi", "sfm", "hiddify", "karing")):
@@ -319,12 +325,15 @@ class ReusableThreadingHTTPServer(PooledHTTPServer):
 
 FORMAT_SPECS: dict[str, tuple[str, str, str]] = {
     "v2rayn": ("sub.txt", "text/plain; charset=utf-8", "txt"),
+    "shadowrocket": ("sub.txt", "text/plain; charset=utf-8", "txt"),
     "clash": ("sub_clash.yaml", "text/yaml; charset=utf-8", "yaml"),
     "mihomo": ("sub_clash.yaml", "text/yaml; charset=utf-8", "yaml"),
     "yaml": ("sub_clash.yaml", "text/yaml; charset=utf-8", "yaml"),
     "singbox": ("sub_singbox.json", "application/json; charset=utf-8", "json"),
     "sing-box": ("sub_singbox.json", "application/json; charset=utf-8", "json"),
     "json": ("sub_singbox.json", "application/json; charset=utf-8", "json"),
+    "surge": ("sub_surge.conf", "text/plain; charset=utf-8", "conf"),
+    "loon": ("sub_loon.conf", "text/plain; charset=utf-8", "conf"),
 }
 
 

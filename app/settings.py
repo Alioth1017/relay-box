@@ -18,6 +18,7 @@ _SETTINGS_CACHE_LOCK = threading.Lock()
 _SETTINGS_CACHE: dict[tuple[str, int, int, int, str, str], dict[str, Any]] = {}
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+SETTINGS_SCHEMA_VERSION = 1
 
 DEFAULT_PROTOCOLS = [
     "anytls",
@@ -273,6 +274,7 @@ def _validate_regex(pattern: str, label: str) -> str:
 def default_settings_template() -> dict[str, Any]:
     """Return a clean starter settings dict for Web Setup Mode."""
     return {
+        "schema_version": SETTINGS_SCHEMA_VERSION,
         "domain": "relay.example.com",
         "sni": "www.apple.com",
         "public_vless_port": 20820,
@@ -331,6 +333,18 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
     """Validate and normalize a settings dictionary."""
     if not isinstance(raw, dict):
         raise ValueError(f"{source_label} must contain a JSON object")
+
+    raw_schema = raw.get("schema_version")
+    if raw_schema is None:
+        schema_version = 1
+    elif isinstance(raw_schema, bool) or not isinstance(raw_schema, int):
+        raise ValueError("schema_version must be an integer")
+    elif raw_schema < 1 or raw_schema > SETTINGS_SCHEMA_VERSION:
+        raise ValueError(
+            f"Unsupported schema_version {raw_schema}; supported: 1..{SETTINGS_SCHEMA_VERSION}"
+        )
+    else:
+        schema_version = raw_schema
 
     required_str = ("domain", "sni", "lan_auto_remark")
     for key in required_str:
@@ -947,6 +961,7 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
             )
 
     return {
+        "schema_version": schema_version,
         "domain": domain,
         "sni": sni,
         "public_vless_port": public_vless_port,

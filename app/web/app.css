@@ -2986,3 +2986,84 @@ details.custom-sub-rotate summary {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* Config History & Diff Viewer */
+.history-list {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.history-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--surface-2) 45%, var(--surface));
+}
+
+.history-meta {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.history-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.diff-viewer {
+  margin: 0;
+  max-height: 60vh;
+  overflow: auto;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--surface-2) 70%, var(--surface));
+  font-size: 0.78rem;
+  line-height: 1.45;
+  white-space: pre;
+}
+
+.diff-line {
+  display: block;
+  padding: 0 0.35rem;
+  border-radius: 2px;
+}
+
+.diff-add {
+  background: rgba(16, 185, 129, 0.16);
+  color: #059669;
+}
+
+.diff-del {
+  background: rgba(239, 68, 68, 0.15);
+  color: #dc2626;
+}
+
+.diff-hunk {
+  color: var(--accent, #0b847a);
+  font-weight: 600;
+}
+
+.diff-meta {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+@media (prefers-color-scheme: dark) {
+  .diff-add {
+    background: rgba(16, 185, 129, 0.2);
+    color: #34d399;
+  }
+  .diff-del {
+    background: rgba(248, 113, 113, 0.2);
+    color: #f87171;
+  }
+}

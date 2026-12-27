@@ -1239,6 +1239,150 @@ def build_singbox_json_subscription(
     return json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
 
 
+def _sanitize_ini_name(name: str) -> str:
+    """Strip characters that can break or inject directives in Surge/Loon INI configs."""
+    cleaned = re.sub(r"[\r\n,=;\[\]]+", " ", str(name or "")).strip()
+    return cleaned or "relay-node"
+
+
+def build_surge_subscription(
+    public_cfg: dict[str, Any],
+    settings: dict[str, Any],
+    regions: list[dict[str, Any]],
+    *,
+    include_auto: bool = True,
+    users_override: dict[str, str] | None = None,
+    hy2_users_override: dict[str, str] | None = None,
+    rule_template: str | None = None,
+) -> str:
+    """Build a Surge 5+ INI subscription profile (supports native Hysteria2)."""
+    domain = _sanitize_ini_name(str(public_cfg["domain"]))
+    hy2_enabled = bool(settings.get("public_hy2_enabled", False))
+    hy2_map = hy2_users_override if hy2_users_override is not None else (public_cfg.get("hy2_users") or {})
+    hy2_port = int(settings.get("public_hy2_port", 20821))
+    user_order, remark_map = _node_order_and_remarks(regions, settings, include_auto=include_auto)
+
+    proxy_lines: list[str] = []
+    proxy_names: list[str] = []
+    if hy2_enabled and isinstance(hy2_map, dict):
+        for name in user_order:
+            pw = hy2_map.get(name)
+            if not pw:
+                continue
+            disp = _sanitize_ini_name(f"{remark_map[name]} [Hy2]")
+            safe_pw = _sanitize_ini_name(str(pw))
+            proxy_names.append(disp)
+            proxy_lines.append(
+                f"{disp} = hysteria2, {domain}, {hy2_port}, password={safe_pw}, sni={domain}"
+            )
+    if not proxy_lines:
+        proxy_lines.append(
+            "# Tip: Enable Public Hysteria2 in relay-box for native Surge 5+ proxy nodes"
+        )
+
+    group_members = ", ".join([*proxy_names, "DIRECT"]) if proxy_names else "DIRECT"
+    tpl = (rule_template or str(settings.get("sub_rule_template") or "minimal")).strip().lower()
+    rules = ["GEOIP,PRIVATE,DIRECT,no-resolve"]
+    if tpl == "cn_direct":
+        rules.extend(f"DOMAIN-SUFFIX,{suffix},DIRECT" for suffix in _CN_DIRECT_SUFFIXES)
+    rules.append("FINAL,RELAY")
+
+    sections = [
+        "[General]",
+        "loglevel = notify",
+        "",
+        "[Proxy]",
+        *proxy_lines,
+        "",
+        "[Proxy Group]",
+        f"RELAY = select, {group_members}",
+        "",
+        "[Rule]",
+        *rules,
+    ]
+    return "\n".join(sections) + "\n"
+
+
+def build_loon_subscription(
+    public_cfg: dict[str, Any],
+    settings: dict[str, Any],
+    regions: list[dict[str, Any]],
+    *,
+    include_auto: bool = True,
+    users_override: dict[str, str] | None = None,
+    hy2_users_override: dict[str, str] | None = None,
+    rule_template: str | None = None,
+) -> str:
+    """Build a Loon INI subscription profile (supports VLESS-Reality, Hysteria2, and VLESS+WS)."""
+    domain = _sanitize_ini_name(str(public_cfg["domain"]))
+    port = int(public_cfg["vless_port"])
+    sni = _sanitize_ini_name(str(public_cfg["sni"]))
+    pbk = _sanitize_ini_name(str(public_cfg["public_key"]))
+    sid = _sanitize_ini_name(str(public_cfg["short_id"]))
+    users_map = users_override if users_override is not None else public_cfg["users"]
+    hy2_enabled = bool(settings.get("public_hy2_enabled", False))
+    hy2_map = hy2_users_override if hy2_users_override is not None else (public_cfg.get("hy2_users") or {})
+    hy2_port = int(settings.get("public_hy2_port", 20821))
+    ws_enabled = bool(settings.get("public_ws_enabled", False))
+    ws_mode = str(settings.get("public_ws_mode") or "tls").strip().lower()
+    ws_host = _sanitize_ini_name(str(settings.get("public_ws_host") or "").strip() or domain)
+    ws_port = (
+        int(settings.get("public_ws_port", 20822))
+        if ws_mode == "tls"
+        else int(settings.get("public_ws_public_port", 443))
+    )
+    ws_path = str(settings.get("public_ws_path") or "/ws").strip().replace("\r", "").replace("\n", "")
+    assert isinstance(users_map, dict)
+
+    user_order, remark_map = _node_order_and_remarks(regions, settings, include_auto=include_auto)
+    proxy_lines: list[str] = []
+    proxy_names: list[str] = []
+    for name in user_order:
+        uid = users_map.get(name)
+        if not uid:
+            continue
+        disp = _sanitize_ini_name(remark_map[name])
+        proxy_names.append(disp)
+        proxy_lines.append(
+            f'{disp} = VLESS, {domain}, {port}, "{uid}", flow=xtls-rprx-vision, '
+            f"transport=tcp, over-tls=true, tls-name={sni}, "
+            f"reality-base64-pubkey={pbk}, reality-short-id={sid}, udp=true"
+        )
+        if hy2_enabled and isinstance(hy2_map, dict) and hy2_map.get(name):
+            hy2_name = _sanitize_ini_name(f"{remark_map[name]} [Hy2]")
+            safe_pw = str(hy2_map[name]).replace('"', "").replace("\r", "").replace("\n", "")
+            proxy_names.append(hy2_name)
+            proxy_lines.append(
+                f'{hy2_name} = Hysteria2, {domain}, {hy2_port}, "{safe_pw}", tls-name={domain}, udp=true'
+            )
+        if ws_enabled:
+            ws_name = _sanitize_ini_name(f"{remark_map[name]} [WS]")
+            proxy_names.append(ws_name)
+            proxy_lines.append(
+                f'{ws_name} = VLESS, {ws_host}, {ws_port}, "{uid}", '
+                f"transport=ws, path={ws_path}, host={ws_host}, over-tls=true, tls-name={ws_host}, udp=true"
+            )
+
+    group_members = ", ".join([*proxy_names, "DIRECT"]) if proxy_names else "DIRECT"
+    tpl = (rule_template or str(settings.get("sub_rule_template") or "minimal")).strip().lower()
+    rules = ["GEOIP,PRIVATE,DIRECT,no-resolve"]
+    if tpl == "cn_direct":
+        rules.extend(f"DOMAIN-SUFFIX,{suffix},DIRECT" for suffix in _CN_DIRECT_SUFFIXES)
+    rules.append("FINAL,RELAY")
+
+    sections = [
+        "[Proxy]",
+        *proxy_lines,
+        "",
+        "[Proxy Group]",
+        f"RELAY = select, {group_members}",
+        "",
+        "[Rule]",
+        *rules,
+    ]
+    return "\n".join(sections) + "\n"
+
+
 def write_subscription_bundle(
     target_dir: Path,
     public_cfg: dict[str, Any],
@@ -1332,6 +1476,28 @@ def write_subscription_bundle(
     write_secure_file_if_changed(
         sub_singbox_path,
         build_singbox_json_subscription(
+            public_cfg,
+            settings,
+            regions,
+            include_auto=include_auto,
+            users_override=users_override,
+            hy2_users_override=hy2_users_override,
+        ),
+    )
+    write_secure_file_if_changed(
+        target_dir / "sub_surge.conf",
+        build_surge_subscription(
+            public_cfg,
+            settings,
+            regions,
+            include_auto=include_auto,
+            users_override=users_override,
+            hy2_users_override=hy2_users_override,
+        ),
+    )
+    write_secure_file_if_changed(
+        target_dir / "sub_loon.conf",
+        build_loon_subscription(
             public_cfg,
             settings,
             regions,

@@ -969,7 +969,13 @@ sys.exit(0)
         # Export includes multi-format URLs and excludes paused jp region
         code, exp, _ = self.client.request("GET", "/api/export")
         self.assertEqual(code, 200, msg=exp)
-        self.assertEqual(set(exp["public_sub_urls"].keys()), {"v2rayn", "clash", "singbox"})
+        self.assertEqual(
+            set(exp["public_sub_urls"].keys()),
+            {"v2rayn", "shadowrocket", "clash", "singbox", "surge", "loon"},
+        )
+        self.assertTrue(exp["public_sub_urls"]["shadowrocket"].endswith("?format=shadowrocket"))
+        self.assertTrue(exp["public_sub_urls"]["surge"].endswith("?format=surge"))
+        self.assertTrue(exp["public_sub_urls"]["loon"].endswith("?format=loon"))
         self.assertTrue(exp["public_sub_urls"]["clash"].endswith("?format=clash"))
         self.assertTrue(exp["public_sub_urls"]["singbox"].endswith("?format=singbox"))
         self.assertEqual([p["tag"] for p in exp["lan_proxies"]], ["auto", "us"])

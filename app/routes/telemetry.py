@@ -1,0 +1,310 @@
+"""Telemetry, failover, Clash selector/delay, live connections, and Prometheus metrics routes."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+from app.audit_log import record_audit_event
+from app.builder import load_or_create_clash_api_secret
+from app.clash_client import close_connection as clash_close_connection
+from app.clash_client import extract_region_selectors
+from app.clash_client import summarize_connections as clash_summarize_connections
+from app.health_guard import load_failover_state
+from app.prometheus_metrics import (
+    load_or_create_metrics_token,
+    render_prometheus_metrics,
+    rotate_metrics_token,
+    verify_metrics_token,
+)
+from app.quota_store import (
+    get_all_sub_usage,
+    get_recent_samples,
+    get_sub_daily_usage,
+)
+from app.settings import load_settings
+
+
+class TelemetryRoutesMixin:
+    """Telemetry, failover, Clash selector/delay, live connections, and Prometheus metrics routes."""
+
+    def _get_clash_api_conn(self) -> tuple[int, str, list[str]]:
+        settings_path = self.state.data_dir / "settings.json"
+        if not settings_path.is_file():
+            return (0, "", [])
+        s = load_settings(settings_path)
+        c_port = int(s.get("clash_api_port", 0) or 0)
+        tags = [str(r["tag"]) for r in s["regions"] if r.get("enabled", True)]
+        if c_port <= 0:
+            return (0, "", tags)
+        secret = load_or_create_clash_api_secret(self.state.data_dir)
+        return (c_port, secret, tags)
+
+    def _build_failover_summary(self) -> dict[str, Any]:
+        enabled = False
+        interval_s = 60
+        threshold = 3
+        timeout_ms = 5000
+        settings_path = self.state.data_dir / "settings.json"
+        if settings_path.is_file():
+            try:
+                s = load_settings(settings_path)
+                enabled = bool(s.get("failover_enabled", False))
+                interval_s = int(s.get("failover_interval_seconds", 60))
+                threshold = int(s.get("failover_threshold", 3))
+                timeout_ms = int(s.get("failover_timeout_ms", 5000))
+            except Exception:
+                pass
+        return {
+            "enabled": enabled,
+            "interval_seconds": interval_s,
+            "threshold": threshold,
+            "timeout_ms": timeout_ms,
+            "state": load_failover_state(self.state.data_dir),
+        }
+
+    def _handle_get_telemetry(self) -> None:
+        sub_usage = get_all_sub_usage(self.state.data_dir)
+        failover_summary = self._build_failover_summary()
+        try:
+            c_port, c_secret, tags = self._get_clash_api_conn()
+        except Exception:
+            c_port, c_secret, tags = (0, "", [])
+        if c_port <= 0 or self.state.is_setup_mode():
+            self._send_json(
+                200,
+                {
+                    "available": False,
+                    "clash_api_port": c_port,
+                    "up_bps": 0,
+                    "down_bps": 0,
+                    "active_conns": 0,
+                    "history": get_recent_samples(self.state.data_dir, limit=30),
+                    "regions": {},
+                    "sub_usage": sub_usage,
+                    "failover": failover_summary,
+                },
+            )
+            return
+        try:
+            conns_payload = self._srv().clash_get_connections(c_port, c_secret)
+            proxies_payload = self._srv().clash_get_proxies(c_port, c_secret)
+            snap = self.state.collector.compute_live_rates(conns_payload)
+            regions_info = extract_region_selectors(proxies_payload, tags)
+            sub_usage = get_all_sub_usage(self.state.data_dir)
+            self._send_json(
+                200,
+                {
+                    "available": True,
+                    "clash_api_port": c_port,
+                    "up_bps": snap["up_bps"],
+                    "down_bps": snap["down_bps"],
+                    "active_conns": snap["active_conns"],
+                    "total_up": snap["total_up"],
+                    "total_down": snap["total_down"],
+                    "history": get_recent_samples(self.state.data_dir, limit=30),
+                    "regions": regions_info,
+                    "sub_usage": sub_usage,
+                    "failover": failover_summary,
+                },
+            )
+        except Exception:
+            self._send_json(
+                200,
+                {
+                    "available": False,
+                    "clash_api_port": c_port,
+                    "up_bps": 0,
+                    "down_bps": 0,
+                    "active_conns": 0,
+                    "history": get_recent_samples(self.state.data_dir, limit=30),
+                    "regions": {},
+                    "sub_usage": sub_usage,
+                    "failover": failover_summary,
+                },
+            )
+
+    def _handle_get_telemetry_daily(self, qs: dict[str, list[str]]) -> None:
+        sub_id = str((qs.get("sub_id") or [""])[0]).strip()
+        try:
+            days = int((qs.get("days") or ["30"])[0])
+        except ValueError:
+            days = 30
+        days = max(1, min(90, days))
+        series = get_sub_daily_usage(self.state.data_dir, sub_id=sub_id or None, days=days)
+        self._send_json(200, {"sub_id": sub_id, "days": days, "series": series})
+
+    def _handle_failover_check(self) -> None:
+        if self.state.is_setup_mode():
+            raise ValueError(
+                self._msg(
+                    "尚未完成初始化配置，无法执行健康巡检",
+                    "Setup not complete yet; unable to run failover check",
+                )
+            )
+        settings_path = self.state.data_dir / "settings.json"
+        settings = load_settings(settings_path)
+        c_port, c_secret, _ = self._get_clash_api_conn()
+        if c_port <= 0:
+            raise ValueError(
+                self._msg(
+                    "内部 clash_api 已禁用（clash_api_port=0）",
+                    "Internal clash_api is disabled (clash_api_port=0)",
+                )
+            )
+        if not settings.get("failover_enabled"):
+            raise ValueError(
+                self._msg(
+                    "请先在「全局与认证」中启用自动故障转移",
+                    "Enable Auto-Failover in Global & Auth settings first",
+                )
+            )
+        fo_state = self.state.health_guard.check_once(self.state.data_dir, settings, c_secret)
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "state": fo_state,
+            },
+        )
+
+    def _handle_proxies_delay(self) -> None:
+        body = self._read_json_body()
+        c_port, c_secret, tags = self._get_clash_api_conn()
+        if c_port <= 0:
+            raise ValueError(
+                self._msg(
+                    "内部 clash_api 已禁用（clash_api_port=0）",
+                    "Internal clash_api is disabled (clash_api_port=0)",
+                )
+            )
+        req_tag = str(body.get("tag") or "").strip().lower()
+        targets = [req_tag] if req_tag else tags
+        for t in targets:
+            if t not in tags:
+                raise ValueError(
+                    self._msg(f"未知或未启用的地区: {t}", f"Unknown or disabled region: {t}")
+                )
+        delays: dict[str, int | None] = {}
+        with ThreadPoolExecutor(max_workers=max(1, min(4, len(targets)))) as pool:
+            futs = {t: pool.submit(self._srv().clash_measure_delay, c_port, c_secret, t) for t in targets}
+            for t, fut in futs.items():
+                delays[t] = fut.result()
+        self._send_json(200, {"ok": True, "delays": delays})
+
+    def _handle_proxies_select(self) -> None:
+        body = self._read_json_body()
+        group = str(body.get("group") or "").strip().lower()
+        candidate = str(body.get("candidate") or "").strip()
+        c_port, c_secret, tags = self._get_clash_api_conn()
+        if c_port <= 0:
+            raise ValueError(
+                self._msg(
+                    "内部 clash_api 已禁用（clash_api_port=0）",
+                    "Internal clash_api is disabled (clash_api_port=0)",
+                )
+            )
+        allowed_groups = set(tags) | {f"{t}-hop" for t in tags}
+        if group not in allowed_groups:
+            raise ValueError(
+                self._msg(f"未知或未启用的地区组: {group}", f"Unknown or disabled region group: {group}")
+            )
+        self._srv().clash_select_proxy(c_port, c_secret, group, candidate)
+        self._send_json(200, {"ok": True, "group": group, "candidate": candidate})
+
+    def _handle_get_connections(self, qs: dict[str, list[str]]) -> None:
+        query = str((qs.get("q") or [""])[0]).strip().lower()
+        sub_filter = str((qs.get("sub_id") or [""])[0]).strip()
+        try:
+            c_port, c_secret, _ = self._get_clash_api_conn()
+        except Exception:
+            c_port, c_secret = (0, "")
+        if c_port <= 0 or self.state.is_setup_mode():
+            self._send_json(200, {"available": False, "connections": []})
+            return
+        try:
+            raw_conns = self._srv().clash_get_connections(c_port, c_secret)
+            rows = clash_summarize_connections(raw_conns, limit=200)
+            if sub_filter:
+                rows = [r for r in rows if r["sub_id"] == sub_filter]
+            if query:
+                rows = [
+                    r
+                    for r in rows
+                    if query in r["host"].lower()
+                    or query in r["sub_id"].lower()
+                    or query in " ".join(r["chains"]).lower()
+                ]
+            self._send_json(200, {"available": True, "connections": rows})
+        except Exception:
+            self._send_json(200, {"available": False, "connections": []})
+
+    def _handle_close_connection(self, conn_id: str) -> None:
+        c_port, c_secret, _ = self._get_clash_api_conn()
+        if c_port <= 0:
+            raise ValueError(
+                self._msg(
+                    "内部 clash_api 已禁用（clash_api_port=0）",
+                    "Internal clash_api is disabled (clash_api_port=0)",
+                )
+            )
+        clash_close_connection(c_port, c_secret, conn_id)
+        record_audit_event(self.state.data_dir, "connection_close", self.client_address[0], f"closed {conn_id}")
+        self._send_json(200, {"ok": True, "id": conn_id})
+
+    def _is_metrics_enabled(self) -> bool:
+        sp = self.state.data_dir / "settings.json"
+        if not sp.is_file():
+            return False
+        try:
+            return bool(load_settings(sp).get("metrics_enabled", False))
+        except Exception:
+            return False
+
+    def _handle_prometheus_metrics(self) -> None:
+        if not self._is_metrics_enabled():
+            self._send_json(404, {"error": "Metrics endpoint disabled"}, compress=False)
+            return
+        auth_hdr = self.headers.get("Authorization", "")
+        if not verify_metrics_token(self.state.data_dir, auth_hdr):
+            self._send_json(
+                401,
+                {"error": "Unauthorized"},
+                extra_headers=[("WWW-Authenticate", "Bearer")],
+                compress=False,
+            )
+            return
+        clash_state = None
+        try:
+            c_port, c_secret, _ = self._get_clash_api_conn()
+            if c_port > 0:
+                snap = self._srv().clash_get_connections(c_port, c_secret)
+                clash_state = self.state.collector.compute_live_rates(snap)
+        except Exception:
+            pass
+        text = render_prometheus_metrics(self.state.data_dir, clash_state=clash_state).encode("utf-8")
+        self.send_response(200)
+        self._security_headers()
+        self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(text)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(text)
+
+    def _handle_get_metrics_config(self) -> None:
+        self._send_json(
+            200,
+            {
+                "enabled": self._is_metrics_enabled(),
+                "token": load_or_create_metrics_token(self.state.data_dir),
+            },
+            compress=False,
+        )
+
+    def _handle_rotate_metrics_token(self) -> None:
+        self._drain_optional_body()
+        tok = rotate_metrics_token(self.state.data_dir)
+        record_audit_event(self.state.data_dir, "metrics_token_rotate", self.client_address[0], "Rotated /metrics bearer token")
+        self._send_json(200, {"ok": True, "token": tok}, compress=False)

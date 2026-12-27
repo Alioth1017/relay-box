@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Config History, Redacted Diff & One-Click Rollback (`app/config_history.py`)**: Added `schema_version` (`1`) validation in `settings.json`, automatic deduplicated snapshots (0700/0600, max 20 entries) on settings saves, rollbacks, and backup restores, redacted unified diff preview (`GET /api/settings/history/<id>/diff`), one-click rollback (`POST /api/settings/history/<id>/rollback`) with audit logging, and a collapsible Web Admin diff viewer.
+- **Shadowrocket, Surge & Loon Export Formats + Deep-Link Import**: Added native `sub_surge.conf` (Hysteria2) and `sub_loon.conf` (VLESS-Reality, Hysteria2, VLESS+WS) generators, `?format=shadowrocket|surge|loon` + UA auto-detection in `sub_server`, `deep_links` (`clash://`, `sing-box://`, `shadowrocket://`, `surge://`, `loon://`) in `/api/export`, Web Admin quick-import buttons, and zero-JS quick-import buttons in Guest Portal.
+- **Grafana & Prometheus Monitoring Pack (`deploy/monitoring/`)**: Added ready-to-import `grafana-dashboard.json` (schemaVersion 39), `prometheus-alerts.yml` (6 alert rules), and scrape setup guide.
+
+### Changed
+- **Zero-Regression Modularization**: Split `app/admin_server.py` (3,678 → ~960 lines) into 6 domain route mixins under `app/routes/` (`auth`, `settings`, `subscriptions`, `tls`, `telemetry`, `backup`), and split `app/web/app.js` (4,013 → ~360 lines) into zero-build native browser ES Modules under `app/web/js/*.mjs`. Bumped CI Node.js check to Node 22 covering all `.mjs` modules.
+
 ## [v1.0.0] - 2026-12-25
 
 ### Added

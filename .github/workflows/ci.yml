@@ -23,7 +23,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Python syntax check
         run: python3 -m py_compile $(find app scripts tests -name '*.py' | sort)
@@ -44,7 +44,10 @@ jobs:
             scripts/install.sh
 
       - name: JavaScript syntax check
-        run: node --check app/web/i18n.js app/web/app.js docs/main.js
+        run: |
+          for f in app/web/i18n.js app/web/app.js app/web/js/*.mjs docs/main.js; do
+            node --check "$f"
+          done
 
       - name: Check i18n key parity
         run: |
@@ -85,6 +88,7 @@ jobs:
             -v "${GITHUB_WORKSPACE}/scripts:/opt/relay-box/scripts:ro" \
             -v "${GITHUB_WORKSPACE}/tests:/opt/relay-box/tests:ro" \
             -v "${GITHUB_WORKSPACE}/docs:/opt/relay-box/docs:ro" \
+            -v "${GITHUB_WORKSPACE}/deploy:/opt/relay-box/deploy:ro" \
             -v "${GITHUB_WORKSPACE}/CHANGELOG.md:/opt/relay-box/CHANGELOG.md:ro" \
             -v "${GITHUB_WORKSPACE}/README.md:/opt/relay-box/README.md:ro" \
             -v "${GITHUB_WORKSPACE}/README.zh-CN.md:/opt/relay-box/README.zh-CN.md:ro" \

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import html
 import io
 from urllib.parse import quote
@@ -54,7 +55,8 @@ def render_portal_html(
             "expiry": "到期时间",
             "never": "长期有效",
             "feeds": "客户端订阅地址",
-            "qr_hint": "使用代理客户端扫码导入（Clash / v2rayN / sing-box）",
+            "quick_import": "一键导入客户端",
+            "qr_hint": "使用代理客户端扫码导入（Clash / v2rayN / sing-box / Shadowrocket / Surge / Loon）",
             "footer": "只读访客视图 · 仅展示当前订阅状态",
         }
         if is_zh
@@ -69,7 +71,8 @@ def render_portal_html(
             "expiry": "Expires",
             "never": "Never",
             "feeds": "Subscription Feeds",
-            "qr_hint": "Scan with your proxy client (Clash / v2rayN / sing-box)",
+            "quick_import": "Quick Import",
+            "qr_hint": "Scan with your proxy client (Clash / v2rayN / sing-box / Shadowrocket / Surge / Loon)",
             "footer": "Read-only guest view · Shows only this subscription",
         }
     )
@@ -92,9 +95,25 @@ def render_portal_html(
     expiry_display = expires_at or t["never"]
     urls = [
         ("v2rayN / Universal", base_sub_url),
+        ("Shadowrocket", f"{base_sub_url}?format=shadowrocket"),
         ("Clash / Mihomo", f"{base_sub_url}?format=clash"),
         ("sing-box", f"{base_sub_url}?format=singbox"),
+        ("Surge 5+", f"{base_sub_url}?format=surge"),
+        ("Loon", f"{base_sub_url}?format=loon"),
     ]
+    sr_b64 = base64.urlsafe_b64encode(f"{base_sub_url}?format=shadowrocket".encode()).decode("ascii").rstrip("=")
+    enc_name = quote(name, safe="")
+    quick_links = [
+        ("Clash", f"clash://install-config?url={quote(base_sub_url + '?format=clash', safe='')}&name={enc_name}"),
+        ("sing-box", f"sing-box://import-remote-profile?url={quote(base_sub_url + '?format=singbox', safe='')}#{enc_name}"),
+        ("Shadowrocket", f"shadowrocket://add/sub://{sr_b64}?remark={enc_name}"),
+        ("Surge", f"surge:///install-config?url={quote(base_sub_url + '?format=surge', safe='')}"),
+        ("Loon", f"loon://import?sub={quote(base_sub_url + '?format=loon', safe='')}"),
+    ]
+    quick_html = "".join(
+        f'<a class="qbtn" href="{html.escape(href, quote=True)}">{html.escape(label)}</a>'
+        for label, href in quick_links
+    )
     qr_uri = _qr_data_uri(base_sub_url)
     qr_block = (
         f'<div class="qr"><img src="{html.escape(qr_uri, quote=True)}" alt="Subscription QR" width="180" height="180"><p>{html.escape(t["qr_hint"])}</p></div>'
@@ -139,6 +158,9 @@ h1{{margin:0;font-size:1.25rem}}
 h2{{font-size:.95rem;margin:18px 0 10px}}
 .feed{{margin-bottom:10px}}
 .feed code{{display:block;padding:8px 10px;border-radius:8px;background:var(--code);font-size:.78rem;word-break:break-all;border:1px solid var(--border)}}
+.qrow{{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}}
+.qbtn{{display:inline-flex;align-items:center;padding:6px 12px;border-radius:8px;border:1px solid var(--border);background:var(--code);color:var(--text);text-decoration:none;font-size:.82rem;font-weight:600}}
+.qbtn:hover{{border-color:var(--accent);color:var(--accent)}}
 footer{{margin-top:18px;font-size:.76rem;color:var(--muted);text-align:center}}
 </style>
 </head>
@@ -160,6 +182,8 @@ footer{{margin-top:18px;font-size:.76rem;color:var(--muted);text-align:center}}
     </div>
   </div>
   {qr_block}
+  <h2>{html.escape(t['quick_import'])}</h2>
+  <div class="qrow">{quick_html}</div>
   <h2>{html.escape(t['feeds'])}</h2>
   {feeds_html}
   <footer>{html.escape(t['footer'])}</footer>

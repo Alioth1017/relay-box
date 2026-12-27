@@ -1,0 +1,56 @@
+groups:
+  - name: relay-box
+    rules:
+      - alert: RelayBoxDown
+        expr: relay_box_up == 0 or absent(relay_box_up)
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "relay-box admin metrics endpoint is unreachable"
+          description: "relay_box_up has been 0 or missing for more than 2 minutes."
+
+      - alert: RelayBoxSyncFailed
+        expr: relay_box_last_sync_ok == 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "relay-box upstream subscription sync failed"
+          description: "relay_box_last_sync_ok has remained 0 for over 15 minutes."
+
+      - alert: RelayBoxRegionFailoverDegraded
+        expr: relay_box_region_failover_consecutive_failures >= 3
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Region {{ $labels.region }} ({{ $labels.group }}) health checks failing"
+          description: "Consecutive probe failures reached {{ $value }}."
+
+      - alert: RelayBoxTlsCertExpiringSoon
+        expr: relay_box_tls_cert_days_remaining < 15
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "relay-box TLS certificate expires in {{ $value }} days"
+          description: "Renew the TLS certificate or verify AliDNS auto-renew configuration."
+
+      - alert: RelayBoxTlsCertCritical
+        expr: relay_box_tls_cert_days_remaining < 5
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "relay-box TLS certificate critically close to expiry ({{ $value }} days)"
+          description: "Immediate TLS renewal is required to avoid subscription or admin outages."
+
+      - alert: RelayBoxSubscriptionQuotaHigh
+        expr: (relay_box_subscription_used_bytes / clamp_min(relay_box_subscription_limit_bytes, 1)) > 0.9 and relay_box_subscription_limit_bytes > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Subscription {{ $labels.sub_id }} exceeded 90% monthly quota"
+          description: "Monthly traffic usage ratio is {{ $value | humanizePercentage }}."
