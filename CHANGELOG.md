@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v2.0.0] - 2026-12-28
+
 ### Added
 - **Unified Multi-Format Subscription Exporter (`app/sub_exporter.py`)**: Extracted normalized 6-format generation (`v2rayn`, `shadowrocket`, `clash`, `singbox`, `surge`, `loon`) with deterministic tag deduplication, reserved-name avoidance (`auto`/`direct`/`block`/`proxy`/`reject`), and strict Surge/Loon INI delimiter/control-character sanitization.
 - **Encrypted Backup UI Restore & Legacy Compatibility (`app/backup_sync.py`, `app/routes/backup.py`)**: Added unified `build_backup_snapshot()` (`schema_version: 1` + `tls_prefs`), legacy scheduled backup (`version: 1` / `tls_state`) restoration that strips runtime `last_job` state, local `.enc.json` upload/decrypt/preview (`dry_run: true`) in **TLS & Logs**, in-process OpenSSL `libcrypto` EVP AES-256-CBC decryption (avoiding argv key exposure), HMAC-before-decrypt validation, and strict `10 MiB` / PBKDF2 `iter` bounds checks.
@@ -194,7 +196,8 @@ Major UX and subscription overhaul with isolated multi-subscription exports, opt
 - Embedded Python Web Admin UI, Setup Mode recovery, `relay-cli`, and local file denylist / `ADMIN_PORT` collision guards.
 - Multi-arch Docker image publishing (`linux/amd64`, `linux/arm64` on GHCR), GitHub Actions CI, and cross-platform bare-metal deployment (`systemd` / `launchd`).
 
-[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v2.0.0...HEAD
+[v2.0.0]: https://github.com/Alioth1017/relay-box/compare/v1.2.0...v2.0.0
 [v1.2.0]: https://github.com/Alioth1017/relay-box/compare/v1.1.0...v1.2.0
 [v1.1.0]: https://github.com/Alioth1017/relay-box/compare/v1.0.0...v1.1.0
 [v1.0.0]: https://github.com/Alioth1017/relay-box/compare/v0.10.0...v1.0.0
