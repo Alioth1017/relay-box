@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 import http.client
+import ipaddress
 import json
 import threading
 import time
@@ -193,9 +194,17 @@ def _normalize_src_ip(raw_ip: Any) -> str:
         val = val[1:-1]
     if not val:
         return ""
-    if val.lower().startswith("::ffff:") and "." in val:
-        return val[7:]
-    return val
+    try:
+        addr = ipaddress.ip_address(val)
+    except ValueError:
+        if val.lower().startswith("::ffff:") and "." in val:
+            return val[7:]
+        return val
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            return str(addr.ipv4_mapped)
+        return ipaddress.IPv6Network(f"{addr}/64", strict=False).compressed
+    return str(addr)
 
 
 def summarize_subscription_ips(conn_payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -210,7 +219,8 @@ def summarize_subscription_ips(conn_payload: dict[str, Any]) -> dict[str, dict[s
     for item in raw_conns:
         if not isinstance(item, dict):
             continue
-        meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+        raw_meta = item.get("metadata")
+        meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
         sub_id = "default"
         for cand in (
             str(meta.get("user") or ""),
@@ -251,7 +261,8 @@ def summarize_connections(conn_payload: dict[str, Any], *, limit: int = 100) -> 
         cid = str(item.get("id") or "").strip()
         if not cid:
             continue
-        meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+        raw_meta = item.get("metadata")
+        meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
         sub_id = "default"
         for cand in (
             str(meta.get("user") or ""),
@@ -268,7 +279,8 @@ def summarize_connections(conn_payload: dict[str, Any], *, limit: int = 100) -> 
             dest_port = int(port_raw) if port_raw is not None and str(port_raw).isdigit() else 0
         except (TypeError, ValueError):
             dest_port = 0
-        chains = item.get("chains") if isinstance(item.get("chains"), list) else []
+        raw_chains = item.get("chains")
+        chains: list[Any] = raw_chains if isinstance(raw_chains, list) else []
         rows.append(
             {
                 "id": cid,

@@ -491,6 +491,7 @@ def default_settings_template() -> dict[str, Any]:
         "public_tuic_enabled": False,
         "public_tuic_port": 20824,
         "public_tuic_congestion": "bbr",
+        "public_resolve_private_block": False,
         "failover_enabled": False,
         "failover_interval_seconds": 60,
         "failover_threshold": 3,
@@ -657,6 +658,10 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
     public_tuic_congestion = str(raw.get("public_tuic_congestion") or "bbr").strip().lower()
     if public_tuic_congestion not in TUIC_CONGESTION_CONTROLS:
         raise ValueError(f"public_tuic_congestion must be one of {list(TUIC_CONGESTION_CONTROLS)}")
+
+    public_resolve_private_block = raw.get("public_resolve_private_block", False)
+    if not isinstance(public_resolve_private_block, bool):
+        raise ValueError("public_resolve_private_block must be a boolean")
 
     failover_enabled = raw.get("failover_enabled", False)
     if not isinstance(failover_enabled, bool):
@@ -1353,6 +1358,7 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         "public_tuic_enabled": public_tuic_enabled,
         "public_tuic_port": public_tuic_port,
         "public_tuic_congestion": public_tuic_congestion,
+        "public_resolve_private_block": public_resolve_private_block,
         "failover_enabled": failover_enabled,
         "failover_interval_seconds": failover_interval_seconds,
         "failover_threshold": failover_threshold,

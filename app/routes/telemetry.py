@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from app.audit_log import record_audit_event
-from app.builder import load_or_create_clash_api_secret
+from app.builder import SUB_ID_RE, load_or_create_clash_api_secret
 from app.clash_client import close_connection as clash_close_connection
 from app.clash_client import extract_region_selectors, summarize_subscription_ips
 from app.clash_client import summarize_connections as clash_summarize_connections
@@ -25,8 +26,10 @@ from app.quota_store import (
 )
 from app.settings import load_settings
 
+from ._base import _RouteMixinBase
 
-class TelemetryRoutesMixin:
+
+class TelemetryRoutesMixin(_RouteMixinBase):
     """Telemetry, failover, Clash selector/delay, live connections, and Prometheus metrics routes."""
 
     def _get_clash_api_conn(self) -> tuple[int, str, list[str]]:
@@ -157,13 +160,43 @@ class TelemetryRoutesMixin:
 
     def _handle_get_telemetry_daily(self, qs: dict[str, list[str]]) -> None:
         sub_id = str((qs.get("sub_id") or [""])[0]).strip()
+        if sub_id and sub_id != "default" and not SUB_ID_RE.match(sub_id):
+            raise ValueError(
+                self._msg(
+                    f"无效的订阅标识: {sub_id}",
+                    f"Invalid subscription id: {sub_id}",
+                )
+            )
         try:
             days = int((qs.get("days") or ["30"])[0])
         except ValueError:
             days = 30
         days = max(1, min(90, days))
         series = get_sub_daily_usage(self.state.data_dir, sub_id=sub_id or None, days=days)
-        self._send_json(200, {"sub_id": sub_id, "days": days, "series": series})
+        subscriptions: list[dict[str, str]] = [
+            {"id": "default", "name": self._msg("默认全量订阅", "Default (All Regions)")}
+        ]
+        pub_path = self.state.data_dir / "public_inbound.json"
+        if pub_path.is_file():
+            try:
+                pub = json.loads(pub_path.read_text(encoding="utf-8"))
+                for sub in pub.get("subscriptions") or []:
+                    if isinstance(sub, dict) and sub.get("id"):
+                        sid = str(sub["id"])
+                        subscriptions.append(
+                            {"id": sid, "name": str(sub.get("name") or sid)}
+                        )
+            except (OSError, ValueError, TypeError):
+                pass
+        self._send_json(
+            200,
+            {
+                "sub_id": sub_id,
+                "days": days,
+                "series": series,
+                "subscriptions": subscriptions,
+            },
+        )
 
     def _handle_failover_check(self) -> None:
         if self.state.is_setup_mode():
@@ -210,6 +243,51 @@ class TelemetryRoutesMixin:
                 )
             )
         req_tag = str(body.get("tag") or "").strip().lower()
+        req_candidate = str(body.get("candidate") or "").strip()
+        if req_candidate:
+            if req_tag and req_tag not in tags:
+                raise ValueError(
+                    self._msg(f"未知或未启用的地区: {req_tag}", f"Unknown or disabled region: {req_tag}")
+                )
+            if any(
+                ch.isspace() or ch in {"/", "\\", "?"} or ord(ch) < 32 or ord(ch) == 127
+                for ch in req_candidate
+            ):
+                raise ValueError(
+                    self._msg(f"无效的候选节点标识: {req_candidate}", f"Invalid candidate: {req_candidate}")
+                )
+            scoped_tags = [req_tag] if req_tag else tags
+            allowed_candidates: set[str] = set()
+            proxies_payload = self._srv().clash_get_proxies(c_port, c_secret)
+            selectors = extract_region_selectors(proxies_payload, scoped_tags)
+            for rtag in scoped_tags:
+                allowed_candidates.add(rtag)
+                rinfo = selectors.get(rtag)
+                if isinstance(rinfo, dict):
+                    sel_group = str(rinfo.get("selector_group") or "").strip()
+                    if sel_group:
+                        allowed_candidates.add(sel_group)
+                    for cand in rinfo.get("all") or []:
+                        if isinstance(cand, str) and cand.strip():
+                            allowed_candidates.add(cand.strip())
+            if req_candidate not in allowed_candidates:
+                raise ValueError(
+                    self._msg(
+                        f"未知或未启用的候选节点: {req_candidate}",
+                        f"Unknown or disabled candidate: {req_candidate}",
+                    )
+                )
+            delay = self._srv().clash_measure_delay(c_port, c_secret, req_candidate)
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "candidate": req_candidate,
+                    "delay_ms": delay,
+                    "delays": {req_candidate: delay},
+                },
+            )
+            return
         targets = [req_tag] if req_tag else tags
         for t in targets:
             if t not in tags:

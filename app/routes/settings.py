@@ -21,18 +21,23 @@ from app.admin_helpers import redact_config_obj as _redact_config_obj
 from app.admin_helpers import tcp_open_many as _tcp_open_many
 from app.audit_log import list_audit_events, record_audit_event
 from app.builder import (
+    CLASH_API_FILENAME,
     inspect_region_nodes,
     select_node_for_region,
+    select_nodes_for_region,
     sync_once,
     write_secure_file,
 )
+from app.clash_client import extract_region_selectors
+from app.clash_client import get_proxies as clash_get_proxies
 from app.config_history import (
     diff_settings_snapshot,
     list_settings_history,
     load_settings_snapshot,
     record_settings_snapshot,
 )
-from app.fetcher import fetch_text
+from app.fetcher import fetch_text, load_region_cache, save_region_cache
+from app.health_guard import load_failover_state
 from app.parsers import parse_subscription
 from app.rulesets import BUILTIN_RULE_SETS
 from app.settings import (
@@ -52,8 +57,10 @@ from app.settings import (
 )
 from app.version import check_latest_release
 
+from ._base import _RouteMixinBase
 
-class SettingsRoutesMixin:
+
+class SettingsRoutesMixin(_RouteMixinBase):
     """Status, settings, preview, sync, core reload, probe, logs, SSE, version, and audit routes."""
 
     def _handle_status(self) -> None:
@@ -426,13 +433,13 @@ class SettingsRoutesMixin:
                             self.state.data_dir,
                             old_parsed,
                             source="pre_change",
-                            actor_ip=self.client_address[0],
+                            actor_ip=self._audit_actor(),
                         )
                 record_settings_snapshot(
                     self.state.data_dir,
                     validated,
                     source="put_settings",
-                    actor_ip=self.client_address[0],
+                    actor_ip=self._audit_actor(),
                 )
             except Exception:
                 pass
@@ -491,7 +498,9 @@ class SettingsRoutesMixin:
                     maybe_old = json.loads(old_bytes.decode("utf-8"))
                     if isinstance(maybe_old, dict):
                         old_parsed = maybe_old
-                        old_sub_port = int(maybe_old.get("sub_port"))
+                        raw_sub_port = maybe_old.get("sub_port")
+                        if raw_sub_port is not None:
+                            old_sub_port = int(raw_sub_port)
                 except Exception:
                     pass
 
@@ -533,20 +542,20 @@ class SettingsRoutesMixin:
                         self.state.data_dir,
                         old_parsed,
                         source="pre_rollback",
-                        actor_ip=self.client_address[0],
+                        actor_ip=self._audit_actor(),
                     )
                 record_settings_snapshot(
                     self.state.data_dir,
                     validated,
                     source="rollback",
-                    actor_ip=self.client_address[0],
+                    actor_ip=self._audit_actor(),
                 )
             except Exception:
                 pass
             record_audit_event(
                 self.state.data_dir,
                 "settings_rollback",
-                self.client_address[0],
+                self._audit_actor(),
                 f"Rolled back settings to {rev_id}",
             )
             self._send_json(
@@ -568,16 +577,15 @@ class SettingsRoutesMixin:
         if region is None:
             raise FileNotFoundError(self._msg(f"未找到地区: {tag}", f"Region not found: {tag}"))
         refresh = str((qs.get("refresh") or ["0"])[0]).strip().lower() in {"1", "true", "yes"}
-        cache_path = self.state.data_dir / "cache" / f"{tag}.txt"
-        raw_text = ""
+        cache_dir = self.state.data_dir / "cache"
+        nodes = []
         from_cache = False
-        if not refresh and cache_path.is_file():
-            try:
-                raw_text = cache_path.read_text(encoding="utf-8")
+        if not refresh:
+            cached_nodes = load_region_cache(cache_dir, tag)
+            if cached_nodes is not None:
+                nodes = cached_nodes
                 from_cache = True
-            except OSError:
-                raw_text = ""
-        if not raw_text:
+        if not from_cache:
             raw_text = fetch_text(
                 str(region["sub_url"]),
                 timeout=int(settings.get("fetch_timeout_seconds", 15)),
@@ -585,9 +593,139 @@ class SettingsRoutesMixin:
                 proxy_url=str(settings.get("fetch_proxy") or ""),
                 allowed_file_root=self.state.data_dir,
             )
-            write_secure_file(cache_path, raw_text)
-        nodes = parse_subscription(raw_text)
+            nodes = parse_subscription(raw_text, source_url=str(region["sub_url"]))
+            if nodes:
+                save_region_cache(cache_dir, tag, nodes)
         items = inspect_region_nodes(nodes, region)
+
+        detour_exit_id = str(region.get("detour_exit") or "").strip().lower()
+        hop_tag = f"{tag}-hop" if detour_exit_id else tag
+        try:
+            ordered_selected = select_nodes_for_region(nodes, region)
+        except RuntimeError:
+            ordered_selected = []
+        candidate_tag_by_id: dict[int, str] = {}
+        if len(ordered_selected) > 1:
+            candidate_tag_by_id = {
+                id(node): f"{hop_tag}#{idx}" for idx, node in enumerate(ordered_selected, start=1)
+            }
+        elif len(ordered_selected) == 1:
+            candidate_tag_by_id = {id(ordered_selected[0]): hop_tag}
+        valid_candidate_tags = set(candidate_tag_by_id.values())
+
+        failover_state = load_failover_state(self.state.data_dir)
+        raw_groups = failover_state.get("groups")
+        groups_map: dict[str, Any] = raw_groups if isinstance(raw_groups, dict) else {}
+        g_state: dict[str, Any] = {}
+        for g_key in (hop_tag, tag):
+            cand_g = groups_map.get(g_key)
+            if isinstance(cand_g, dict):
+                g_state = cand_g
+                break
+        if not g_state:
+            for cand_g in groups_map.values():
+                if isinstance(cand_g, dict) and str(cand_g.get("region") or "").strip().lower() == tag:
+                    g_state = cand_g
+                    break
+
+        sel_info: dict[str, Any] = {}
+        clash_port = int(settings.get("clash_api_port", 0) or 0)
+        clash_api_path = self.state.data_dir / CLASH_API_FILENAME
+        if clash_port > 0 and clash_api_path.is_file() and not self.state.is_setup_mode():
+            try:
+                clash_meta = json.loads(clash_api_path.read_text(encoding="utf-8"))
+                clash_secret = str(clash_meta.get("secret") or "") if isinstance(clash_meta, dict) else ""
+                if clash_secret:
+                    proxies_payload = clash_get_proxies(clash_port, clash_secret, timeout=0.8)
+                    sel_info = extract_region_selectors(proxies_payload, [tag]).get(tag) or {}
+            except Exception:
+                sel_info = {}
+
+        cand_remarks_raw = g_state.get("candidate_remarks")
+        candidate_remarks: dict[str, str] = (
+            {str(k): str(v) for k, v in cand_remarks_raw.items()}
+            if isinstance(cand_remarks_raw, dict)
+            else {}
+        )
+        raw_cand_delays = sel_info.get("candidate_delays")
+        cand_delays: dict[str, int | None] = (
+            dict(raw_cand_delays) if isinstance(raw_cand_delays, dict) else {}
+        )
+        active_cand = str(sel_info.get("now") or g_state.get("active_candidate") or "")
+        if not active_cand and ordered_selected:
+            active_cand = candidate_tag_by_id.get(id(ordered_selected[0]), "")
+
+        last_delay_raw = g_state.get("last_delay_ms")
+        last_delay_ms = (
+            int(last_delay_raw)
+            if isinstance(last_delay_raw, (int, float)) and not isinstance(last_delay_raw, bool) and last_delay_raw > 0
+            else None
+        )
+        if active_cand and cand_delays.get(active_cand) is None and last_delay_ms is not None:
+            cand_delays[active_cand] = last_delay_ms
+
+        active_matches_pool = bool(active_cand and active_cand in valid_candidate_tags)
+        active_remark = str(candidate_remarks.get(active_cand) or "")
+        for node, item in zip(nodes, items, strict=True):
+            c_tag = candidate_tag_by_id.get(id(node), "")
+            delay_val = cand_delays.get(c_tag) if c_tag else None
+            delay_int = (
+                int(delay_val)
+                if isinstance(delay_val, (int, float)) and not isinstance(delay_val, bool) and delay_val > 0
+                else None
+            )
+            item["candidate_tag"] = c_tag
+            if active_matches_pool:
+                item["selected"] = bool(c_tag and c_tag == active_cand)
+            item["delay_ms"] = delay_int
+            if c_tag and c_tag == active_cand and not active_remark:
+                active_remark = str(item.get("remark") or "")
+
+        active_delay_raw = cand_delays.get(active_cand) if active_cand else None
+        active_delay_ms = (
+            int(active_delay_raw)
+            if isinstance(active_delay_raw, (int, float)) and not isinstance(active_delay_raw, bool) and active_delay_raw > 0
+            else last_delay_ms
+        )
+        region_events: list[dict[str, Any]] = []
+        for ev in failover_state.get("recent_events") or []:
+            if not isinstance(ev, dict):
+                continue
+            ev_region = str(ev.get("region") or "").strip().lower()
+            ev_group = str(ev.get("group") or "").strip().lower()
+            if ev_region != tag and ev_group not in {tag, hop_tag}:
+                continue
+            from_c = str(ev.get("from_candidate") or "")
+            to_c = str(ev.get("to_candidate") or "")
+            ev_delay = ev.get("delay_ms")
+            region_events.append(
+                {
+                    "ts": str(ev.get("ts") or ""),
+                    "region": str(ev.get("region") or tag),
+                    "group": str(ev.get("group") or hop_tag),
+                    "from_candidate": from_c,
+                    "to_candidate": to_c,
+                    "from_remark": str(ev.get("from_remark") or candidate_remarks.get(from_c) or ""),
+                    "to_remark": str(ev.get("to_remark") or candidate_remarks.get(to_c) or ""),
+                    "delay_ms": (
+                        int(ev_delay)
+                        if isinstance(ev_delay, (int, float)) and not isinstance(ev_delay, bool)
+                        else None
+                    ),
+                }
+            )
+        failover_info = {
+            "enabled": bool(settings.get("failover_enabled", False)),
+            "group": str(g_state.get("group") or sel_info.get("selector_group") or hop_tag),
+            "active_candidate": active_cand,
+            "active_remark": active_remark,
+            "consecutive_failures": int(g_state.get("consecutive_failures") or 0),
+            "last_delay_ms": active_delay_ms,
+            "last_check_at": str(g_state.get("last_check_at") or failover_state.get("last_check_at") or ""),
+            "last_error": str(g_state.get("last_error") or ""),
+            "candidate_remarks": candidate_remarks,
+            "recent_events": region_events,
+        }
         self._send_json(
             200,
             {
@@ -597,6 +735,7 @@ class SettingsRoutesMixin:
                 "total": len(items),
                 "pinned_nodes": list(region.get("pinned_nodes") or []),
                 "blocked_nodes": list(region.get("blocked_nodes") or []),
+                "failover": failover_info,
                 "nodes": items,
             },
         )
@@ -612,7 +751,8 @@ class SettingsRoutesMixin:
             old_raw = json.loads(old_bytes.decode("utf-8"))
             if not isinstance(old_raw, dict):
                 raise ValueError("Invalid settings.json")
-            regions = old_raw.get("regions") if isinstance(old_raw.get("regions"), list) else []
+            raw_regions = old_raw.get("regions")
+            regions: list[Any] = raw_regions if isinstance(raw_regions, list) else []
             target = next((r for r in regions if isinstance(r, dict) and str(r.get("tag") or "").lower() == tag), None)
             if target is None:
                 raise FileNotFoundError(self._msg(f"未找到地区: {tag}", f"Region not found: {tag}"))
@@ -643,20 +783,20 @@ class SettingsRoutesMixin:
                     self.state.data_dir,
                     json.loads(old_bytes.decode("utf-8")),
                     source="pre_change",
-                    actor_ip=self.client_address[0],
+                    actor_ip=self._audit_actor(),
                 )
                 record_settings_snapshot(
                     self.state.data_dir,
                     validated,
                     source="node_pins",
-                    actor_ip=self.client_address[0],
+                    actor_ip=self._audit_actor(),
                 )
             except Exception:
                 pass
             record_audit_event(
                 self.state.data_dir,
                 "region_nodes_update",
-                self.client_address[0],
+                self._audit_actor(),
                 f"Updated pin/block overrides for {tag}",
             )
             updated_region = next(r for r in validated["regions"] if r["tag"] == tag)

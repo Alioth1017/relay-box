@@ -155,7 +155,7 @@ def validate_custom_ruleset_url(url: str, label: str = "rule_sets.url") -> str:
     except OSError:
         infos = []
     for info in infos:
-        addr = info[4][0]
+        addr = str(info[4][0])
         try:
             resolved_ip = ipaddress.ip_address(addr.split("%", 1)[0])
         except ValueError:

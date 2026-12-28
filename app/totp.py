@@ -125,7 +125,8 @@ def _load_totp_raw(data_dir: Path) -> dict[str, Any]:
 def get_totp_status(data_dir: Path) -> dict[str, Any]:
     raw = _load_totp_raw(data_dir)
     enabled = bool(raw.get("enabled") and raw.get("secret"))
-    recovery = raw.get("recovery_hashes") if isinstance(raw.get("recovery_hashes"), list) else []
+    raw_recovery = raw.get("recovery_hashes")
+    recovery: list[Any] = raw_recovery if isinstance(raw_recovery, list) else []
     return {
         "enabled": enabled,
         "pending_setup": bool(raw.get("pending_secret")),

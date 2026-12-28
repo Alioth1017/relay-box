@@ -57,9 +57,11 @@ Turn any networked host (**Linux / macOS Intel `x86_64` / Apple Silicon `arm64` 
 - **Observability, sharing & security (`v0.10`–`v1.0`)**:
   - **Daily trends, live connections & audit log**: 90-day `sub_daily_usage` trend chart, active connection search with one-click disconnect, bounded SSE live logs (`GET /api/logs/stream`), and a redacted 500-event SQLite audit log.
   - **Prometheus `/metrics` & Guest Portal**: Opt-in Bearer-authenticated Prometheus 0.0.4 exporter, and an opt-in zero-JS read-only `/portal/<token>` subscription status page.
-  - **TOTP 2FA & encrypted off-site backups**: Pure-stdlib RFC 6238 2FA (recovery codes + `relay-cli reset-2fa`), scheduled Encrypt-then-MAC (`AES-256-CBC` + `HMAC-SHA256`) backups to WebDAV, S3-compatible (SigV4), or Telegram, and local `.enc.json` encrypted backup upload with passphrase decryption and `dry_run` preview restore in **TLS & Logs** (compatible with legacy `version: 1` scheduled backups).
-  - **Trusted reverse-proxy SSO (env-only)**: Fail-closed SSO via `ADMIN_TRUSTED_PROXIES`, `ADMIN_SSO_USER_HEADER`, and `ADMIN_SSO_ALLOWED_USERS` (with optional `ADMIN_SSO_TRUST_PROTO` and `ADMIN_SSO_DISABLE_PASSWORD_LOGIN`), header-smuggling protection, unified HTTPS proxy detection (`Origin`, `Secure` cookies, HSTS), instant per-request revocation, and `POST /api/sso/login`. *Security note*: `Cf-Access-Authenticated-User-Email` is only safe behind a private `cloudflared` tunnel IP — never add Cloudflare public edge ranges to `ADMIN_TRUSTED_PROXIES`.
-  - **Lightweight multi-node federation (read-only hub)**: Aggregate up to 16 peer `relay-box` nodes into an isolated 6-format merged feed under `data/federation/` with pinned-IP SSRF guards, zero redirects, self-loop protection (`X-Relay-Box-Federation: 1`), node sanitization, opt-in Bearer-authenticated `GET /fed-status` on `sub_server` (and `v1.2.0` `/metrics` compatibility), and a Dashboard fleet status card.
+  - **TOTP 2FA & encrypted off-site backups**: Pure-stdlib RFC 6238 2FA (recovery codes + `relay-cli reset-2fa`), scheduled Encrypt-then-MAC (`AES-256-CBC` + `HMAC-SHA256`) backups to WebDAV, S3-compatible (SigV4), or Telegram, local `.enc.json` upload/decrypt/preview (`dry_run`), plus **remote encrypted backup browse, pull & restore** (`GET /api/backup/sync/remote`, `POST /api/backup/sync/restore`, WebDAV/S3 only with pinned-IP SSRF guards, zero redirects, safe UTF-8 Expat XML parsing, `10 MiB` cap, and mandatory explicit passphrase input) in **TLS & Logs**.
+  - **Per-subscription routing, scoped DNS guard & IPv6 `/64` normalization**: Custom subscriptions support `route_rule_ids` (`inherit` / `none` / custom subset) using an inverted rule loop (`<= 50` public smart rules, `block` covers all inbound users to prevent bypass), automatic `action: resolve` + private/link-local/CGNAT rejection on public `direct` rules (plus optional `public_resolve_private_block`), lightweight daily traffic `sub_id` filtering, and IPv6 `/64` prefix aggregation for `sub_ip_limit`.
+  - **Trusted reverse-proxy SSO & persistent revocation**: Fail-closed env-only SSO (`ADMIN_TRUSTED_PROXIES`, `ADMIN_SSO_USER_HEADER`, `ADMIN_SSO_ALLOWED_USERS`, optional `ADMIN_SSO_TRUST_PROTO` and `ADMIN_SSO_DISABLE_PASSWORD_LOGIN`), header-smuggling protection, unified HTTPS proxy detection (`Origin`, `Secure` cookies, HSTS), instant per-request revocation, `POST /api/sso/login`, and `0600` persisted session revocations (`data/revoked_sessions.json`, max 1024 entries with secret rotation on overflow). *Security note*: `Cf-Access-Authenticated-User-Email` is only safe behind a private `cloudflared` tunnel IP — never add Cloudflare public edge ranges to `ADMIN_TRUSTED_PROXIES`.
+  - **Lightweight multi-node federation (async read-only hub)**: Aggregate up to 16 peer `relay-box` nodes into an isolated 6-format merged feed under `data/federation/` with pinned-IP SSRF guards, zero redirects, self-loop protection (`X-Relay-Box-Federation: 1`), node sanitization, single-flight async sync (`POST /api/federation/sync` returning `202`, anti-resurrection config recheck, `.fed_sync.lock`), `clear_metrics_token`, `truncated` warning badge, opt-in Bearer-authenticated `GET /fed-status` on `sub_server` (and `v1.2.0` `/metrics` compatibility), and a Dashboard fleet status card.
+  - **Opt-in hardened non-root & read-only deployment (`docker-compose.hardened.yml`)**: Separate Compose file running as UID/GID `10001:10001` with `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, and `tmpfs /tmp` (default `Dockerfile` stays root for zero-breaking upgrades on existing `0:0` `./data` directories).
   - **Opt-in Linux TUN / transparent gateway (`docker-compose.tun.yml`)**: Separate Linux-only host-networked Compose file (`cap_drop: [ALL]`, `cap_add: [NET_ADMIN]`, `/dev/net/tun`, pinned `ADMIN_HOST`, no `ports:`/`sysctls:`) with 3-gate runtime checks, mandatory `dns_mode="custom"`, and `in-tun`-scoped `hijack-dns`. Not supported on Docker Desktop macOS/Windows.
   - **One-line installer & NAS/panel templates**: Use [`scripts/install.sh`](scripts/install.sh) (`--mode docker|baremetal`) or ready-to-use templates in [`deploy/`](deploy/README.md) (**1Panel**, **CasaOS**, **Synology**, **Unraid**).
 - **SSRF-safe Webhook alerts (`v0.6`)**: Supports **Telegram**, **Bark**, **Feishu**, **WeCom**, **DingTalk**, and custom Bearer-authenticated **Webhook** endpoints with event toggles, cooldown deduplication, HTTPS-only enforcement, redirect blocking, and private/metadata/CGNAT IP rejection.
@@ -141,7 +143,18 @@ You can also trigger issuance from the CLI (executes inside the running `relay` 
 
 > **macOS host sleep note**: Containers cannot prevent the macOS host from sleeping. Disable automatic sleep in System Settings or run `caffeinate -s` on the host.
 
-### 4. (Optional) Linux Transparent Gateway / TUN Mode
+### 4. (Optional) Hardened Non-Root / Read-Only Container
+
+Use [docker-compose.hardened.yml](docker-compose.hardened.yml) to run `relay-box` as non-root (`10001:10001`) with a read-only root filesystem (`read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, `tmpfs /tmp`). The default `Dockerfile` remains root so existing `0:0` `./data` deployments and `docker-compose.tun.yml` upgrade without interruption.
+
+One-time migration command before switching an existing root-owned `./data` directory:
+
+```bash
+chown -R 10001:10001 ./data
+docker compose -f docker-compose.hardened.yml up -d
+```
+
+### 5. (Optional) Linux Transparent Gateway / TUN Mode
 
 Use the standalone [docker-compose.tun.yml](docker-compose.tun.yml) on **Linux hosts only** (not supported on Docker Desktop macOS/Windows). It runs with `network_mode: host`, `cap_drop: [ALL]`, `cap_add: [NET_ADMIN]`, `/dev/net/tun`, and pins `ADMIN_HOST=${ADMIN_BIND_IP:-127.0.0.1}` with no `ports:` or `sysctls:`.
 

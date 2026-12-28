@@ -29,7 +29,29 @@ ignore = [
 
 [tool.mypy]
 python_version = "3.12"
-files = ["app/sub_exporter.py", "app/backup_sync.py", "app/federation.py", "app/routes/federation.py"]
+files = [
+    "app/sub_exporter.py",
+    "app/backup_sync.py",
+    "app/federation.py",
+    "app/settings.py",
+    "app/admin_auth.py",
+    "app/admin_helpers.py",
+    "app/quota_store.py",
+    "app/health_guard.py",
+    "app/clash_client.py",
+    "app/rulesets.py",
+    "app/totp.py",
+    "app/audit_log.py",
+    "app/config_history.py",
+    "app/routes/_base.py",
+    "app/routes/auth.py",
+    "app/routes/backup.py",
+    "app/routes/tls.py",
+    "app/routes/federation.py",
+    "app/routes/settings.py",
+    "app/routes/subscriptions.py",
+    "app/routes/telemetry.py",
+]
 follow_imports = "silent"
 ignore_missing_imports = true
 check_untyped_defs = true

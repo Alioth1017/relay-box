@@ -45,6 +45,7 @@ SENSITIVE_DATA_FILES = {
     "federation.json",
     "metrics_token.json",
     "public_inbound.json",
+    "revoked_sessions.json",
     "alidns.env",
     "dns_creds.json",
     "notifications.json",
@@ -59,11 +60,13 @@ SENSITIVE_DATA_FILES = {
     "sub.txt",
     "sub_clash.yaml",
     "sub_singbox.json",
+    "sub_surge.conf",
+    "sub_loon.conf",
     "share_links.txt",
     "tls_state.json",
     "totp.json",
 }
-SENSITIVE_DATA_DIRS = {"certs", "acme", "cache", "history", "subs", ".runtime"}
+SENSITIVE_DATA_DIRS = {"certs", "acme", "cache", "federation", "history", "subs", ".runtime"}
 
 
 def _check_resolved_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address, port: int) -> bool:

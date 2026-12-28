@@ -34,8 +34,10 @@ from app.totp import (
     verify_totp_or_recovery,
 )
 
+from ._base import _RouteMixinBase
 
-class AuthRoutesMixin:
+
+class AuthRoutesMixin(_RouteMixinBase):
     """Authentication, session, password, TOTP 2FA, and LAN credential routes."""
 
     def _send_rate_limited(self, retry_after: int, scope: str) -> None:
@@ -298,7 +300,7 @@ class AuthRoutesMixin:
                     },
                 )
                 return
-            self.state.revoke_session_token(cookie_val)
+            self.state.revoke_session_token(cookie_val, exp=claims.get("exp"))
             client_ip = self._effective_client_ip()
             actor = (
                 f"sso:{claims['sub']}@{client_ip}"
@@ -428,6 +430,7 @@ class AuthRoutesMixin:
                 )
             return
         self.state.session_secret = new_secret
+        self.state.clear_revoked_sessions()
         cookie_val, csrf_token = issue_session(self.state.session_secret, SESSION_TTL_SECONDS)
         record_audit_event(self.state.data_dir, "login", client_ip, "Web Admin sign-in")
         cookie_header = (

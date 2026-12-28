@@ -114,15 +114,15 @@ def tcp_open_many(
                 break
             for key, _ in events:
                 sock = key.fileobj  # type: ignore[assignment]
-                port = pending.pop(sock, None)
+                port_val = pending.pop(sock) if sock in pending else None
                 sel.unregister(sock)
-                if port is None:
+                if port_val is None:
                     continue
                 try:
                     so_err = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
-                    results[port] = so_err == 0
+                    results[port_val] = so_err == 0
                 except OSError:
-                    results[port] = False
+                    results[port_val] = False
     finally:
         sel.close()
         for sock in all_socks:
@@ -353,7 +353,7 @@ def probe_single_region(
 @functools.lru_cache(maxsize=256)
 def make_qr_svg(content: str) -> str | None:
     try:
-        import segno  # type: ignore[import-untyped]
+        import segno
 
         qr = segno.make(content, error="l")
         buf = io.BytesIO()

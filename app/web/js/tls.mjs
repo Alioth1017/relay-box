@@ -5,6 +5,7 @@ import {
   confirmAction,
   copyText,
   escapeHtml,
+  formatBytesHuman,
   hooks,
   runDeduped,
   setBtnLoading,
@@ -462,6 +463,18 @@ function updateBsyncTargetFields(target) {
   if ($("#bsync-fields-webdav")) $("#bsync-fields-webdav").hidden = tVal !== "webdav";
   if ($("#bsync-fields-s3")) $("#bsync-fields-s3").hidden = tVal !== "s3";
   if ($("#bsync-fields-telegram")) $("#bsync-fields-telegram").hidden = tVal !== "telegram";
+  const remoteSec = $("#bsync-remote-section");
+  if (remoteSec) remoteSec.hidden = tVal === "telegram";
+  const remoteNote = $("#bsync-remote-note");
+  const remoteList = $("#bsync-remote-list");
+  if (remoteNote) {
+    remoteNote.hidden = true;
+    remoteNote.textContent = "";
+  }
+  if (remoteList) {
+    remoteList.hidden = true;
+    remoteList.innerHTML = "";
+  }
 }
 
 async function loadBackupSyncConfig() {
@@ -517,6 +530,7 @@ function bindTlsAndOpsEvents() {
     input.click();
   });
   let pendingEncryptedBackup = null;
+  let pendingRemoteFilename = null;
   let decryptVerified = false;
 
   const isEncryptedBackupEnvelope = (parsed) =>
@@ -555,16 +569,25 @@ function bindTlsAndOpsEvents() {
     if (confirmBtn) confirmBtn.disabled = true;
   };
 
-  const openBackupDecryptDialog = (parsed, filename) => {
+  const openBackupDecryptDialog = (parsed, filename, { remote = false } = {}) => {
     const dialog = $("#backup-decrypt-dialog");
     if (!dialog) {
       showToast(t("global.backup_invalid"), "error");
       return;
     }
-    pendingEncryptedBackup = parsed;
+    pendingEncryptedBackup = remote ? null : parsed;
+    pendingRemoteFilename = remote ? String(filename || "").trim() : null;
+    const titleEl = $("#backup-decrypt-title");
+    if (titleEl) {
+      titleEl.textContent = t(remote ? "backup_decrypt.remote_title" : "backup_decrypt.title");
+    }
     const fileEl = $("#backup-decrypt-filename");
     const pwEl = $("#backup-decrypt-passphrase");
-    if (fileEl) fileEl.textContent = filename || "backup.enc.json";
+    if (fileEl) {
+      fileEl.textContent = remote
+        ? t("backup_decrypt.remote_file_label", { file: pendingRemoteFilename })
+        : filename || "backup.enc.json";
+    }
     if (pwEl) pwEl.value = "";
     resetDecryptPreview();
     dialog.showModal();
@@ -574,16 +597,19 @@ function bindTlsAndOpsEvents() {
   $("#backup-decrypt-passphrase")?.addEventListener("input", resetDecryptPreview);
   $("#btn-backup-decrypt-cancel")?.addEventListener("click", () => {
     pendingEncryptedBackup = null;
+    pendingRemoteFilename = null;
     $("#backup-decrypt-dialog")?.close();
   });
   $("#backup-decrypt-dialog")?.addEventListener("close", () => {
     if (!$("#backup-decrypt-dialog").open) {
+      pendingEncryptedBackup = null;
+      pendingRemoteFilename = null;
       const pwEl = $("#backup-decrypt-passphrase");
       if (pwEl) pwEl.value = "";
     }
   });
   $("#btn-backup-decrypt-preview")?.addEventListener("click", async (e) => {
-    if (!pendingEncryptedBackup) return;
+    if (!pendingEncryptedBackup && !pendingRemoteFilename) return;
     const passphrase = $("#backup-decrypt-passphrase")?.value || "";
     const errBox = $("#backup-decrypt-error");
     const sumBox = $("#backup-decrypt-summary");
@@ -603,10 +629,15 @@ function bindTlsAndOpsEvents() {
     if (confirmBtn) confirmBtn.disabled = true;
     decryptVerified = false;
     try {
-      const res = await api("/api/backup/restore", {
-        method: "POST",
-        body: { backup: pendingEncryptedBackup, passphrase, dry_run: true },
-      });
+      const res = pendingRemoteFilename
+        ? await api("/api/backup/sync/restore", {
+            method: "POST",
+            body: { filename: pendingRemoteFilename, passphrase, dry_run: true },
+          })
+        : await api("/api/backup/restore", {
+            method: "POST",
+            body: { backup: pendingEncryptedBackup, passphrase, dry_run: true },
+          });
       const sm = res.summary || {};
       if (sumBox) {
         sumBox.innerHTML = `
@@ -633,7 +664,7 @@ function bindTlsAndOpsEvents() {
   });
   $("#backup-decrypt-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (!pendingEncryptedBackup) return;
+    if (!pendingEncryptedBackup && !pendingRemoteFilename) return;
     const passphrase = $("#backup-decrypt-passphrase")?.value || "";
     const errBox = $("#backup-decrypt-error");
     if (!passphrase) {
@@ -650,11 +681,17 @@ function bindTlsAndOpsEvents() {
     const btn = $("#btn-backup-decrypt-confirm");
     setBtnLoading(btn, true, t("btn.saving"));
     try {
-      const res = await api("/api/backup/restore", {
-        method: "POST",
-        body: { backup: pendingEncryptedBackup, passphrase, dry_run: false },
-      });
+      const res = pendingRemoteFilename
+        ? await api("/api/backup/sync/restore", {
+            method: "POST",
+            body: { filename: pendingRemoteFilename, passphrase, dry_run: false },
+          })
+        : await api("/api/backup/restore", {
+            method: "POST",
+            body: { backup: pendingEncryptedBackup, passphrase, dry_run: false },
+          });
       pendingEncryptedBackup = null;
+      pendingRemoteFilename = null;
       $("#backup-decrypt-dialog")?.close();
       await handleBackupRestoreSuccess(res);
     } catch (err) {
@@ -665,6 +702,72 @@ function bindTlsAndOpsEvents() {
     } finally {
       setBtnLoading(btn, false);
     }
+  });
+
+  $("#btn-bsync-browse")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    const noteEl = $("#bsync-remote-note");
+    const listEl = $("#bsync-remote-list");
+    if (noteEl) {
+      noteEl.hidden = true;
+      noteEl.textContent = "";
+    }
+    if (listEl) {
+      listEl.hidden = true;
+      listEl.innerHTML = "";
+    }
+    setBtnLoading(btn, true, t("btn.checking"));
+    try {
+      const res = await api("/api/backup/sync/remote");
+      if (res.supported === false) {
+        if (noteEl) {
+          noteEl.textContent = t("bsync.remote_unsupported");
+          noteEl.hidden = false;
+        }
+        return;
+      }
+      const items = Array.isArray(res.items) ? res.items : [];
+      if (!items.length) {
+        if (noteEl) {
+          noteEl.textContent = t("bsync.remote_empty");
+          noteEl.hidden = false;
+        }
+        return;
+      }
+      if (listEl) {
+        listEl.innerHTML = items
+          .map((item) => {
+            const fname = String(item.filename || "");
+            const sizeText = formatBytesHuman(Number(item.size_bytes || 0));
+            const modText = String(item.last_modified || "--");
+            return `
+              <div class="bsync-remote-row">
+                <div class="bsync-remote-meta">
+                  <strong class="mono">${escapeHtml(fname)}</strong>
+                  <span class="muted mono">${escapeHtml(sizeText)} · ${escapeHtml(modText)}</span>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" data-bsync-pull="${escapeHtml(fname)}">${escapeHtml(t("bsync.pull_preview"))}</button>
+              </div>`;
+          })
+          .join("");
+        listEl.hidden = false;
+      }
+    } catch (err) {
+      if (noteEl) {
+        noteEl.textContent = err.message;
+        noteEl.hidden = false;
+      }
+      showToast(err.message, "error");
+    } finally {
+      setBtnLoading(btn, false);
+    }
+  });
+  $("#bsync-remote-list")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-bsync-pull]");
+    if (!btn) return;
+    const filename = btn.dataset.bsyncPull;
+    if (!filename) return;
+    openBackupDecryptDialog(null, filename, { remote: true });
   });
 
   $("#backup-file-input").addEventListener("change", async (e) => {

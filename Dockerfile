@@ -9,7 +9,8 @@ FROM python:3.12-alpine
 
 ARG RELAY_VERSION=
 
-ENV RELAY_DATA_DIR=/data \
+ENV HOME=/tmp \
+    RELAY_DATA_DIR=/data \
     RELAY_VERSION=${RELAY_VERSION} \
     UPDATE_CHECK_ENABLED=true \
     SING_BOX_BIN=/usr/local/bin/sing-box \
@@ -32,11 +33,14 @@ COPY --from=acme /root/.acme.sh /opt/acme.sh
 WORKDIR /opt/relay-box
 COPY app/ /opt/relay-box/app/
 
-RUN test -f /opt/acme.sh/acme.sh \
+RUN addgroup -g 10001 -S relay \
+    && adduser -u 10001 -S -G relay -h /tmp -s /sbin/nologin -H -D relay \
+    && test -f /opt/acme.sh/acme.sh \
     && test -f /opt/acme.sh/dnsapi/dns_ali.sh \
     && python3 -m compileall -q /opt/relay-box/app \
     && printf '#!/bin/sh\nexec python3 -m app.cli "$@"\n' > /usr/local/bin/relay-cli \
     && chmod +x /usr/local/bin/relay-cli /usr/local/bin/sing-box /opt/acme.sh/acme.sh \
+    && chmod -R a+rX /opt/relay-box /opt/acme.sh \
     && mkdir -p /data/cache /data/certs /data/acme \
     && chmod 700 /data/cache /data/certs /data/acme
 

@@ -102,6 +102,12 @@ function renderCustomSubscriptions() {
         : sub.disabled_reason === "quota_exceeded"
           ? `<span class="badge badge-danger">${escapeHtml(t("subs.reason_quota"))}</span>`
           : "";
+      const inactiveRules = Array.isArray(sub.inactive_route_rule_ids)
+        ? sub.inactive_route_rule_ids.filter(Boolean).map((id) => String(id))
+        : [];
+      const inactiveRulesBadge = inactiveRules.length
+        ? `<span class="badge badge-warn mono" title="${escapeHtml(t("subs.inactive_rules_title", { ids: inactiveRules.join(", ") }))}">${escapeHtml(t("subs.inactive_rules_badge", { ids: inactiveRules.join(", ") }))}</span>`
+        : "";
       const ipInfo = state.lastTelemetry?.sub_online_ips?.[sub.id];
       const onlineCount = Number(ipInfo?.online_ip_count || 0);
       const maxIps = Number(sub.max_online_ips || ipInfo?.max_online_ips || 0);
@@ -117,6 +123,7 @@ function renderCustomSubscriptions() {
             <strong>${escapeHtml(sub.name)}</strong>
             <span class="badge ${sub.enabled ? "badge-ok" : "badge-warn"}">${escapeHtml(t(sub.enabled ? "subs.badge_active" : "subs.badge_paused"))}</span>
             ${reasonBadge}
+            ${inactiveRulesBadge}
             ${ipBadge}
           </div>
           <div class="head-actions">
@@ -150,6 +157,22 @@ function renderCustomSubscriptions() {
     .join("");
 }
 
+function syncSubRouteRulesUi() {
+  const mode = $("#sub-route-mode")?.value || "inherit";
+  const includeAuto = Boolean($("#sub-include-auto")?.checked);
+  const wrap = $("#sub-route-rules-wrap");
+  const hint = $("#sub-route-auto-hint");
+  if (wrap) wrap.hidden = mode !== "custom";
+  if (hint) hint.hidden = mode !== "custom" || includeAuto;
+  $$("#sub-route-rules-checklist .sub-check-item").forEach((row) => {
+    const isBlock = row.dataset.outbound === "block";
+    const disabledByAuto = !includeAuto && !isBlock && row.dataset.missing !== "true";
+    row.classList.toggle("is-disabled", disabledByAuto);
+    const cb = row.querySelector("input[type='checkbox']");
+    if (cb) cb.disabled = disabledByAuto;
+  });
+}
+
 function openSubDialog(existingSub = null) {
   const dialog = $("#sub-dialog");
   const errBox = $("#sub-form-error");
@@ -180,6 +203,58 @@ function openSubDialog(existingSub = null) {
     </div>`
     )
     .join("");
+
+  const rawRuleIds = existingSub ? existingSub.route_rule_ids : null;
+  let routeMode = "inherit";
+  const selectedRules = new Set();
+  if (Array.isArray(rawRuleIds)) {
+    if (rawRuleIds.length === 0) {
+      routeMode = "none";
+    } else {
+      routeMode = "custom";
+      rawRuleIds.forEach((id) => selectedRules.add(String(id)));
+    }
+  }
+  const routeModeSel = $("#sub-route-mode");
+  if (routeModeSel) routeModeSel.value = routeMode;
+  const rulesChecklist = $("#sub-route-rules-checklist");
+  if (rulesChecklist) {
+    const availRules = Array.isArray(state.exportData?.available_route_rules)
+      ? state.exportData.available_route_rules
+      : [];
+    const knownRuleIds = new Set(availRules.map((r) => String(r.id)));
+    const rowsHtml = availRules.map((rule) => {
+      const rid = String(rule.id || "");
+      const ob = String(rule.outbound || "");
+      const isEnabled = rule.enabled !== false;
+      const checked = selectedRules.has(rid) ? "checked" : "";
+      return `
+    <div class="sub-check-item" data-outbound="${escapeHtml(ob)}">
+      <label>
+        <input type="checkbox" value="${escapeHtml(rid)}" ${checked}>
+        <span>${escapeHtml(rule.name || rid)}</span>
+        <span class="badge mono">${escapeHtml(ob || "--")}</span>
+      </label>
+      ${isEnabled ? "" : `<span class="badge badge-warn">${escapeHtml(t("subs.rule_disabled_hint"))}</span>`}
+    </div>`;
+    });
+    for (const staleId of selectedRules) {
+      if (!knownRuleIds.has(staleId)) {
+        rowsHtml.push(`
+    <div class="sub-check-item" data-outbound="" data-missing="true">
+      <label>
+        <input type="checkbox" value="${escapeHtml(staleId)}" checked>
+        <span class="mono">${escapeHtml(staleId)}</span>
+      </label>
+      <span class="badge badge-warn">${escapeHtml(t("subs.rule_missing_hint"))}</span>
+    </div>`);
+      }
+    }
+    rulesChecklist.innerHTML = rowsHtml.length
+      ? rowsHtml.join("")
+      : `<p class="muted" style="margin:0;font-size:var(--text-sm);">${escapeHtml(t("subs.route_rules_empty"))}</p>`;
+  }
+  syncSubRouteRulesUi();
   dialog.showModal();
 }
 
@@ -286,6 +361,8 @@ function bindExportEvents() {
   $("#btn-refresh-export").addEventListener("click", loadExport);
   $("#btn-new-sub").addEventListener("click", () => openSubDialog(null));
   $("#btn-sub-cancel").addEventListener("click", () => $("#sub-dialog").close());
+  $("#sub-route-mode")?.addEventListener("change", syncSubRouteRulesUi);
+  $("#sub-include-auto")?.addEventListener("change", syncSubRouteRulesUi);
   $("#sub-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const errBox = $("#sub-form-error");
@@ -299,6 +376,12 @@ function bindExportEvents() {
     const trafficLimitGb = Number($("#sub-traffic-limit").value) || 0;
     const maxOnlineIps = Math.max(0, Math.min(100, Math.trunc(Number($("#sub-max-online-ips").value) || 0)));
     const regions = $$("#sub-regions-checklist input[type='checkbox']:checked").map((el) => el.value);
+    const routeMode = $("#sub-route-mode")?.value || "inherit";
+    const routeRuleIds = routeMode === "inherit"
+      ? null
+      : routeMode === "none"
+        ? []
+        : $$("#sub-route-rules-checklist input[type='checkbox']:checked").map((el) => el.value);
     if (!name) {
       $("#sub-name").focus();
       return;
@@ -311,16 +394,26 @@ function bindExportEvents() {
     const btn = $("#btn-sub-submit");
     setBtnLoading(btn, true, t("btn.saving"));
     try {
+      const payload = {
+        name,
+        include_auto: includeAuto,
+        enabled,
+        regions,
+        route_rule_ids: routeRuleIds,
+        expires_at: expiresAt,
+        traffic_limit_gb: trafficLimitGb,
+        max_online_ips: maxOnlineIps,
+      };
       if (editId) {
         await api(`/api/subscriptions/${encodeURIComponent(editId)}`, {
           method: "PUT",
-          body: { name, include_auto: includeAuto, enabled, regions, expires_at: expiresAt, traffic_limit_gb: trafficLimitGb, max_online_ips: maxOnlineIps },
+          body: payload,
         });
         showToast(t("subs.saved_updated", { name }), "ok");
       } else {
         await api("/api/subscriptions", {
           method: "POST",
-          body: { name, include_auto: includeAuto, enabled, regions, expires_at: expiresAt, traffic_limit_gb: trafficLimitGb, max_online_ips: maxOnlineIps },
+          body: payload,
         });
         showToast(t("subs.saved_created", { name }), "ok");
       }

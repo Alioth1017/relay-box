@@ -19,9 +19,12 @@ from app.backup_sync import (
     MAX_BACKUP_ENVELOPE_BYTES,
     build_backup_snapshot,
     decrypt_backup_bytes,
+    download_remote_backup,
     extract_safe_tls_prefs,
+    list_remote_backups,
     push_encrypted_backup,
     save_backup_sync_config,
+    validate_remote_backup_filename,
 )
 from app.builder import (
     SUB_ID_RE,
@@ -34,6 +37,7 @@ from app.quota_store import (
     normalize_traffic_limit_gb,
 )
 from app.settings import (
+    TAG_RE,
     _parse_port,
     _validate_hostname,
     check_tun_environment,
@@ -42,8 +46,10 @@ from app.settings import (
     validate_settings_dict,
 )
 
+from ._base import _RouteMixinBase
 
-class BackupRoutesMixin:
+
+class BackupRoutesMixin(_RouteMixinBase):
     """Configuration snapshot export, encrypted backup sync, and restore routes."""
 
     def _build_backup_snapshot(self) -> dict[str, Any]:
@@ -82,16 +88,116 @@ class BackupRoutesMixin:
         )
         self._send_json(200, res)
 
+    def _handle_list_remote_backups(self) -> None:
+        try:
+            res = list_remote_backups(self.state.data_dir)
+        except ValueError as exc:
+            self._send_json(400, {"error": self._srv()._redact(str(exc))})
+            return
+        except RuntimeError as exc:
+            self._send_json(502, {"error": self._srv()._redact(str(exc))})
+            return
+        self._send_json(200, res)
+
+    def _handle_restore_remote_backup(self) -> None:
+        body = self._read_json_body(max_bytes=65536)
+        raw_filename = body.get("filename")
+        if not isinstance(raw_filename, str) or not raw_filename.strip():
+            raise ValueError(
+                self._msg("缺少远端备份文件名 (filename)", "Remote backup filename is required")
+            )
+        filename = validate_remote_backup_filename(raw_filename.strip())
+
+        raw_passphrase = body.get("passphrase")
+        if not isinstance(raw_passphrase, str) or not raw_passphrase:
+            raise ValueError(
+                self._msg(
+                    "从远端恢复加密备份必须显式提供解密口令 (passphrase)",
+                    "Explicit passphrase is required to restore a remote encrypted backup",
+                )
+            )
+        raw_dry_run = body.get("dry_run", True)
+        if not isinstance(raw_dry_run, bool):
+            raise ValueError(
+                self._msg("dry_run 必须是布尔值", "dry_run must be a boolean")
+            )
+
+        try:
+            envelope_bytes = download_remote_backup(
+                self.state.data_dir,
+                filename,
+                max_bytes=MAX_BACKUP_ENVELOPE_BYTES,
+            )
+        except ValueError as exc:
+            self._send_json(400, {"error": self._srv()._redact(str(exc))})
+            return
+        except RuntimeError as exc:
+            self._send_json(502, {"error": self._srv()._redact(str(exc))})
+            return
+
+        if len(envelope_bytes) > MAX_BACKUP_ENVELOPE_BYTES:
+            raise ValueError(
+                self._msg(
+                    "远端加密备份体积超过 10 MiB 上限",
+                    f"Remote encrypted backup exceeds size limit ({MAX_BACKUP_ENVELOPE_BYTES} bytes)",
+                )
+            )
+        try:
+            candidate = json.loads(envelope_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(
+                self._msg(
+                    "远端备份文件不是有效的加密 JSON 信封",
+                    "Remote backup file is not a valid encrypted JSON envelope",
+                )
+            ) from exc
+        if (
+            not isinstance(candidate, dict)
+            or isinstance(candidate.get("v"), bool)
+            or candidate.get("v") != 1
+            or "alg" not in candidate
+            or "ct" not in candidate
+        ):
+            raise ValueError(
+                self._msg(
+                    "远端备份必须是 v1 加密信封格式",
+                    "Remote backup must be a v1 encrypted backup envelope",
+                )
+            )
+
+        self._restore_backup_payload(
+            candidate,
+            passphrase=raw_passphrase,
+            dry_run=raw_dry_run,
+            source="remote_backup",
+        )
+
     def _handle_backup_restore(self) -> None:
         body = self._read_json_body(max_bytes=MAX_BACKUP_ENVELOPE_BYTES + 65536)
         dry_run = bool(body.get("dry_run", False))
-        candidate = body.get("backup") if isinstance(body.get("backup"), dict) else body
+        raw_backup = body.get("backup")
+        candidate: dict[str, Any] = raw_backup if isinstance(raw_backup, dict) else body
+        passphrase = str(body.get("passphrase") or "")
+        self._restore_backup_payload(
+            candidate,
+            passphrase=passphrase,
+            dry_run=dry_run,
+            source="backup_restore",
+        )
+
+    def _restore_backup_payload(
+        self,
+        candidate: dict[str, Any],
+        *,
+        passphrase: str = "",
+        dry_run: bool = False,
+        source: str = "backup_restore",
+    ) -> None:
         encrypted = False
 
         cand_v = candidate.get("v")
         if not isinstance(cand_v, bool) and cand_v == 1 and "alg" in candidate and "ct" in candidate:
             encrypted = True
-            passphrase = str(body.get("passphrase") or "")
             if not passphrase:
                 raise ValueError(
                     self._msg(
@@ -381,6 +487,39 @@ class BackupRoutesMixin:
                                 f"Invalid disabled_reason in backup public_inbound.subscriptions[{idx}]",
                             )
                         )
+                    raw_rr_ids = s.get("route_rule_ids")
+                    clean_rr_ids: list[str] | None
+                    if raw_rr_ids is None:
+                        clean_rr_ids = None
+                    else:
+                        if not isinstance(raw_rr_ids, list) or len(raw_rr_ids) > 50:
+                            raise ValueError(
+                                self._msg(
+                                    f"备份中的 public_inbound.subscriptions[{idx}].route_rule_ids 无效",
+                                    f"Invalid route_rule_ids in backup public_inbound.subscriptions[{idx}]",
+                                )
+                            )
+                        clean_rr_ids = []
+                        seen_rr: set[str] = set()
+                        for r_item in raw_rr_ids:
+                            if not isinstance(r_item, str):
+                                raise ValueError(
+                                    self._msg(
+                                        f"备份中的 public_inbound.subscriptions[{idx}].route_rule_ids 包含无效项",
+                                        f"Invalid route_rule_ids entry in backup public_inbound.subscriptions[{idx}]",
+                                    )
+                                )
+                            rid = r_item.strip().lower()
+                            if not rid or len(rid) > 32 or not TAG_RE.match(rid):
+                                raise ValueError(
+                                    self._msg(
+                                        f"备份中的 public_inbound.subscriptions[{idx}].route_rule_ids 标识无效: {r_item!r}",
+                                        f"Invalid route_rule_ids id in backup public_inbound.subscriptions[{idx}]: {r_item!r}",
+                                    )
+                                )
+                            if rid not in seen_rr:
+                                seen_rr.add(rid)
+                                clean_rr_ids.append(rid)
                     clean_subs.append(
                         {
                             "id": sid,
@@ -397,6 +536,7 @@ class BackupRoutesMixin:
                             "traffic_limit_gb": sub_limit_gb,
                             "max_online_ips": raw_max_ips,
                             "disabled_reason": sub_reason,
+                            "route_rule_ids": clean_rr_ids,
                         }
                     )
             clean_pub = {
@@ -452,13 +592,14 @@ class BackupRoutesMixin:
             )
             snapshots: dict[str, bytes | None] = {}
             for name in snapshot_names:
-                p = self.state.data_dir / name
-                snapshots[name] = p.read_bytes() if p.is_file() else None
+                snap_path = self.state.data_dir / name
+                snapshots[name] = snap_path.read_bytes() if snap_path.is_file() else None
 
             old_urls_by_tag: dict[str, str] = {}
-            if snapshots["settings.json"] is not None:
+            settings_snap = snapshots["settings.json"]
+            if settings_snap is not None:
                 try:
-                    old_raw = json.loads(snapshots["settings.json"].decode("utf-8"))  # type: ignore[union-attr]
+                    old_raw = json.loads(settings_snap.decode("utf-8"))
                     for r in old_raw.get("regions", []):
                         if isinstance(r, dict) and r.get("tag"):
                             old_urls_by_tag[str(r["tag"]).strip().lower()] = str(r.get("sub_url") or "").strip()
@@ -524,11 +665,11 @@ class BackupRoutesMixin:
                     )
             except Exception as exc:
                 for name, raw_bytes in snapshots.items():
-                    p = self.state.data_dir / name
+                    snap_path = self.state.data_dir / name
                     if raw_bytes is not None:
-                        write_secure_file(p, raw_bytes.decode("utf-8"))
+                        write_secure_file(snap_path, raw_bytes.decode("utf-8"))
                     else:
-                        p.unlink(missing_ok=True)
+                        snap_path.unlink(missing_ok=True)
                 raise ValueError(
                     self._msg(
                         f"恢复备份失败（已回滚，原配置未受影响）: {self._srv()._redact(str(exc))}",
@@ -550,11 +691,18 @@ class BackupRoutesMixin:
                 record_settings_snapshot(
                     self.state.data_dir,
                     validated_settings,
-                    source="backup_restore",
+                    source=source,
                     actor_ip=self._audit_actor(),
                 )
             except Exception:
                 pass
+
+            record_audit_event(
+                self.state.data_dir,
+                source,
+                self._audit_actor(),
+                f"domain={validated_settings['domain']} regions={len(result.regions)} encrypted={encrypted}",
+            )
 
             was_tls_active = self.server.is_tls_active()
             admin_https_active = self.server.set_admin_https(

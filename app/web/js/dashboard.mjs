@@ -366,8 +366,25 @@ async function loadDailyUsage() {
   const wrap = $("#daily-chart-wrap");
   if (!wrap) return;
   const days = Number($("#daily-days")?.value || 30);
+  const subSel = $("#daily-sub-filter");
+  const subId = (subSel?.value || "").trim();
+  const params = new URLSearchParams({ days: String(days) });
+  if (subId) params.set("sub_id", subId);
   try {
-    const data = await api(`/api/telemetry/daily?days=${days}`);
+    const data = await api(`/api/telemetry/daily?${params.toString()}`);
+    if (subSel && Array.isArray(data.subscriptions)) {
+      const prev = subSel.value || "";
+      const optionsHtml = [
+        `<option value="">${escapeHtml(t("daily.all_subs"))}</option>`,
+        ...data.subscriptions.map((sub) => {
+          const id = String(sub.id || "");
+          const label = String(sub.name || id);
+          return `<option value="${escapeHtml(id)}">${escapeHtml(label)}</option>`;
+        }),
+      ].join("");
+      subSel.innerHTML = optionsHtml;
+      subSel.value = data.subscriptions.some((s) => String(s.id || "") === prev) ? prev : "";
+    }
     const series = Array.isArray(data.series) ? data.series : [];
     if (!series.length) {
       wrap.innerHTML = `<p class="muted" style="margin:0;">${escapeHtml(t("daily.empty"))}</p>`;
@@ -578,6 +595,7 @@ function bindDashboardEvents() {
 
   $("#btn-refresh-daily")?.addEventListener("click", loadDailyUsage);
   $("#daily-days")?.addEventListener("change", loadDailyUsage);
+  $("#daily-sub-filter")?.addEventListener("change", loadDailyUsage);
   $("#btn-refresh-conns")?.addEventListener("click", loadActiveConnections);
   $("#conns-search")?.addEventListener("input", loadActiveConnections);
   $("#connections-disclosure")?.addEventListener("toggle", (e) => {

@@ -33,8 +33,10 @@ from app.notifier import (
 )
 from app.settings import load_settings
 
+from ._base import _RouteMixinBase
 
-class TlsRoutesMixin:
+
+class TlsRoutesMixin(_RouteMixinBase):
     """TLS certificate lifecycle, DNS provider credentials, and notification routes."""
 
     def _handle_get_tls(self) -> None:

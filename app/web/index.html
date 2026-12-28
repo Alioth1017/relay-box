@@ -280,6 +280,7 @@
                 <h2 data-i18n="fleet.title">多机舰队状态</h2>
                 <span id="fleet-summary-badge" class="badge badge-warn mono">--</span>
                 <span id="fleet-nodes-badge" class="badge mono">--</span>
+                <span id="fleet-truncated-badge" class="badge badge-warn" hidden data-i18n="fed.truncated_badge">已达 512 节点上限</span>
               </div>
               <button type="button" id="btn-refresh-fleet" class="btn btn-secondary btn-sm" data-i18n="dashboard.refresh">刷新状态</button>
             </div>
@@ -305,6 +306,9 @@
             <div class="panel-head">
               <h2 data-i18n="daily.title">每日流量趋势</h2>
               <div class="head-actions">
+                <select id="daily-sub-filter" class="input-sm mono" aria-label="Subscription" data-i18n-aria-label="daily.sub_filter_aria">
+                  <option value="" data-i18n="daily.all_subs">全部订阅</option>
+                </select>
                 <select id="daily-days" class="input-sm mono" aria-label="Days">
                   <option value="7" data-i18n="daily.days_7">近 7 天</option>
                   <option value="30" selected data-i18n="daily.days_30">近 30 天</option>
@@ -719,6 +723,13 @@
                   </label>
                 </div>
                 <div class="field span-2">
+                  <label class="checkbox-inline">
+                    <input id="g-public-resolve-private-block" type="checkbox">
+                    <span data-i18n="global.public_resolve_private_block">公网入站强制全局 DNS 解析并拦截私网 IP</span>
+                  </label>
+                  <span class="hint" data-i18n="global.public_resolve_private_block_hint">命中 direct 的公网路由规则已自动前置 resolve 与私网/链路本地/CGNAT 拦截；仅在需要防止所有公网域名解析至内网地址且上游 DNS 可靠时开启此全局选项。</span>
+                </div>
+                <div class="field span-2">
                   <label for="g-default-exclude" data-i18n="global.default_exclude">默认排除节点正则</label>
                   <input id="g-default-exclude" type="text" class="mono">
                 </div>
@@ -956,6 +967,14 @@
                 <button type="button" id="btn-bsync-now" class="btn btn-secondary btn-sm" data-i18n="bsync.push_now">立即加密备份</button>
                 <span id="bsync-status-text" class="muted mono" style="font-size:0.8rem;"></span>
               </div>
+              <div id="bsync-remote-section" class="bsync-remote-section">
+                <div class="bsync-remote-head">
+                  <span class="muted" style="font-size:var(--text-sm);" data-i18n="bsync.remote_title">远端加密备份（WebDAV / S3）</span>
+                  <button type="button" id="btn-bsync-browse" class="btn btn-secondary btn-sm" data-i18n="bsync.browse_remote">浏览远端备份</button>
+                </div>
+                <p id="bsync-remote-note" class="muted bsync-remote-note" hidden></p>
+                <div id="bsync-remote-list" class="bsync-remote-list" hidden></div>
+              </div>
             </form>
           </details>
 
@@ -1179,6 +1198,8 @@
                 <div class="head-actions">
                   <span id="fed-status-badge" class="badge badge-warn" data-i18n="notify.badge_off">未启用</span>
                   <span id="fed-node-count-badge" class="badge mono">0 nodes</span>
+                  <span id="fed-truncated-badge" class="badge badge-warn" hidden data-i18n="fed.truncated_badge">已达 512 节点上限</span>
+                  <span id="fed-syncing-badge" class="badge badge-info" hidden data-i18n="fed.syncing_badge">后台同步中...</span>
                   <button type="button" id="btn-fed-sync" class="btn btn-secondary btn-sm" data-i18n="fed.sync_now">立即同步</button>
                   <button type="button" id="btn-fed-save" class="btn btn-primary btn-sm" data-i18n="fed.save_btn">保存联邦配置</button>
                 </div>
@@ -1455,6 +1476,18 @@
         <label data-i18n="subs.field_regions">选择包含的上游地区</label>
         <div id="sub-regions-checklist" class="sub-checklist"></div>
       </div>
+      <div class="field">
+        <label for="sub-route-mode" data-i18n="subs.field_route_mode">智能路由规则策略</label>
+        <select id="sub-route-mode">
+          <option value="inherit" data-i18n="subs.route_mode_inherit">继承全部已启用全局规则</option>
+          <option value="none" data-i18n="subs.route_mode_none">不使用任何智能路由规则</option>
+          <option value="custom" data-i18n="subs.route_mode_custom">自定义选择规则</option>
+        </select>
+        <div id="sub-route-rules-wrap" class="sub-route-rules-wrap" hidden>
+          <p id="sub-route-auto-hint" class="hint" hidden data-i18n="subs.route_auto_hint">未勾选「包含 auto 自动测速节点」，非 block 分流规则仅对 auto 生效。</p>
+          <div id="sub-route-rules-checklist" class="sub-checklist"></div>
+        </div>
+      </div>
       <div class="form-grid" style="margin-bottom:0.75rem;">
         <div class="field" style="margin-bottom:0;">
           <label for="sub-expires-at" data-i18n="subs.field_expires">到期时间（可选）</label>
@@ -1522,6 +1555,13 @@
       </div>
     </div>
     <div class="modal-body">
+      <details id="region-nodes-failover" class="node-failover-banner" hidden>
+        <summary class="node-failover-summary">
+          <span data-i18n="nodes.failover_history_title">近期故障切换记录</span>
+          <span id="region-nodes-failover-count" class="badge mono">0</span>
+        </summary>
+        <ul id="region-nodes-failover-list" class="node-failover-list"></ul>
+      </details>
       <div class="node-inspector-toolbar">
         <p id="region-nodes-meta" class="muted mono" style="margin:0;font-size:var(--text-sm);"></p>
         <input id="region-nodes-filter" type="search" class="input-sm mono" data-i18n-placeholder="nodes.filter_placeholder" placeholder="按名称/协议/服务器过滤...">
@@ -1624,6 +1664,10 @@
       <div class="field">
         <label for="fed-peer-metrics-token" data-i18n="fed.peer_metrics_token">状态鉴权 Token（可选 Bearer Token）</label>
         <input id="fed-peer-metrics-token" type="password" class="mono" autocomplete="off" data-i18n-placeholder="fed.peer_token_placeholder" placeholder="留空则保持原有值或无鉴权">
+        <label id="fed-peer-clear-token-wrap" class="checkbox-inline" style="margin-top:0.4rem;" hidden>
+          <input id="fed-peer-clear-token" type="checkbox">
+          <span data-i18n="fed.peer_clear_token">清除已保存的 metrics token</span>
+        </label>
       </div>
       <div class="field">
         <label class="checkbox-inline">

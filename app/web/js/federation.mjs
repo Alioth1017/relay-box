@@ -23,6 +23,57 @@ const ALLOWED_DEEP_LINK_PREFIXES = [
   "loon://",
 ];
 
+const FED_POLL_INTERVAL_MS = 1500;
+const FED_POLL_MAX_ATTEMPTS = 80;
+let fedPollTimer = null;
+let fedPollAttempts = 0;
+let fedWasSyncRunning = false;
+
+function stopFederationPolling() {
+  if (fedPollTimer) {
+    clearInterval(fedPollTimer);
+    fedPollTimer = null;
+  }
+  fedPollAttempts = 0;
+}
+
+function startFederationPolling() {
+  if (fedPollTimer) return;
+  fedPollAttempts = 0;
+  fedPollTimer = setInterval(() => {
+    if (document.hidden) return;
+    if ($("#app-shell")?.hidden || (state.activeTab !== "dashboard" && state.activeTab !== "export")) {
+      stopFederationPolling();
+      return;
+    }
+    fedPollAttempts += 1;
+    if (fedPollAttempts > FED_POLL_MAX_ATTEMPTS) {
+      stopFederationPolling();
+      showToast(t("fed.sync_timeout_toast"), "warn");
+      const syncBtn = $("#btn-fed-sync");
+      if (syncBtn) setBtnLoading(syncBtn, false);
+      const syncingBadge = $("#fed-syncing-badge");
+      if (syncingBadge) syncingBadge.hidden = true;
+      return;
+    }
+    loadFederation({ silent: true, fromPoll: true });
+  }, FED_POLL_INTERVAL_MS);
+}
+
+function updateFedSyncUi(syncRunning) {
+  const syncing = Boolean(syncRunning);
+  const syncBtn = $("#btn-fed-sync");
+  const syncingBadge = $("#fed-syncing-badge");
+  if (syncingBadge) syncingBadge.hidden = !syncing;
+  if (syncBtn) {
+    if (syncing) {
+      setBtnLoading(syncBtn, true, t("btn.syncing"));
+    } else if (syncBtn.classList.contains("is-loading")) {
+      setBtnLoading(syncBtn, false);
+    }
+  }
+}
+
 function safeDeepLink(raw) {
   const val = String(raw || "").trim();
   if (!val) return "";
@@ -87,6 +138,10 @@ function renderFleetPanel(data = state.lastFederation) {
     nodeBadge.textContent = t("fleet.merged_nodes", {
       count: Number(data?.merged_node_count || 0),
     });
+  }
+  const fleetTruncBadge = $("#fleet-truncated-badge");
+  if (fleetTruncBadge) {
+    fleetTruncBadge.hidden = !data?.truncated;
   }
 
   listEl.innerHTML = peers
@@ -178,7 +233,9 @@ function buildPeerPayloadList(peers) {
       sub_url: p.sub_url,
       status_url: p.status_url || "",
     };
-    if (p._new_metrics_token) {
+    if (p._clear_metrics_token) {
+      item.clear_metrics_token = true;
+    } else if (p._new_metrics_token) {
       item.metrics_token = p._new_metrics_token;
     }
     return item;
@@ -266,19 +323,46 @@ function renderFederation(data = state.lastFederation) {
   if (nodeBadgeEl) {
     nodeBadgeEl.textContent = t("fleet.merged_nodes", { count: Number(data.merged_node_count || 0) });
   }
+  const truncatedBadge = $("#fed-truncated-badge");
+  if (truncatedBadge) {
+    truncatedBadge.hidden = !data.truncated;
+  }
+  updateFedSyncUi(data.sync_running);
 
   renderFederationFormat(data);
   renderFederationPeers(data);
   renderFleetPanel(data);
 }
 
-function loadFederation({ silent = false } = {}) {
+function handleFederationSyncState(data, { fromPoll = false } = {}) {
+  const isRunning = Boolean(data?.sync_running);
+  if (isRunning) {
+    fedWasSyncRunning = true;
+    startFederationPolling();
+  } else {
+    stopFederationPolling();
+    if (fromPoll && fedWasSyncRunning) {
+      fedWasSyncRunning = false;
+      const syncErr = String(data?.sync_status?.last_error || "").trim();
+      if (syncErr) {
+        showToast(syncErr, "error");
+      } else {
+        showToast(t("fed.synced_toast"), "ok");
+      }
+    } else {
+      fedWasSyncRunning = false;
+    }
+  }
+}
+
+function loadFederation({ silent = false, fromPoll = false } = {}) {
   return runDeduped("federation", async () => {
     try {
       const data = await api("/api/federation");
       state.lastFederation = data;
       state.loaded.federation = true;
       renderFederation(data);
+      handleFederationSyncState(data, { fromPoll });
     } catch (err) {
       if (!silent) showToast(err.message, "error");
     }
@@ -307,6 +391,7 @@ async function saveFederationPayload(payload, triggerBtn = null) {
     state.lastFederation = res;
     state.loaded.federation = true;
     renderFederation(res);
+    handleFederationSyncState(res);
     showToast(t("fed.saved_toast"), "ok");
     return res;
   } catch (err) {
@@ -355,9 +440,15 @@ function openFedPeerDialog(peer = null) {
   $("#fed-peer-sub-url").value = peer ? peer.sub_url || "" : "";
   $("#fed-peer-status-url").value = peer ? peer.status_url || "" : "";
   const tokenEl = $("#fed-peer-metrics-token");
+  const clearWrap = $("#fed-peer-clear-token-wrap");
+  const clearEl = $("#fed-peer-clear-token");
+  const hasSavedToken = Boolean(peer?.has_metrics_token);
+  if (clearEl) clearEl.checked = false;
+  if (clearWrap) clearWrap.hidden = !hasSavedToken;
   if (tokenEl) {
+    tokenEl.disabled = false;
     tokenEl.value = "";
-    tokenEl.placeholder = peer?.has_metrics_token
+    tokenEl.placeholder = hasSavedToken
       ? t("tls.dns_current_masked", { masked: peer.metrics_token_masked || "****" })
       : t("fed.peer_token_placeholder");
   }
@@ -375,14 +466,35 @@ function bindFederationEvents() {
     setBtnLoading(btn, true, t("btn.syncing"));
     try {
       const res = await api("/api/federation/sync", { method: "POST", body: {} });
-      state.lastFederation = res;
-      state.loaded.federation = true;
-      renderFederation(res);
-      showToast(t("fed.synced_toast"), "ok");
+      if (res && Array.isArray(res.peers)) {
+        state.lastFederation = res;
+        state.loaded.federation = true;
+        renderFederation(res);
+      }
+      if (res?.sync_running) {
+        fedWasSyncRunning = true;
+        updateFedSyncUi(true);
+        startFederationPolling();
+        showToast(t("fed.sync_started_toast"), "ok");
+      } else {
+        stopFederationPolling();
+        fedWasSyncRunning = false;
+        updateFedSyncUi(false);
+        showToast(t("fed.synced_toast"), "ok");
+      }
     } catch (err) {
+      updateFedSyncUi(false);
       showToast(err.message, "error");
-    } finally {
-      setBtnLoading(btn, false);
+    }
+  });
+  $("#fed-peer-clear-token")?.addEventListener("change", (e) => {
+    const tokenEl = $("#fed-peer-metrics-token");
+    if (!tokenEl) return;
+    if (e.target.checked) {
+      tokenEl.value = "";
+      tokenEl.disabled = true;
+    } else {
+      tokenEl.disabled = false;
     }
   });
   $("#btn-fed-copy-url")?.addEventListener("click", () => {
@@ -463,7 +575,8 @@ function bindFederationEvents() {
     const prefix = $("#fed-peer-prefix").value.trim();
     const subUrl = $("#fed-peer-sub-url").value.trim();
     const statusUrl = $("#fed-peer-status-url").value.trim();
-    const metricsToken = $("#fed-peer-metrics-token").value.trim();
+    const clearToken = Boolean($("#fed-peer-clear-token")?.checked);
+    const metricsToken = clearToken ? "" : $("#fed-peer-metrics-token").value.trim();
     const enabled = $("#fed-peer-enabled").checked;
 
     if (!name || !prefix || !subUrl) {
@@ -480,7 +593,13 @@ function bindFederationEvents() {
       sub_url: subUrl,
       status_url: statusUrl,
     };
-    if (metricsToken) nextEntry._new_metrics_token = metricsToken;
+    if (clearToken) {
+      nextEntry._clear_metrics_token = true;
+      delete nextEntry._new_metrics_token;
+    } else if (metricsToken) {
+      nextEntry._new_metrics_token = metricsToken;
+      delete nextEntry._clear_metrics_token;
+    }
 
     if (editId) {
       const idx = peers.findIndex((p) => p.id === editId);
@@ -554,5 +673,7 @@ export {
   renderFederationPeers,
   renderFederation,
   loadFederation,
+  startFederationPolling,
+  stopFederationPolling,
   bindFederationEvents,
 };

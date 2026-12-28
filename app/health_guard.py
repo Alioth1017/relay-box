@@ -9,11 +9,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from app.builder import write_secure_file_if_changed
+from app.builder import select_nodes_for_region, write_secure_file_if_changed
 from app.clash_client import extract_region_selectors
 from app.clash_client import get_proxies as clash_get_proxies
 from app.clash_client import measure_delay as clash_measure_delay
 from app.clash_client import select_proxy as clash_select_proxy
+from app.fetcher import load_region_cache
 from app.notifier import dispatch_event_async
 
 FAILOVER_STATE_FILENAME = "failover_state.json"
@@ -30,6 +31,38 @@ def _default_state() -> dict[str, Any]:
         "groups": {},
         "recent_events": [],
     }
+
+
+def _resolve_candidate_remarks(
+    data_dir: Path,
+    region: dict[str, Any] | None,
+    group_name: str,
+    candidates: list[str],
+) -> dict[str, str]:
+    """Map selector candidate tags (e.g. 'jp#1', 'jp-hop#2') to upstream node remarks."""
+    if region is None or not candidates:
+        return {}
+    region_tag = str(region.get("tag") or "").strip().lower()
+    if not region_tag:
+        return {}
+    cached_nodes = load_region_cache(data_dir / "cache", region_tag)
+    if not cached_nodes:
+        return {}
+    try:
+        ordered = select_nodes_for_region(cached_nodes, region)
+    except RuntimeError:
+        return {}
+    mapping: dict[str, str] = {}
+    for cand in candidates:
+        if "#" in cand:
+            _, suffix = cand.rsplit("#", 1)
+            if suffix.isdigit():
+                idx = int(suffix) - 1
+                if 0 <= idx < len(ordered):
+                    mapping[cand] = str(ordered[idx].remark)
+        elif cand == group_name and ordered:
+            mapping[cand] = str(ordered[0].remark)
+    return mapping
 
 
 def load_failover_state(data_dir: Path) -> dict[str, Any]:
@@ -89,6 +122,7 @@ class HealthGuard:
                 return json.loads(json.dumps(state))
 
             active_regions = [r for r in (settings.get("regions") or []) if r.get("enabled", True)]
+            regions_by_tag = {str(r["tag"]).strip().lower(): r for r in active_regions if r.get("tag")}
             region_tags = [str(r["tag"]) for r in active_regions]
             proxies_payload = clash_get_proxies(clash_port, clash_secret)
             selectors = extract_region_selectors(proxies_payload, region_tags)
@@ -106,12 +140,19 @@ class HealthGuard:
                 group_name = str(info.get("selector_group") or region_tag)
                 active_group_names.add(group_name)
                 current = str(info.get("now") or candidates[0])
+                cand_remarks = _resolve_candidate_remarks(
+                    data_dir,
+                    regions_by_tag.get(str(region_tag).strip().lower()),
+                    group_name,
+                    candidates,
+                )
                 g_state = groups_map.get(group_name)
                 if not isinstance(g_state, dict):
                     g_state = {
                         "region": region_tag,
                         "group": group_name,
                         "active_candidate": current,
+                        "candidate_remarks": {},
                         "consecutive_failures": 0,
                         "last_delay_ms": None,
                         "last_check_at": "",
@@ -121,6 +162,11 @@ class HealthGuard:
                 g_state["group"] = group_name
                 g_state["active_candidate"] = current
                 g_state["last_check_at"] = now_iso
+                existing_remarks = g_state.get("candidate_remarks")
+                if cand_remarks:
+                    g_state["candidate_remarks"] = cand_remarks
+                elif not isinstance(existing_remarks, dict):
+                    g_state["candidate_remarks"] = {}
 
                 delay_ms = clash_measure_delay(clash_port, clash_secret, current, timeout_ms=timeout_ms)
                 if delay_ms is not None and delay_ms > 0:
@@ -152,12 +198,19 @@ class HealthGuard:
 
                     if best_cand:
                         clash_select_proxy(clash_port, clash_secret, group_name, best_cand)
+                        effective_remarks = (
+                            g_state["candidate_remarks"]
+                            if isinstance(g_state.get("candidate_remarks"), dict)
+                            else {}
+                        )
                         event = {
                             "ts": now_iso,
                             "region": region_tag,
                             "group": group_name,
                             "from_candidate": current,
                             "to_candidate": best_cand,
+                            "from_remark": str(effective_remarks.get(current) or ""),
+                            "to_remark": str(effective_remarks.get(best_cand) or ""),
                             "delay_ms": best_delay,
                         }
                         recent_events.insert(0, event)

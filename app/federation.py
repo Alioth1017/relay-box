@@ -6,6 +6,7 @@ import base64
 import concurrent.futures
 import contextlib
 import copy
+import errno
 import functools
 import http.client
 import ipaddress
@@ -35,6 +36,7 @@ from app.settings import (
     format_url_host,
     get_state_file,
     load_settings,
+    redact_sensitive_text,
 )
 from app.sub_exporter import write_subscription_bundle_from_nodes
 
@@ -42,6 +44,8 @@ try:
     import fcntl
 except ImportError:  # pragma: no cover - non-POSIX fallback
     fcntl = None  # type: ignore[assignment]
+
+_FED_CONFIG_COMMIT_LOCK = threading.Lock()
 
 FEDERATION_FILE = "federation.json"
 FEDERATION_DIR = "federation"
@@ -89,6 +93,8 @@ _PROM_SAMPLE_RE = re.compile(
 _PROM_LABEL_RE = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="((?:\\.|[^"\\])*)"')
 
 _THREAD_SYNC_LOCK = threading.Lock()
+_ASYNC_STATE_LOCK = threading.Lock()
+_ASYNC_SYNC_STATES: dict[str, dict[str, Any]] = {}
 
 
 class FederationFetchError(Exception):
@@ -1064,7 +1070,8 @@ def save_federation_config(
         "expose_status": expose_status,
         "peers": validated_peers,
     }
-    write_secure_file(data_dir / FEDERATION_FILE, json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
+    with _FED_CONFIG_COMMIT_LOCK:
+        write_secure_file(data_dir / FEDERATION_FILE, json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
     return cfg
 
 
@@ -1072,7 +1079,8 @@ def rotate_fed_token(data_dir: Path) -> dict[str, Any]:
     """Rotate fed_token in federation.json without altering peers or other settings."""
     cfg = load_federation_config(data_dir)
     cfg["fed_token"] = generate_sub_token()
-    write_secure_file(data_dir / FEDERATION_FILE, json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
+    with _FED_CONFIG_COMMIT_LOCK:
+        write_secure_file(data_dir / FEDERATION_FILE, json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
     return cfg
 
 
@@ -1160,24 +1168,118 @@ def load_federation_state(data_dir: Path) -> dict[str, Any]:
     }
 
 
+def _federation_lock_path(data_dir: Path) -> Path:
+    return data_dir / FEDERATION_DIR / FEDERATION_LOCK_FILE
+
+
+def _open_lock_fd(data_dir: Path, *, create: bool = True) -> int:
+    fed_dir = data_dir / FEDERATION_DIR
+    if create:
+        fed_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(fed_dir, 0o700)
+        except OSError:
+            pass
+    flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    if create:
+        flags |= os.O_CREAT
+    lock_path = _federation_lock_path(data_dir)
+    fd = os.open(lock_path, flags, 0o600)
+    if create:
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+    return fd
+
+
+def _release_lock_fd(fd: int | None) -> None:
+    if fd is None:
+        return
+    try:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _try_acquire_cross_process_lock(data_dir: Path) -> tuple[bool, int | None]:
+    """Attempt non-blocking exclusive flock on data/federation/.fed_sync.lock."""
+    if fcntl is None:
+        return True, None
+    fd = _open_lock_fd(data_dir, create=True)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True, fd
+    except BlockingIOError:
+        _release_lock_fd(fd)
+        return False, None
+    except OSError as exc:
+        _release_lock_fd(fd)
+        if exc.errno in (errno.EAGAIN, errno.EACCES):
+            return False, None
+        raise
+
+
+def _is_cross_process_lock_held(data_dir: Path) -> bool:
+    if fcntl is None:
+        return False
+    lock_path = _federation_lock_path(data_dir)
+    if not lock_path.exists():
+        return False
+    fd: int | None = None
+    try:
+        fd = _open_lock_fd(data_dir, create=False)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    except OSError as exc:
+        return exc.errno in (errno.EAGAIN, errno.EACCES)
+    finally:
+        _release_lock_fd(fd)
+
+
+def _sync_state_key(data_dir: Path) -> str:
+    return str(data_dir.resolve())
+
+
+def get_federation_sync_status(data_dir: Path) -> dict[str, Any]:
+    """Return single-flight background sync status with redacted last error."""
+    key = _sync_state_key(data_dir)
+    with _ASYNC_STATE_LOCK:
+        entry = _ASYNC_SYNC_STATES.get(key)
+        running = bool(entry.get("sync_running", False)) if entry else False
+        last_started_at = entry.get("last_started_at") if entry else None
+        last_finished_at = entry.get("last_finished_at") if entry else None
+        last_error = str(entry.get("last_error") or "") if entry else ""
+    if not running and _is_cross_process_lock_held(data_dir):
+        running = True
+    return {
+        "sync_running": running,
+        "last_started_at": last_started_at,
+        "last_finished_at": last_finished_at,
+        "last_error": last_error,
+    }
+
+
 @contextlib.contextmanager
 def _federation_sync_lock(data_dir: Path):
-    cache_dir = data_dir / "cache"
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    lock_path = cache_dir / FEDERATION_LOCK_FILE
     with _THREAD_SYNC_LOCK:
         if fcntl is None:
             yield
             return
-        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        fd = _open_lock_fd(data_dir, create=True)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
             yield
         finally:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-            finally:
-                os.close(fd)
+            _release_lock_fd(fd)
 
 
 def _sync_single_peer(
@@ -1189,7 +1291,7 @@ def _sync_single_peer(
     allow_private: bool,
     fetcher: Any,
     allow_loopback_for_test: bool,
-) -> tuple[str, dict[str, Any], list[ParsedNode]]:
+) -> tuple[str, str, dict[str, Any], list[ParsedNode], str]:
     pid = str(peer["id"])
     name = str(peer.get("name") or pid)
     prefix = str(peer.get("prefix") or "")
@@ -1214,10 +1316,11 @@ def _sync_single_peer(
         "status_error": "",
     }
     if not peer.get("enabled", True):
-        return pid, info, []
+        return pid, sub_url, info, [], "none"
 
     nodes: list[ParsedNode] = []
-    # 1. Fetch & sanitize subscription nodes
+    cache_action = "none"
+    # 1. Fetch & sanitize subscription nodes (cache persistence happens after config re-read)
     try:
         _, body, _ = fetcher(
             sub_url,
@@ -1236,15 +1339,15 @@ def _sync_single_peer(
             allow_private=allow_private,
             max_nodes=MAX_NODES_PER_PEER,
         )
-        fetched_iso = _save_peer_cache(data_dir, pid, nodes)
+        cache_action = "save"
         info["ok"] = True
         info["status"] = "ok"
         info["node_count"] = len(nodes)
         info["dropped_count"] = dropped
-        info["fetched_at"] = fetched_iso
+        info["fetched_at"] = _iso_now()
     except FederationFetchError as exc:
         if exc.definitive_auth_error:
-            _purge_peer_cache(data_dir, pid)
+            cache_action = "purge"
             info["status"] = "error"
             info["error"] = str(exc)
         else:
@@ -1295,7 +1398,7 @@ def _sync_single_peer(
         except Exception as exc:
             info["status_error"] = str(exc)
 
-    return pid, info, nodes
+    return pid, sub_url, info, nodes, cache_action
 
 
 def _load_local_nodes(data_dir: Path) -> list[ParsedNode]:
@@ -1316,24 +1419,46 @@ def _load_local_nodes(data_dir: Path) -> list[ParsedNode]:
         return []
 
 
-def sync_federation(
+def _sync_federation_locked(
     data_dir: Path,
     *,
     allow_empty: bool = True,
     _fetcher: Any = None,
     _allow_loopback_for_test: bool = False,
 ) -> dict[str, Any]:
-    """Poll enabled peers concurrently, sanitize & cache nodes, and emit data/federation/ bundle."""
+    """Run federation sync while caller already holds thread and cross-process locks."""
     fetcher = _fetcher if _fetcher is not None else fetch_federation_url
     allow_private = is_allow_private_enabled()
 
-    with _federation_sync_lock(data_dir):
-        cfg = load_federation_config(data_dir)
-        self_targets, local_fed_token = collect_local_self_targets(data_dir)
-        peers = cfg.get("peers") or []
+    cfg = load_federation_config(data_dir)
+    self_targets, local_fed_token = collect_local_self_targets(data_dir)
+    peers = cfg.get("peers") or []
 
-        # Prune orphan peer caches
-        configured_ids = {str(p["id"]) for p in peers if isinstance(p, dict) and p.get("id")}
+    fetched_results: list[tuple[str, str, dict[str, Any], list[ParsedNode], str]] = []
+    if peers:
+        worker_count = max(1, min(4, len(peers)))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as pool:
+            fn = functools.partial(
+                _sync_single_peer,
+                data_dir,
+                local_self_targets=self_targets,
+                local_fed_token=local_fed_token,
+                allow_private=allow_private,
+                fetcher=fetcher,
+                allow_loopback_for_test=_allow_loopback_for_test,
+            )
+            fetched_results = list(pool.map(fn, peers))
+
+    # Anti-resurrection guard: serialize post-fetch re-read + cache/bundle/state commit
+    # with save_federation_config() so mid-flight deletes/disables/edits cannot race.
+    with _FED_CONFIG_COMMIT_LOCK:
+        latest_cfg = load_federation_config(data_dir)
+        latest_peers = latest_cfg.get("peers") or []
+        latest_peers_by_id = {
+            str(p["id"]): p for p in latest_peers if isinstance(p, dict) and p.get("id")
+        }
+        configured_ids = set(latest_peers_by_id.keys())
+
         cache_dir = data_dir / "cache"
         if cache_dir.is_dir():
             for entry in cache_dir.glob("fed_*.json"):
@@ -1345,24 +1470,49 @@ def sync_federation(
 
         peer_results: dict[str, dict[str, Any]] = {}
         peer_nodes: list[ParsedNode] = []
+        for pid, orig_sub_url, info, nodes, cache_action in fetched_results:
+            cur_peer = latest_peers_by_id.get(pid)
+            if cur_peer is None:
+                # Peer was deleted while sync was in flight; never resurrect its cache or nodes.
+                _purge_peer_cache(data_dir, pid)
+                continue
+            if not cur_peer.get("enabled", True):
+                # Peer was disabled while sync was in flight; do not write/revive cache or merge nodes.
+                peer_results[pid] = {
+                    "id": pid,
+                    "name": str(cur_peer.get("name") or pid),
+                    "prefix": str(cur_peer.get("prefix") or ""),
+                    "enabled": False,
+                    "ok": False,
+                    "status": "disabled",
+                    "node_count": 0,
+                    "dropped_count": 0,
+                    "used_cache": False,
+                    "fetched_at": None,
+                    "error": "",
+                    "peer_status": None,
+                    "status_format": "",
+                    "status_error": "",
+                }
+                continue
+            if str(cur_peer.get("sub_url") or "") != orig_sub_url:
+                # Peer URL changed while sync was in flight; skip writing stale cache or old nodes.
+                continue
+            if str(cur_peer.get("prefix") or "") != str(info.get("prefix") or ""):
+                # Peer prefix changed while sync was in flight; skip committing stale prefixed nodes.
+                continue
+            info["name"] = str(cur_peer.get("name") or pid)
 
-        if peers:
-            worker_count = max(1, min(4, len(peers)))
-            with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as pool:
-                fn = functools.partial(
-                    _sync_single_peer,
-                    data_dir,
-                    local_self_targets=self_targets,
-                    local_fed_token=local_fed_token,
-                    allow_private=allow_private,
-                    fetcher=fetcher,
-                    allow_loopback_for_test=_allow_loopback_for_test,
-                )
-                for pid, info, nodes in pool.map(fn, peers):
-                    peer_results[pid] = info
-                    peer_nodes.extend(nodes)
+            if cache_action == "save":
+                fetched_iso = _save_peer_cache(data_dir, pid, nodes)
+                info["fetched_at"] = fetched_iso
+            elif cache_action == "purge":
+                _purge_peer_cache(data_dir, pid)
 
-        local_nodes = _load_local_nodes(data_dir) if cfg.get("merge_local", True) else []
+            peer_results[pid] = info
+            peer_nodes.extend(nodes)
+
+        local_nodes = _load_local_nodes(data_dir) if latest_cfg.get("merge_local", True) else []
         merged = [*local_nodes, *peer_nodes]
         truncated = False
         if len(merged) > MAX_TOTAL_NODES:
@@ -1370,7 +1520,7 @@ def sync_federation(
             truncated = True
 
         fed_dir = data_dir / FEDERATION_DIR
-        if cfg.get("enabled", False) and (merged or allow_empty):
+        if latest_cfg.get("enabled", False) and (merged or allow_empty):
             fed_dir.mkdir(parents=True, exist_ok=True)
             try:
                 os.chmod(fed_dir, 0o700)
@@ -1379,7 +1529,7 @@ def sync_federation(
             write_subscription_bundle_from_nodes(
                 fed_dir,
                 merged,
-                rule_template=str(cfg.get("rule_template") or "minimal"),
+                rule_template=str(latest_cfg.get("rule_template") or "minimal"),
             )
 
         enabled_infos = [i for i in peer_results.values() if i.get("enabled")]
@@ -1393,11 +1543,106 @@ def sync_federation(
             "truncated": truncated,
             "peers": peer_results,
         }
+        cache_dir.mkdir(parents=True, exist_ok=True)
         write_secure_file(
             cache_dir / FEDERATION_STATE_FILE,
             json.dumps(state, indent=2, ensure_ascii=False) + "\n",
         )
         return state
+
+
+def sync_federation(
+    data_dir: Path,
+    *,
+    allow_empty: bool = True,
+    _fetcher: Any = None,
+    _allow_loopback_for_test: bool = False,
+) -> dict[str, Any]:
+    """Poll enabled peers concurrently, sanitize & cache nodes, and emit data/federation/ bundle."""
+    with _federation_sync_lock(data_dir):
+        return _sync_federation_locked(
+            data_dir,
+            allow_empty=allow_empty,
+            _fetcher=_fetcher,
+            _allow_loopback_for_test=_allow_loopback_for_test,
+        )
+
+
+def start_federation_sync_async(
+    data_dir: Path,
+    *,
+    allow_empty: bool = True,
+    _fetcher: Any = None,
+    _allow_loopback_for_test: bool = False,
+) -> dict[str, Any]:
+    """Start a single-flight background federation sync, coalescing concurrent callers."""
+    key = _sync_state_key(data_dir)
+    with _ASYNC_STATE_LOCK:
+        entry = _ASYNC_SYNC_STATES.setdefault(
+            key,
+            {
+                "sync_running": False,
+                "last_started_at": None,
+                "last_finished_at": None,
+                "last_error": "",
+                "thread": None,
+            },
+        )
+        if entry["sync_running"]:
+            return {"ok": True, "sync_running": True, "started": False}
+        if not _THREAD_SYNC_LOCK.acquire(blocking=False):
+            return {"ok": True, "sync_running": True, "started": False}
+        lock_fd: int | None = None
+        try:
+            acquired, lock_fd = _try_acquire_cross_process_lock(data_dir)
+        except Exception:
+            _THREAD_SYNC_LOCK.release()
+            raise
+        if not acquired:
+            _THREAD_SYNC_LOCK.release()
+            return {"ok": True, "sync_running": True, "started": False}
+
+        started_at = _iso_now()
+        entry["sync_running"] = True
+        entry["last_started_at"] = started_at
+        entry["last_error"] = ""
+
+        def _runner() -> None:
+            err_msg = ""
+            try:
+                _sync_federation_locked(
+                    data_dir,
+                    allow_empty=allow_empty,
+                    _fetcher=_fetcher,
+                    _allow_loopback_for_test=_allow_loopback_for_test,
+                )
+            except Exception as exc:
+                err_msg = redact_sensitive_text(str(exc))
+            finally:
+                _release_lock_fd(lock_fd)
+                _THREAD_SYNC_LOCK.release()
+                with _ASYNC_STATE_LOCK:
+                    entry["sync_running"] = False
+                    entry["last_finished_at"] = _iso_now()
+                    entry["last_error"] = err_msg
+                    entry["thread"] = None
+
+        t = threading.Thread(
+            target=_runner,
+            name="federation-sync",
+            daemon=True,
+        )
+        entry["thread"] = t
+        try:
+            t.start()
+        except Exception:
+            _release_lock_fd(lock_fd)
+            _THREAD_SYNC_LOCK.release()
+            entry["sync_running"] = False
+            entry["last_finished_at"] = _iso_now()
+            entry["thread"] = None
+            raise
+        return {"ok": True, "sync_running": True, "started": True}
 
 
 def test_federation_peer(
@@ -1551,6 +1796,7 @@ __all__ = [
     "DEFAULT_POLL_INTERVAL_MINUTES",
     "FEDERATION_DIR",
     "FEDERATION_FILE",
+    "FEDERATION_LOCK_FILE",
     "FEDERATION_LOOP_HEADER",
     "FEDERATION_STATE_FILE",
     "MAX_NODES_PER_PEER",
@@ -1566,6 +1812,7 @@ __all__ = [
     "collect_local_self_targets",
     "default_federation_config",
     "fetch_federation_url",
+    "get_federation_sync_status",
     "is_allow_private_enabled",
     "load_federation_config",
     "load_federation_state",
@@ -1575,6 +1822,7 @@ __all__ = [
     "rotate_fed_token",
     "sanitize_peer_nodes",
     "save_federation_config",
+    "start_federation_sync_async",
     "sync_federation",
     "test_federation_peer",
     "validate_federation_url",

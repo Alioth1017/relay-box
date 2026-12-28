@@ -80,6 +80,7 @@ jobs:
           docker compose config -q
           docker compose -f docker-compose.ghcr.yml config -q
           docker compose -f docker-compose.tun.yml config -q
+          docker compose -f docker-compose.hardened.yml config -q
           docker compose -f deploy/1panel/docker-compose.yml config -q
           docker compose -f deploy/casaos/docker-compose.yml config -q
           docker compose -f deploy/synology/docker-compose.yml config -q
@@ -99,6 +100,8 @@ jobs:
             -v "${GITHUB_WORKSPACE}/README.md:/opt/relay-box/README.md:ro" \
             -v "${GITHUB_WORKSPACE}/README.zh-CN.md:/opt/relay-box/README.zh-CN.md:ro" \
             -v "${GITHUB_WORKSPACE}/docker-compose.tun.yml:/opt/relay-box/docker-compose.tun.yml:ro" \
+            -v "${GITHUB_WORKSPACE}/docker-compose.hardened.yml:/opt/relay-box/docker-compose.hardened.yml:ro" \
+            -v "${GITHUB_WORKSPACE}/Dockerfile:/opt/relay-box/Dockerfile:ro" \
             -w /opt/relay-box \
             relay-box:ci \
             python3 -m unittest discover -s tests -v

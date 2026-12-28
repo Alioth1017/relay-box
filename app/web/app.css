@@ -3345,3 +3345,106 @@ details.custom-sub-rotate summary {
   color: var(--danger);
   background: color-mix(in srgb, var(--danger) 13%, transparent);
 }
+
+/* v2.1.0 UI additions */
+.badge-info {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+}
+
+.sub-route-rules-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin-top: 0.5rem;
+}
+
+.sub-check-item.is-disabled {
+  opacity: 0.5;
+}
+
+.sub-check-item.is-disabled label {
+  cursor: not-allowed;
+}
+
+.node-failover-banner {
+  margin-bottom: 0.75rem;
+  border: 1px solid color-mix(in srgb, var(--warn, #d97706) 40%, var(--border));
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--warn, #d97706) 8%, var(--surface-2));
+  padding: 0.45rem 0.7rem;
+}
+
+.node-failover-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  cursor: pointer;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.node-failover-list {
+  margin: 0.5rem 0 0.15rem;
+  padding-left: 1.1rem;
+  font-size: 0.78rem;
+  color: var(--muted);
+  display: grid;
+  gap: 0.25rem;
+}
+
+.bsync-remote-section {
+  margin-top: 0.9rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--border);
+  display: grid;
+  gap: 0.55rem;
+}
+
+.bsync-remote-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.bsync-remote-note {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.bsync-remote-list {
+  display: grid;
+  gap: 0.45rem;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.bsync-remote-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--surface-2) 55%, var(--surface));
+}
+
+.bsync-remote-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+  flex: 1 1 200px;
+  font-size: var(--text-sm);
+}
+
+.bsync-remote-meta strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

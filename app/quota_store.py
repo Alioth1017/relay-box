@@ -208,7 +208,8 @@ def _connect_read_db(data_dir: Path) -> sqlite3.Connection | None:
 
 
 def _extract_sub_id_from_conn(conn_obj: dict[str, Any]) -> str:
-    meta = conn_obj.get("metadata") if isinstance(conn_obj.get("metadata"), dict) else {}
+    raw_meta = conn_obj.get("metadata")
+    meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
     for candidate in (
         str(meta.get("user") or ""),
         str(conn_obj.get("rulePayload") or ""),

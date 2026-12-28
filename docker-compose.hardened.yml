@@ -1,0 +1,55 @@
+# Opt-in hardened non-root, read-only root filesystem deployment.
+#
+# One-time migration command before starting with an existing root-owned ./data directory:
+#   chown -R 10001:10001 ./data
+#
+# Usage:
+#   docker compose -f docker-compose.hardened.yml up -d
+
+services:
+  relay:
+    build:
+      context: .
+      args:
+        SING_BOX_VERSION: ${SING_BOX_VERSION:-1.14.9}
+        RELAY_VERSION: ${RELAY_VERSION:-}
+    image: relay-box:local
+    container_name: relay-box
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - HOME=/tmp
+      - RELAY_DATA_DIR=/data
+      - SING_BOX_BIN=/usr/local/bin/sing-box
+      - UPDATE_CHECK_ENABLED=${UPDATE_CHECK_ENABLED:-true}
+      - ADMIN_ENABLED=${ADMIN_ENABLED:-true}
+      - ADMIN_PORT=${ADMIN_PORT:-20890}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+    volumes:
+      - ./data:/data
+    ports:
+      # Public VLESS-Reality single-port entry
+      - "${PUBLIC_VLESS_PORT:-20820}:${PUBLIC_VLESS_PORT:-20820}/tcp"
+      # Optional public Hysteria2 UDP entry (enable in Web Admin -> Global & Auth after installing TLS cert)
+      # - "${PUBLIC_HY2_PORT:-20821}:${PUBLIC_HY2_PORT:-20821}/udp"
+      # Optional public VLESS+WS (CDN-friendly) TCP entry
+      # - "${PUBLIC_WS_PORT:-20822}:${PUBLIC_WS_PORT:-20822}/tcp"
+      # Optional public AnyTLS TCP entry (enable in Web Admin -> Global & Auth after installing TLS cert)
+      # - "${PUBLIC_ANYTLS_PORT:-20823}:${PUBLIC_ANYTLS_PORT:-20823}/tcp"
+      # Optional public TUIC v5 UDP entry (enable in Web Admin -> Global & Auth after installing TLS cert)
+      # - "${PUBLIC_TUIC_PORT:-20824}:${PUBLIC_TUIC_PORT:-20824}/udp"
+      # Subscription HTTP/HTTPS endpoint
+      - "${SUB_PORT:-20880}:${SUB_PORT:-20880}/tcp"
+      # Web Admin console (defaults to 127.0.0.1 for safety; NEVER expose directly on public Internet without TLS/VPN)
+      - "${ADMIN_BIND_IP:-127.0.0.1}:${ADMIN_PORT:-20890}:${ADMIN_PORT:-20890}/tcp"
+      # LAN mixed HTTP/SOCKS5 ports (defaults to 127.0.0.1 for safety; set LAN_BIND_IP to LAN IP or 0.0.0.0 on trusted LAN)
+      - "${LAN_BIND_IP:-127.0.0.1}:${LAN_PORT_RANGE:-20810-20819}:${LAN_PORT_RANGE:-20810-20819}/tcp"
+      - "${LAN_BIND_IP:-127.0.0.1}:${LAN_PORT_RANGE:-20810-20819}:${LAN_PORT_RANGE:-20810-20819}/udp"

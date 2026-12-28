@@ -27,19 +27,24 @@ from app.acme_manager import (
 )
 from app.admin_auth import (
     ADMIN_LOCKOUT_FILE,
+    MAX_REVOKED_SESSIONS,
     SESSION_TTL_SECONDS,
     SSO_LOGGED_OUT_COOKIE_NAME,
     LoginRateLimiter,
+    clear_revoked_sessions_file,
     ensure_admin_credentials,
     extract_client_ip,
     get_password_source,
     hash_session_token,
     is_ip_trusted,
     issue_session,
+    load_revoked_sessions,
     load_sso_config,
     normalize_ip_str,
     parse_forwarded_proto,
     parse_sso_user_header,
+    rotate_session_secret,
+    save_revoked_sessions,
     verify_session_claims,
 )
 from app.admin_helpers import (
@@ -120,7 +125,6 @@ STATIC_FILES: dict[str, tuple[str, str]] = {
 
 _IMMUTABLE_STATIC_PATHS = frozenset({"/favicon.svg", "/favicon.ico", "/apple-touch-icon.png"})
 _MAX_KEEPALIVE_REQUESTS = 100
-_MAX_REVOKED_SESSIONS = 256
 
 
 def _redact(text: str) -> str:
@@ -223,22 +227,105 @@ class AdminState:
             list[dict[str, Any]],
         ] | None = None
         self.revoked_lock = threading.Lock()
-        self.revoked_sessions: dict[str, int] = {}
+        self._revoked_persist_lock = threading.Lock()
+        self._revoked_gen = 0
+        self._persisted_gen = 0
+        self.revoked_sessions: dict[str, int] = load_revoked_sessions(data_dir)
 
-    def revoke_session_token(self, cookie_value: str) -> None:
+    def _persist_revoked_snapshot(self, gen: int, snapshot: dict[str, int]) -> None:
+        with self._revoked_persist_lock:
+            if gen < self._persisted_gen:
+                return
+            try:
+                save_revoked_sessions(self.data_dir, snapshot)
+            except OSError as exc:
+                sys.stderr.write(f"[admin] WARNING: Failed to persist revoked sessions: {exc}\n")
+                sys.stderr.flush()
+            else:
+                self._persisted_gen = gen
+
+    def clear_revoked_sessions(self) -> None:
+        with self.revoked_lock:
+            self.revoked_sessions.clear()
+            self._revoked_gen += 1
+            gen = self._revoked_gen
+        with self._revoked_persist_lock:
+            if gen >= self._persisted_gen:
+                clear_revoked_sessions_file(self.data_dir)
+                self._persisted_gen = gen
+
+    def revoke_session_token(self, cookie_value: str, exp: int | None = None) -> None:
         if not cookie_value:
             return
         digest = hash_session_token(cookie_value)
         now = int(time.time())
-        exp = now + SESSION_TTL_SECONDS
+        max_exp = now + SESSION_TTL_SECONDS
+        if exp is None or isinstance(exp, bool):
+            clamped_exp = max_exp
+        else:
+            try:
+                clamped_exp = min(int(exp), max_exp)
+            except (TypeError, ValueError):
+                clamped_exp = max_exp
+        if clamped_exp < now:
+            return
+        overflow = False
+        gen = 0
+        snapshot: dict[str, int] = {}
         with self.revoked_lock:
             expired = [k for k, v in self.revoked_sessions.items() if v < now]
             for k in expired:
                 self.revoked_sessions.pop(k, None)
-            if len(self.revoked_sessions) >= _MAX_REVOKED_SESSIONS:
-                oldest = min(self.revoked_sessions, key=self.revoked_sessions.get)  # type: ignore[arg-type]
-                self.revoked_sessions.pop(oldest, None)
-            self.revoked_sessions[digest] = exp
+            if digest not in self.revoked_sessions and len(self.revoked_sessions) >= MAX_REVOKED_SESSIONS:
+                overflow = True
+            else:
+                self.revoked_sessions[digest] = clamped_exp
+                self._revoked_gen += 1
+                gen = self._revoked_gen
+                snapshot = dict(self.revoked_sessions)
+        if overflow:
+            with self._revoked_persist_lock:
+                still_full = False
+                with self.revoked_lock:
+                    cur_now = int(time.time())
+                    expired = [k for k, v in self.revoked_sessions.items() if v < cur_now]
+                    for k in expired:
+                        self.revoked_sessions.pop(k, None)
+                    still_full = (
+                        digest not in self.revoked_sessions
+                        and len(self.revoked_sessions) >= MAX_REVOKED_SESSIONS
+                    )
+                if not still_full:
+                    with self.revoked_lock:
+                        self.revoked_sessions[digest] = clamped_exp
+                        self._revoked_gen += 1
+                        gen = self._revoked_gen
+                        snapshot = dict(self.revoked_sessions)
+                    if gen > self._persisted_gen:
+                        try:
+                            save_revoked_sessions(self.data_dir, snapshot)
+                            self._persisted_gen = gen
+                        except OSError as exc:
+                            sys.stderr.write(
+                                f"[admin] WARNING: Failed to persist revoked sessions: {exc}\n"
+                            )
+                            sys.stderr.flush()
+                    return
+                sys.stderr.write(
+                    f"[admin] WARNING: Revoked session table reached {MAX_REVOKED_SESSIONS} active entries; "
+                    "rotating session_secret to invalidate all old sessions\n"
+                )
+                sys.stderr.flush()
+                new_secret = rotate_session_secret(self.data_dir)
+                self.session_secret = new_secret
+                with self.revoked_lock:
+                    self.revoked_sessions.clear()
+                    self._revoked_gen += 1
+                    clear_gen = self._revoked_gen
+                clear_revoked_sessions_file(self.data_dir)
+                self._persisted_gen = clear_gen
+            return
+        self._persist_revoked_snapshot(gen, snapshot)
 
     def is_session_revoked(self, cookie_value: str) -> bool:
         if not cookie_value:
@@ -818,6 +905,8 @@ def make_admin_handler(state: AdminState):
                     self._send_json(200, get_totp_status(self.state.data_dir))
                 elif path == "/api/backup/sync":
                     self._send_json(200, get_backup_sync_public_config(self.state.data_dir))
+                elif path == "/api/backup/sync/remote":
+                    self._handle_list_remote_backups()
                 elif path == "/api/logs":
                     self._handle_get_logs(parse_qs(parsed.query))
                 elif path == "/api/logs/stream":
@@ -895,6 +984,8 @@ def make_admin_handler(state: AdminState):
                     self._handle_backup_restore()
                 elif path == "/api/backup/sync/now":
                     self._handle_backup_sync_now()
+                elif path == "/api/backup/sync/restore":
+                    self._handle_restore_remote_backup()
                 elif path == "/api/metrics/rotate":
                     self._handle_rotate_metrics_token()
                 elif path == "/api/federation/sync":

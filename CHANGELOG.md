@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Hardened Non-Root / Read-Only Deployment (`Dockerfile`, `docker-compose.hardened.yml`, `app/supervisor.py`)**: Prepared `relay` (`10001:10001`, `HOME=/tmp`, `a+rX` on `/opt/relay-box` and `/opt/acme.sh`) while preserving default root runtime for zero-breaking upgrades; added opt-in `docker-compose.hardened.yml` (`read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, `tmpfs /tmp`) and actionable `/data` writability diagnostics.
+- **Persistent Session Revocation (`app/admin_auth.py`, `app/admin_server.py`, `app/routes/auth.py`)**: Persisted revoked session digests to `data/revoked_sessions.json` (`0600`, max `64 KiB` / `1024` entries, real expiry clamping, expired pruning, unlink when empty, non-blocking persist lock, fail-safe on corrupt/oversized/symlink files); rotates `session_secret` on overflow instead of evicting valid revocations and clears the file on password change.
+- **Per-Subscription Routing & Daily Traffic Filtering (`app/builder.py`, `app/routes/subscriptions.py`, `app/routes/backup.py`, `app/routes/telemetry.py`, `app/web/js/export.mjs`, `app/web/js/dashboard.mjs`)**: Added `route_rule_ids` (`null` inherit all / `[]` none / subset) using an inverted loop (`<= 50` public smart rules, `block` covering all inbound users to prevent bypass), inactive rule indicators, backup preservation, and validated `sub_id` filtering with lightweight `subscriptions` list on `GET /api/telemetry/daily`.
+- **Node Inspector Cache, Failover Remark History & Candidate Delay (`app/routes/settings.py`, `app/health_guard.py`, `app/routes/telemetry.py`, `app/web/js/regions.mjs`)**: Fixed Node Inspector to read `cache/<tag>.json` instead of `.txt`, persisted `candidate_remarks`, `from_remark`, and `to_remark` in `failover_state.json`, exposed failover history in `#region-nodes-dialog`, and added allowlisted `candidate` probing to `POST /api/proxies/delay`.
+- **Async Federation Sync (`app/federation.py`, `app/routes/federation.py`, `app/web/js/federation.mjs`)**: Added single-flight `start_federation_sync_async()` guarded by `O_NOFOLLOW` + `fcntl.LOCK_NB` `.fed_sync.lock` (`0600`) with anti-resurrection config recheck before cache writes/pruning; `POST /api/federation/sync` returns `202` with UI polling, `#fed-peer-clear-token` (`clear_metrics_token`), and `truncated` warning badge.
+- **Remote Encrypted Backup Browse & Restore (`app/backup_sync.py`, `app/routes/backup.py`, `app/web/js/tls.mjs`)**: Added `GET /api/backup/sync/remote` and `POST /api/backup/sync/restore` for WebDAV (`PROPFIND`) and S3 (`ListObjectsV2` with SigV4 GET canonicalization) using IP-pinned `http.client` (no redirects, `<= 512 KiB` XML, `<= 10 MiB` download), zero-dependency UTF-8 Expat XML parsing forbidding DTD/entities/non-UTF-8 BOMs/depth `> 32`/elements `> 10_000`, strict basename validation, mandatory explicit passphrase entry, `dry_run` preview, and shared restore gates (`supported: false` on Telegram).
+
+### Security
+- **Scoped Public `direct` DNS & Private-IP Guard (`app/builder.py`, `app/settings.py`)**: Automatically emits `action: "resolve"` plus private/link-local/CGNAT rejection before public `outbound: "direct"` smart rules without impacting proxy traffic or GeoDNS, plus optional global `public_resolve_private_block` toggle (default `false`).
+- **IPv6 `/64` Prefix Normalization (`app/clash_client.py`)**: Aggregates IPv6 client addresses by `/64` prefix and unwraps IPv4-mapped IPv6 addresses to avoid RFC 8981 privacy-address false positives in `sub_ip_limit`.
+- **Expanded Blacklist & Unified Audit Actors (`app/fetcher.py`, `app/routes/settings.py`, `app/routes/backup.py`)**: Blocked `federation/`, `revoked_sessions.json`, `sub_surge.conf`, and `sub_loon.conf` from `file://` fetching, unified `_audit_actor()` across settings and backup routes, and added `record_audit_event()` on backup/remote restores.
+
+### Changed
+- **Expanded Static Type Checking (`app/routes/_base.py`, `pyproject.toml`, `.github/workflows/ci.yml`)**: Added `TYPE_CHECKING`-only `_RouteMixinBase`, cleaned `# type: ignore[attr-defined]` in `app/routes/federation.py`, expanded `mypy` coverage across core modules and all 7 route mixins, and added `docker-compose.hardened.yml` validation to CI.
+
 ## [v2.0.0] - 2026-12-28
 
 ### Added

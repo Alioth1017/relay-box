@@ -242,6 +242,8 @@ function populateGlobalForm() {
   $("#g-failover-timeout").value = s.failover_timeout_ms ?? 5000;
   $("#g-metrics-enabled").checked = Boolean(s.metrics_enabled);
   $("#g-portal-enabled").checked = Boolean(s.portal_enabled);
+  const pubResolveEl = $("#g-public-resolve-private-block");
+  if (pubResolveEl) pubResolveEl.checked = Boolean(s.public_resolve_private_block);
   $("#g-default-exclude").value = s.default_exclude_regex ?? DEFAULT_EXCLUDE_REGEX;
   renderExitNodes();
   renderRouteRules();
@@ -392,6 +394,8 @@ function readGlobalIntoSettings() {
   s.failover_timeout_ms = Number($("#g-failover-timeout").value) || 5000;
   s.metrics_enabled = $("#g-metrics-enabled").checked;
   s.portal_enabled = $("#g-portal-enabled").checked;
+  const pubResolveEl = $("#g-public-resolve-private-block");
+  if (pubResolveEl) s.public_resolve_private_block = Boolean(pubResolveEl.checked);
   s.default_exclude_regex = $("#g-default-exclude").value;
   s.exit_nodes = Array.isArray(state.settings?.exit_nodes) ? state.settings.exit_nodes : [];
   s.rule_sets = Array.isArray(state.settings?.rule_sets) ? state.settings.rule_sets : [];
@@ -740,11 +744,39 @@ const nodeInspector = {
   idx: -1,
   tag: "",
   remark: "",
+  group: "",
   fromCache: false,
   nodes: [],
   pinned: [],
   blocked: [],
+  failoverEvents: [],
+  probeErrors: {},
 };
+
+function renderNodeInspectorFailover() {
+  const banner = $("#region-nodes-failover");
+  const countEl = $("#region-nodes-failover-count");
+  const listEl = $("#region-nodes-failover-list");
+  if (!banner || !listEl) return;
+  const events = Array.isArray(nodeInspector.failoverEvents) ? nodeInspector.failoverEvents : [];
+  if (!events.length) {
+    banner.hidden = true;
+    listEl.innerHTML = "";
+    return;
+  }
+  banner.hidden = false;
+  if (countEl) countEl.textContent = String(events.length);
+  listEl.innerHTML = events
+    .slice(0, 8)
+    .map((ev) => {
+      const fromLabel = ev.from_remark || ev.from_candidate || ev.from || "--";
+      const toLabel = ev.to_remark || ev.to_candidate || ev.to || "--";
+      const ts = ev.ts || ev.timestamp || "";
+      const delayPart = ev.delay_ms !== null && ev.delay_ms !== undefined ? ` (${Number(ev.delay_ms)}ms)` : "";
+      return `<li class="mono">${escapeHtml(ts)} · ${escapeHtml(fromLabel)} → ${escapeHtml(toLabel)}${escapeHtml(delayPart)}</li>`;
+    })
+    .join("");
+}
 
 function syncDnsFieldsVisibility() {
   const isCustom = $("#g-dns-mode")?.value === "custom";
@@ -785,13 +817,14 @@ function renderNodeInspectorList() {
     const cleanRemark = remark.trim();
     const isPinned = pinnedSet.has(cleanRemark);
     const isBlocked = blockedSet.has(cleanRemark);
+    const isSelected = Boolean(n.selected);
     const rowCls = isPinned ? " is-pinned" : isBlocked ? " is-blocked" : "";
     let statusBadge = "";
     if (isPinned) {
       statusBadge = `<span class="badge badge-ok">${escapeHtml(t("nodes.status_pinned"))}</span>`;
     } else if (isBlocked) {
       statusBadge = `<span class="badge badge-danger">${escapeHtml(t("nodes.status_blocked"))}</span>`;
-    } else if (n.selected) {
+    } else if (isSelected) {
       statusBadge = `<span class="badge badge-ok">${escapeHtml(t("nodes.status_selected"))}</span>`;
     } else if (n.status === "excluded_regex") {
       statusBadge = `<span class="badge badge-warn">${escapeHtml(t("nodes.status_excluded_regex"))}</span>`;
@@ -800,17 +833,33 @@ function renderNodeInspectorList() {
     } else {
       statusBadge = `<span class="badge">${escapeHtml(t("nodes.status_eligible"))}</span>`;
     }
+    const probeErr = nodeInspector.probeErrors[idx];
+    let delayBadge = "";
+    if (isSelected) {
+      if (probeErr) {
+        delayBadge = `<span class="probe-badge probe-err" title="${escapeHtml(probeErr)}">${escapeHtml(t("dashboard.probe_fail"))}</span>`;
+      } else if (n.delay_ms !== null && n.delay_ms !== undefined) {
+        const ms = Number(n.delay_ms);
+        const cls = ms >= 800 ? "probe-warn" : "probe-ok";
+        delayBadge = `<span class="probe-badge ${cls}">${escapeHtml(ms)}ms</span>`;
+      }
+    }
+    const probeBtn = isSelected
+      ? `<button type="button" class="btn btn-secondary btn-sm" data-node-act="probe" data-node-idx="${idx}">${escapeHtml(t("dashboard.probe_btn"))}</button>`
+      : "";
     rows.push(`
       <div class="node-inspector-row${rowCls}">
         <div class="node-inspector-main">
           <div class="node-inspector-title">
             ${statusBadge}
             <span class="badge mono">${escapeHtml(proto)}</span>
+            ${delayBadge}
             <strong>${escapeHtml(remark)}</strong>
           </div>
           <div class="muted mono" style="font-size:var(--text-sm);">${escapeHtml(server)}:${escapeHtml(n.server_port || 0)}</div>
         </div>
         <div class="node-inspector-actions">
+          ${probeBtn}
           <button type="button" class="btn ${isPinned ? "btn-primary" : "btn-secondary"} btn-sm" data-node-act="pin" data-node-idx="${idx}">${escapeHtml(t(isPinned ? "nodes.unpin_btn" : "nodes.pin_btn"))}</button>
           <button type="button" class="btn ${isBlocked ? "btn-danger" : "btn-danger-outline"} btn-sm" data-node-act="block" data-node-idx="${idx}">${escapeHtml(t(isBlocked ? "nodes.unblock_btn" : "nodes.block_btn"))}</button>
         </div>
@@ -839,9 +888,14 @@ async function openRegionNodesDialog(idx, { refresh = false } = {}) {
   nodeInspector.idx = idx;
   nodeInspector.tag = tag;
   nodeInspector.remark = String(r.remark || tag);
+  nodeInspector.group = "";
+  nodeInspector.failoverEvents = [];
+  nodeInspector.probeErrors = {};
   $("#region-nodes-title").textContent = t("nodes.dialog_title_region", { name: nodeInspector.remark });
   errBox.hidden = true;
   errBox.textContent = "";
+  const foBanner = $("#region-nodes-failover");
+  if (foBanner) foBanner.hidden = true;
   metaEl.textContent = t("nodes.loading");
   listEl.innerHTML = `<p class="muted" style="margin:0.5rem 0;">${escapeHtml(t("nodes.loading"))}</p>`;
   if (!refresh && $("#region-nodes-filter")) $("#region-nodes-filter").value = "";
@@ -853,6 +907,24 @@ async function openRegionNodesDialog(idx, { refresh = false } = {}) {
     nodeInspector.nodes = Array.isArray(data.nodes) ? data.nodes : [];
     nodeInspector.pinned = Array.isArray(data.pinned_nodes) ? [...data.pinned_nodes] : [];
     nodeInspector.blocked = Array.isArray(data.blocked_nodes) ? [...data.blocked_nodes] : [];
+    nodeInspector.group = String(
+      data.failover?.group || data.selector_group || state.lastTelemetry?.regions?.[tag]?.selector_group || tag
+    );
+    if (Array.isArray(data.failover?.recent_events)) {
+      nodeInspector.failoverEvents = data.failover.recent_events;
+    } else if (Array.isArray(data.failover_events)) {
+      nodeInspector.failoverEvents = data.failover_events;
+    } else {
+      const allEvents = state.lastTelemetry?.failover?.state?.recent_events;
+      nodeInspector.failoverEvents = Array.isArray(allEvents)
+        ? allEvents.filter((ev) => {
+            const g = String(ev.group || "").toLowerCase();
+            const reg = String(ev.region || "").toLowerCase();
+            return reg === tag || g === tag || g === `${tag}-hop`;
+          })
+        : [];
+    }
+    renderNodeInspectorFailover();
     renderNodeInspectorList();
   } catch (err) {
     errBox.textContent = err.message;
@@ -1276,15 +1348,53 @@ function bindRegionsAndGlobalEvents() {
 
   // Upstream Node Inspector events
   $("#region-nodes-filter")?.addEventListener("input", renderNodeInspectorList);
-  $("#region-nodes-list")?.addEventListener("click", (e) => {
+  $("#region-nodes-list")?.addEventListener("click", async (e) => {
     const btn = e.target.closest("button[data-node-act]");
     if (!btn) return;
     const nIdx = Number(btn.dataset.nodeIdx);
     const node = nodeInspector.nodes[nIdx];
     if (!node) return;
+    const act = btn.dataset.nodeAct;
+    if (act === "probe") {
+      const group = String(node.group || nodeInspector.group || nodeInspector.tag || "").trim();
+      const candidate = String(node.candidate_tag || "").trim();
+      const payload = candidate ? { tag: nodeInspector.tag, group, candidate } : { tag: nodeInspector.tag };
+      setBtnLoading(btn, true, t("dashboard.probing"));
+      try {
+        const res = await api("/api/proxies/delay", {
+          method: "POST",
+          body: payload,
+        });
+        let ms = null;
+        if (res.delay_ms !== undefined) {
+          ms = res.delay_ms;
+        } else if (res.delays && typeof res.delays === "object") {
+          ms = candidate && candidate in res.delays
+            ? res.delays[candidate]
+            : group in res.delays
+              ? res.delays[group]
+              : res.delays[nodeInspector.tag];
+        }
+        if (ms !== null && ms !== undefined) {
+          node.delay_ms = Number(ms);
+          delete nodeInspector.probeErrors[nIdx];
+          showToast(t("nodes.probe_ok", { ms: Number(ms) }), "ok");
+        } else {
+          node.delay_ms = null;
+          nodeInspector.probeErrors[nIdx] = t("nodes.probe_timeout");
+          showToast(t("nodes.probe_timeout"), "error");
+        }
+      } catch (err) {
+        nodeInspector.probeErrors[nIdx] = err.message || t("dashboard.probe_fail");
+        showToast(err.message, "error");
+      } finally {
+        setBtnLoading(btn, false);
+        renderNodeInspectorList();
+      }
+      return;
+    }
     const remark = String(node.remark || "").trim();
     if (!remark) return;
-    const act = btn.dataset.nodeAct;
     if (act === "pin") {
       if (nodeInspector.pinned.includes(remark)) {
         nodeInspector.pinned = nodeInspector.pinned.filter((x) => x !== remark);

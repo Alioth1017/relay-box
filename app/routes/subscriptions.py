@@ -31,13 +31,72 @@ from app.quota_store import (
     normalize_traffic_limit_gb,
 )
 from app.settings import (
+    TAG_RE,
     format_url_host,
     load_settings,
 )
 
+from ._base import _RouteMixinBase
 
-class SubscriptionRoutesMixin:
+
+class SubscriptionRoutesMixin(_RouteMixinBase):
     """Downstream subscription export, custom subscription CRUD, and key rotation routes."""
+
+    def _validate_route_rule_ids(self, raw_rr: Any) -> list[str] | None:
+        if raw_rr is None:
+            return None
+        if not isinstance(raw_rr, list):
+            raise ValueError(
+                self._msg(
+                    "route_rule_ids 必须是数组或 null",
+                    "route_rule_ids must be a list or null",
+                )
+            )
+        if len(raw_rr) > 50:
+            raise ValueError(
+                self._msg(
+                    "route_rule_ids 最多支持 50 条规则",
+                    "route_rule_ids cannot exceed 50 entries",
+                )
+            )
+        out: list[str] = []
+        seen: set[str] = set()
+        for item in raw_rr:
+            if not isinstance(item, str):
+                raise ValueError(
+                    self._msg(
+                        "route_rule_ids 必须仅包含字符串 ID",
+                        "route_rule_ids must contain only string IDs",
+                    )
+                )
+            rid = item.strip().lower()
+            if not rid or len(rid) > 32 or not TAG_RE.match(rid):
+                raise ValueError(
+                    self._msg(
+                        f"无效的规则 ID: {item!r}",
+                        f"Invalid route rule ID: {item!r}",
+                    )
+                )
+            if rid not in seen:
+                seen.add(rid)
+                out.append(rid)
+        return out
+
+    def _extract_route_rule_ids(self, raw_rr: Any) -> list[str] | None:
+        if raw_rr is None:
+            return None
+        if not isinstance(raw_rr, list):
+            return None
+        out: list[str] = []
+        seen: set[str] = set()
+        for item in raw_rr:
+            if not isinstance(item, str):
+                continue
+            rid = item.strip().lower()
+            if rid and len(rid) <= 32 and TAG_RE.match(rid) and rid not in seen:
+                seen.add(rid)
+                out.append(rid)
+        return out
 
     def _format_subscription_item(
         self,
@@ -57,6 +116,8 @@ class SubscriptionRoutesMixin:
         max_online_ips: int = 0,
         disabled_reason: str = "",
         usage: dict[str, int] | None = None,
+        route_rule_ids: list[str] | None = None,
+        enabled_route_rule_ids: set[str] | None = None,
     ) -> dict[str, Any]:
         base_url = f"{scheme}://{format_url_host(pub['domain'])}:{pub['sub_port']}/sub/{token}"
         portal_url = (
@@ -84,6 +145,11 @@ class SubscriptionRoutesMixin:
         qr_svgs = {k: _make_qr_svg(v) for k, v in urls.items()}
         active_list = [t for t in selected_regions if t in active_tags]
         inactive_list = [t for t in selected_regions if t not in active_tags]
+        inactive_rule_ids = (
+            [rid for rid in route_rule_ids if rid not in enabled_route_rule_ids]
+            if route_rule_ids is not None and enabled_route_rule_ids is not None
+            else []
+        )
         return {
             "id": sub_id,
             "is_default": is_default,
@@ -93,6 +159,8 @@ class SubscriptionRoutesMixin:
             "regions": selected_regions,
             "active_regions": active_list,
             "inactive_regions": inactive_list,
+            "route_rule_ids": route_rule_ids,
+            "inactive_route_rule_ids": inactive_rule_ids,
             "expires_at": expires_at,
             "traffic_limit_gb": traffic_limit_gb,
             "max_online_ips": max_online_ips,
@@ -108,7 +176,7 @@ class SubscriptionRoutesMixin:
         self,
         body: dict[str, Any],
         all_region_tags: set[str],
-    ) -> tuple[str, bool, bool, list[str], str, float, int]:
+    ) -> tuple[str, bool, bool, list[str], str, float, int, list[str] | None]:
         name = str(body.get("name") or "").strip()
         if not name or len(name) > 60:
             raise ValueError(
@@ -169,7 +237,17 @@ class SubscriptionRoutesMixin:
             )
         else:
             max_online_ips = raw_max_ips
-        return name, enabled, include_auto, regions, expires_at, traffic_limit_gb, max_online_ips
+        route_rule_ids = self._validate_route_rule_ids(body.get("route_rule_ids"))
+        return (
+            name,
+            enabled,
+            include_auto,
+            regions,
+            expires_at,
+            traffic_limit_gb,
+            max_online_ips,
+            route_rule_ids,
+        )
 
     def _handle_export(self) -> None:
         pub_path = self.state.data_dir / "public_inbound.json"
@@ -187,6 +265,7 @@ class SubscriptionRoutesMixin:
                     "public_sub_urls": {"v2rayn": "", "clash": "", "singbox": ""},
                     "public_sub_qr_svgs": {"v2rayn": None, "clash": None, "singbox": None},
                     "available_regions": [],
+                    "available_route_rules": [],
                     "subscriptions": [],
                     "lan_proxies": [],
                     "share_links": [],
@@ -220,6 +299,17 @@ class SubscriptionRoutesMixin:
         all_regions = settings["regions"]
         active_regions = [r for r in all_regions if r.get("enabled", True)]
         active_tags = {str(r["tag"]) for r in active_regions}
+        available_route_rules: list[dict[str, Any]] = [
+            {
+                "id": str(r["id"]),
+                "name": str(r.get("name") or r["id"]),
+                "outbound": str(r.get("outbound") or ""),
+                "enabled": bool(r.get("enabled", True)),
+            }
+            for r in (settings.get("route_rules") or [])
+            if isinstance(r, dict) and r.get("id")
+        ]
+        enabled_route_rule_ids: set[str] = {str(r["id"]) for r in available_route_rules if r["enabled"]}
         scheme = "https" if is_sub_https_active(self.state.data_dir) else "http"
         usage_map = get_all_sub_usage(self.state.data_dir)
         default_item = self._format_subscription_item(
@@ -234,6 +324,8 @@ class SubscriptionRoutesMixin:
             pub=pub,
             active_tags=active_tags,
             usage=usage_map.get("default"),
+            route_rule_ids=None,
+            enabled_route_rule_ids=enabled_route_rule_ids,
         )
         public_sub_url = default_item["urls"]["v2rayn"]
         public_sub_urls = default_item["urls"]
@@ -261,6 +353,8 @@ class SubscriptionRoutesMixin:
                     max_online_ips=int(sub.get("max_online_ips") or 0),
                     disabled_reason=str(sub.get("disabled_reason") or ""),
                     usage=usage_map.get(sub_id_str),
+                    route_rule_ids=self._extract_route_rule_ids(sub.get("route_rule_ids")),
+                    enabled_route_rule_ids=enabled_route_rule_ids,
                 )
             )
 
@@ -358,6 +452,7 @@ class SubscriptionRoutesMixin:
             "public_sub_urls": public_sub_urls,
             "public_sub_qr_svgs": public_sub_qr_svgs,
             "available_regions": available_regions,
+            "available_route_rules": available_route_rules,
             "subscriptions": subscriptions,
             "lan_proxies": lan_proxies,
             "share_links": share_links,
@@ -400,7 +495,21 @@ class SubscriptionRoutesMixin:
         settings = load_settings(settings_path)
         all_region_tags = {str(r["tag"]) for r in settings["regions"]}
         active_tags = {str(r["tag"]) for r in settings["regions"] if r.get("enabled", True)}
-        name, enabled, include_auto, regions, expires_at, traffic_limit_gb, max_online_ips = self._validate_custom_sub_payload(body, all_region_tags)
+        enabled_route_rule_ids = {
+            str(r["id"])
+            for r in (settings.get("route_rules") or [])
+            if isinstance(r, dict) and r.get("id") and r.get("enabled", True)
+        }
+        (
+            name,
+            enabled,
+            include_auto,
+            regions,
+            expires_at,
+            traffic_limit_gb,
+            max_online_ips,
+            route_rule_ids,
+        ) = self._validate_custom_sub_payload(body, all_region_tags)
 
         with self.state.mutation_guard():
             old_text = pub_path.read_text(encoding="utf-8")
@@ -439,6 +548,7 @@ class SubscriptionRoutesMixin:
                 "traffic_limit_gb": traffic_limit_gb,
                 "max_online_ips": max_online_ips,
                 "disabled_reason": "",
+                "route_rule_ids": route_rule_ids,
             }
             subs.append(new_sub)
             pub["subscriptions"] = subs
@@ -475,6 +585,8 @@ class SubscriptionRoutesMixin:
                         traffic_limit_gb=traffic_limit_gb,
                         max_online_ips=max_online_ips,
                         disabled_reason="",
+                        route_rule_ids=route_rule_ids,
+                        enabled_route_rule_ids=enabled_route_rule_ids,
                     ),
                 },
             )
@@ -492,6 +604,11 @@ class SubscriptionRoutesMixin:
         settings = load_settings(settings_path)
         all_region_tags = {str(r["tag"]) for r in settings["regions"]}
         active_tags = {str(r["tag"]) for r in settings["regions"] if r.get("enabled", True)}
+        enabled_route_rule_ids = {
+            str(r["id"])
+            for r in (settings.get("route_rules") or [])
+            if isinstance(r, dict) and r.get("id") and r.get("enabled", True)
+        }
 
         with self.state.mutation_guard():
             old_text = pub_path.read_text(encoding="utf-8")
@@ -510,12 +627,30 @@ class SubscriptionRoutesMixin:
                 "expires_at": body.get("expires_at", target_sub.get("expires_at", "")),
                 "traffic_limit_gb": body.get("traffic_limit_gb", target_sub.get("traffic_limit_gb", 0)),
                 "max_online_ips": body.get("max_online_ips", target_sub.get("max_online_ips", 0)),
+                "route_rule_ids": (
+                    body["route_rule_ids"]
+                    if "route_rule_ids" in body
+                    else target_sub.get("route_rule_ids")
+                ),
             }
-            name, enabled, include_auto, regions, expires_at, traffic_limit_gb, max_online_ips = self._validate_custom_sub_payload(merged, all_region_tags)
-            old_users = target_sub.get("users") if isinstance(target_sub.get("users"), dict) else {}
-            old_hy2 = target_sub.get("hy2_users") if isinstance(target_sub.get("hy2_users"), dict) else {}
-            old_anytls = target_sub.get("anytls_users") if isinstance(target_sub.get("anytls_users"), dict) else {}
-            old_tuic = target_sub.get("tuic_users") if isinstance(target_sub.get("tuic_users"), dict) else {}
+            (
+                name,
+                enabled,
+                include_auto,
+                regions,
+                expires_at,
+                traffic_limit_gb,
+                max_online_ips,
+                route_rule_ids,
+            ) = self._validate_custom_sub_payload(merged, all_region_tags)
+            raw_old_users = target_sub.get("users")
+            old_users: dict[str, Any] = raw_old_users if isinstance(raw_old_users, dict) else {}
+            raw_old_hy2 = target_sub.get("hy2_users")
+            old_hy2: dict[str, Any] = raw_old_hy2 if isinstance(raw_old_hy2, dict) else {}
+            raw_old_anytls = target_sub.get("anytls_users")
+            old_anytls: dict[str, Any] = raw_old_anytls if isinstance(raw_old_anytls, dict) else {}
+            raw_old_tuic = target_sub.get("tuic_users")
+            old_tuic: dict[str, Any] = raw_old_tuic if isinstance(raw_old_tuic, dict) else {}
             new_targets = (["auto"] if include_auto else []) + regions
             new_users = {
                 t: (str(old_users[t]) if old_users.get(t) else str(uuid.uuid4()))
@@ -546,6 +681,7 @@ class SubscriptionRoutesMixin:
             target_sub["traffic_limit_gb"] = traffic_limit_gb
             target_sub["max_online_ips"] = max_online_ips
             target_sub["disabled_reason"] = disabled_reason
+            target_sub["route_rule_ids"] = route_rule_ids
 
             write_secure_file(pub_path, json.dumps(pub, indent=2, ensure_ascii=False) + "\n")
             try:
@@ -582,6 +718,8 @@ class SubscriptionRoutesMixin:
                         max_online_ips=max_online_ips,
                         disabled_reason=disabled_reason,
                         usage=usage_map.get(sub_id),
+                        route_rule_ids=route_rule_ids,
+                        enabled_route_rule_ids=enabled_route_rule_ids,
                     ),
                 },
             )
@@ -674,19 +812,22 @@ class SubscriptionRoutesMixin:
                 if target in {"token", "both"}:
                     target_sub["token"] = _fresh_token()
                 if target in {"uuids", "both"}:
-                    sub_users = target_sub.get("users") if isinstance(target_sub.get("users"), dict) else {}
+                    raw_sub_users = target_sub.get("users")
+                    sub_users: dict[str, Any] = raw_sub_users if isinstance(raw_sub_users, dict) else {}
                     for k in list(sub_users.keys()):
                         sub_users[k] = str(uuid.uuid4())
                     target_sub["users"] = sub_users
-                    sub_hy2 = target_sub.get("hy2_users") if isinstance(target_sub.get("hy2_users"), dict) else {}
+                    raw_sub_hy2 = target_sub.get("hy2_users")
+                    sub_hy2: dict[str, Any] = raw_sub_hy2 if isinstance(raw_sub_hy2, dict) else {}
                     for k in list(sub_hy2.keys()):
                         sub_hy2[k] = generate_hy2_password()
                     target_sub["hy2_users"] = sub_hy2
                     for map_key in ("anytls_users", "tuic_users"):
-                        pw_map = target_sub.get(map_key) if isinstance(target_sub.get(map_key), dict) else {}
-                        for k in list(pw_map.keys()):
-                            pw_map[k] = generate_hy2_password()
-                        target_sub[map_key] = pw_map
+                        raw_pw_map = target_sub.get(map_key)
+                        sub_pw_map: dict[str, Any] = raw_pw_map if isinstance(raw_pw_map, dict) else {}
+                        for k in list(sub_pw_map.keys()):
+                            sub_pw_map[k] = generate_hy2_password()
+                        target_sub[map_key] = sub_pw_map
                     need_sb_reload = bool(target_sub.get("enabled", True))
 
             write_secure_file(pub_path, json.dumps(pub, indent=2, ensure_ascii=False) + "\n")

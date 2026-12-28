@@ -12,11 +12,13 @@ import math
 import os
 import re
 import secrets
+import stat
 import string
 import sys
+import tempfile
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -52,6 +54,11 @@ _FALSE_VALUES = frozenset({"0", "false", "no", "off"})
 ADMIN_FILE = "admin.json"
 ADMIN_PASSWORD_FILE = "admin_password.txt"
 ADMIN_LOCKOUT_FILE = "admin_lockout.json"
+REVOKED_SESSIONS_FILE = "revoked_sessions.json"
+MAX_REVOKED_SESSIONS = 1024
+MAX_REVOKED_SESSIONS_BYTES = 128 * 1024
+_ADMIN_FILE_LOCK = threading.Lock()
+_HEX_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 PBKDF2_ITERATIONS = 200_000
 SESSION_TTL_SECONDS = 43_200  # 12 hours
 DEFAULT_MAX_IP_FAILURES = 5
@@ -65,7 +72,7 @@ _AUTH_VERIFY_LOCK = threading.Lock()
 
 
 @contextlib.contextmanager
-def acquire_auth_slot(timeout: float = 2.0):
+def acquire_auth_slot(timeout: float = 2.0) -> Iterator[bool]:
     """Serialize password verification checks with bounded wait to prevent burst bypass and CPU DoS."""
     acquired = _AUTH_VERIFY_LOCK.acquire(timeout=timeout)
     try:
@@ -195,9 +202,195 @@ def change_admin_password(
         "password_salt": salt_hex,
         "password_hash": _hash_password(new_password, salt_hex),
     }
-    write_secure_file(admin_path, json.dumps(cfg, indent=2) + "\n")
-    pw_path.unlink(missing_ok=True)
+    with _ADMIN_FILE_LOCK:
+        write_secure_file(admin_path, json.dumps(cfg, indent=2) + "\n")
+        pw_path.unlink(missing_ok=True)
+        clear_revoked_sessions_file(data_dir)
     return new_session_secret
+
+
+def rotate_session_secret(data_dir: Path) -> str:
+    """Rotate session_secret in admin.json while preserving existing password fields."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    admin_path = data_dir / ADMIN_FILE
+    with _ADMIN_FILE_LOCK:
+        cfg: dict[str, Any] = {}
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(admin_path, flags)
+        except FileNotFoundError:
+            cfg = {}
+        except OSError as exc:
+            raise RuntimeError(f"Failed to open {ADMIN_FILE} for session rotation: {exc}") from exc
+        else:
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    os.close(fd)
+                    raise RuntimeError(f"Refusing to rotate session_secret: {ADMIN_FILE} is not a regular file")
+                with os.fdopen(fd, "r", encoding="utf-8") as fh:
+                    raw = json.load(fh)
+            except RuntimeError:
+                raise
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise RuntimeError(f"Failed to read {ADMIN_FILE} for session rotation: {exc}") from exc
+            if not isinstance(raw, dict):
+                raise RuntimeError(f"Refusing to rotate session_secret: {ADMIN_FILE} must be a JSON object")
+            cfg = dict(raw)
+        new_session_secret = secrets.token_hex(32)
+        cfg["session_secret"] = new_session_secret
+        write_secure_file(admin_path, json.dumps(cfg, indent=2) + "\n")
+        return new_session_secret
+
+
+def clear_revoked_sessions_file(data_dir: Path) -> None:
+    """Remove persisted revoked_sessions.json if present."""
+    try:
+        (data_dir / REVOKED_SESSIONS_FILE).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def load_revoked_sessions(data_dir: Path, *, now: int | None = None) -> dict[str, int]:
+    """Load persisted revoked session digests, failing safe on corrupt/oversized files."""
+    path = data_dir / REVOKED_SESSIONS_FILE
+    cur_now = int(time.time()) if now is None else int(now)
+    max_exp = cur_now + SESSION_TTL_SECONDS
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return {}
+    except OSError as exc:
+        _emit_sso_warning(
+            f"Failed to open {REVOKED_SESSIONS_FILE}: {exc}; ignoring revoked session store",
+            log_warnings=True,
+        )
+        return {}
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            os.close(fd)
+            _emit_sso_warning(
+                f"{REVOKED_SESSIONS_FILE} is not a regular file; ignoring",
+                log_warnings=True,
+            )
+            return {}
+        if st.st_size > MAX_REVOKED_SESSIONS_BYTES:
+            os.close(fd)
+            _emit_sso_warning(
+                f"{REVOKED_SESSIONS_FILE} exceeds {MAX_REVOKED_SESSIONS_BYTES} bytes; ignoring",
+                log_warnings=True,
+            )
+            return {}
+        fh = os.fdopen(fd, "rb")
+    except OSError as exc:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        _emit_sso_warning(
+            f"Failed to read {REVOKED_SESSIONS_FILE}: {exc}; ignoring",
+            log_warnings=True,
+        )
+        return {}
+    try:
+        with fh:
+            raw_bytes = fh.read(MAX_REVOKED_SESSIONS_BYTES + 1)
+    except OSError as exc:
+        _emit_sso_warning(
+            f"Failed to read {REVOKED_SESSIONS_FILE}: {exc}; ignoring",
+            log_warnings=True,
+        )
+        return {}
+    if len(raw_bytes) > MAX_REVOKED_SESSIONS_BYTES:
+        _emit_sso_warning(
+            f"{REVOKED_SESSIONS_FILE} exceeds {MAX_REVOKED_SESSIONS_BYTES} bytes; ignoring",
+            log_warnings=True,
+        )
+        return {}
+    try:
+        parsed = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        _emit_sso_warning(
+            f"Corrupt {REVOKED_SESSIONS_FILE} ({exc}); ignoring",
+            log_warnings=True,
+        )
+        return {}
+    if not isinstance(parsed, dict):
+        _emit_sso_warning(
+            f"Invalid {REVOKED_SESSIONS_FILE} format (expected object); ignoring",
+            log_warnings=True,
+        )
+        return {}
+    cleaned: dict[str, int] = {}
+    for digest, raw_exp in parsed.items():
+        if not isinstance(digest, str) or not _HEX_SHA256_RE.match(digest):
+            continue
+        if isinstance(raw_exp, bool) or not isinstance(raw_exp, int):
+            continue
+        exp = min(raw_exp, max_exp)
+        if exp >= cur_now:
+            cleaned[digest] = exp
+    if len(cleaned) > MAX_REVOKED_SESSIONS:
+        _emit_sso_warning(
+            f"{REVOKED_SESSIONS_FILE} exceeds {MAX_REVOKED_SESSIONS} active entries; ignoring",
+            log_warnings=True,
+        )
+        return {}
+    if not cleaned:
+        clear_revoked_sessions_file(data_dir)
+    return cleaned
+
+
+def save_revoked_sessions(
+    data_dir: Path,
+    sessions: Mapping[str, int],
+    *,
+    now: int | None = None,
+) -> None:
+    """Atomically persist pruned revoked session digests (0600); unlink when empty."""
+    cur_now = int(time.time()) if now is None else int(now)
+    max_exp = cur_now + SESSION_TTL_SECONDS
+    pruned: dict[str, int] = {}
+    for digest, raw_exp in sessions.items():
+        if not isinstance(digest, str) or not _HEX_SHA256_RE.match(digest):
+            continue
+        if isinstance(raw_exp, bool) or not isinstance(raw_exp, int):
+            continue
+        exp = min(raw_exp, max_exp)
+        if exp >= cur_now:
+            pruned[digest] = exp
+    if not pruned:
+        clear_revoked_sessions_file(data_dir)
+        return
+    if len(pruned) > MAX_REVOKED_SESSIONS:
+        raise ValueError(f"Revoked session store exceeds {MAX_REVOKED_SESSIONS} active entries")
+    data_dir.mkdir(parents=True, exist_ok=True)
+    path = data_dir / REVOKED_SESSIONS_FILE
+    encoded = json.dumps(pruned, separators=(",", ":"), sort_keys=True) + "\n"
+    if len(encoded.encode("utf-8")) > MAX_REVOKED_SESSIONS_BYTES:
+        raise ValueError(f"Revoked session store exceeds {MAX_REVOKED_SESSIONS_BYTES} bytes")
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{REVOKED_SESSIONS_FILE}.", dir=str(data_dir))
+    tmp_path = Path(tmp_name)
+    try:
+        os.fchmod(fd, 0o600)
+        fh = os.fdopen(fd, "w", encoding="utf-8")
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        tmp_path.unlink(missing_ok=True)
+        raise
+    try:
+        with fh:
+            fh.write(encoded)
+        os.replace(tmp_path, path)
+        os.chmod(path, 0o600)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def _emit_sso_warning(message: str, *, log_warnings: bool) -> None:

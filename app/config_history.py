@@ -40,7 +40,8 @@ def _canonical_sha256(settings_dict: dict[str, Any]) -> str:
 
 def _summarize_settings(settings_dict: dict[str, Any]) -> str:
     domain = str(settings_dict.get("domain") or "").strip() or "-"
-    regions = settings_dict.get("regions") if isinstance(settings_dict.get("regions"), list) else []
+    raw_regions = settings_dict.get("regions")
+    regions: list[Any] = raw_regions if isinstance(raw_regions, list) else []
     enabled_count = sum(1 for r in regions if isinstance(r, dict) and r.get("enabled", True))
     return f"domain={domain}, regions={enabled_count}/{len(regions)}"
 
@@ -105,7 +106,8 @@ def record_settings_snapshot(
 
     now = datetime.now(UTC)
     rev_id = f"{now.strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(3)}"
-    regions = settings_dict.get("regions") if isinstance(settings_dict.get("regions"), list) else []
+    raw_regions = settings_dict.get("regions")
+    regions: list[Any] = raw_regions if isinstance(raw_regions, list) else []
     meta = {
         "id": rev_id,
         "created_at": now.isoformat(timespec="seconds").replace("+00:00", "Z"),

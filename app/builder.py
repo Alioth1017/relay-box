@@ -26,7 +26,7 @@ from urllib.parse import quote, urlencode
 from app.fetcher import fetch_region_nodes, fetch_text
 from app.parsers import parse_subscription
 from app.parsers.models import ParsedNode
-from app.settings import format_url_host, load_settings
+from app.settings import TAG_RE, format_url_host, load_settings
 from app.sub_exporter import (
     CN_DIRECT_SUFFIXES as _CN_DIRECT_SUFFIXES,
 )
@@ -212,6 +212,31 @@ def normalize_public_subscriptions(raw_subs: Any) -> tuple[list[dict[str, Any]],
             max_online_ips = 0
             changed = True
 
+        route_rule_ids: list[str] | None = None
+        if "route_rule_ids" in item and item.get("route_rule_ids") is not None:
+            raw_rr = item.get("route_rule_ids")
+            if isinstance(raw_rr, list):
+                route_rule_ids = []
+                seen_rr: set[str] = set()
+                for r_item in raw_rr:
+                    if not isinstance(r_item, str):
+                        changed = True
+                        continue
+                    rid = r_item.strip().lower()
+                    if not rid or len(rid) > 32 or not TAG_RE.match(rid):
+                        changed = True
+                        continue
+                    if rid != r_item:
+                        changed = True
+                    if rid in seen_rr or len(route_rule_ids) >= 50:
+                        changed = True
+                        continue
+                    seen_rr.add(rid)
+                    route_rule_ids.append(rid)
+            else:
+                route_rule_ids = None
+                changed = True
+
         normalized.append(
             {
                 "id": sub_id,
@@ -231,6 +256,7 @@ def normalize_public_subscriptions(raw_subs: Any) -> tuple[list[dict[str, Any]],
                 else 0.0,
                 "max_online_ips": max_online_ips,
                 "disabled_reason": str(item.get("disabled_reason") or "").strip(),
+                "route_rule_ids": route_rule_ids,
             }
         )
     return normalized, changed
@@ -670,12 +696,14 @@ def build_config(
         route_rules.append(
             {"inbound": [TUN_INBOUND_TAG], "protocol": "dns", "action": "hijack-dns"}
         )
+    if bool(settings.get("public_resolve_private_block", False)):
+        route_rules.append({"inbound": list(public_inbounds), "action": "resolve"})
     route_rules.extend(
         [
             {"inbound": list(public_inbounds), "ip_is_private": True, "action": "reject"},
             {
                 "inbound": list(public_inbounds),
-                "ip_cidr": ["169.254.0.0/16", "fe80::/10", "100.64.0.0/10"],
+                "ip_cidr": ["169.254.0.0/16", "fe80::/10", "100.64.0.0/10", "64:ff9b::/96"],
                 "action": "reject",
             },
             {"ip_is_private": True, "outbound": "direct"},
@@ -829,6 +857,8 @@ def build_config(
         if public_users_map.get(name) and public_tuic_map.get(name)
     ]
     auto_auth_users: list[str] = ["auto"]
+    default_block_auth_users: list[str] = ["auto", *(str(r["tag"]) for r in regions)]
+    active_sub_specs: list[dict[str, Any]] = []
     users_by_outbound: dict[str, list[str]] = {
         str(r["tag"]): [str(r["tag"])] for r in regions
     }
@@ -850,9 +880,15 @@ def build_config(
             clean_tag = str(rtag)
             if clean_tag in active_tags and clean_tag not in targets:
                 targets.append(clean_tag)
+        sub_auth_all: list[str] = []
+        sub_auth_auto: str | None = None
         for target in targets:
             auth_name = f"{sub_id}:{target}"
             uid = str(sub_users.get(target) or "")
+            hy2_pw = str(sub_hy2.get(target) or "")
+            anytls_pw = str(sub_anytls.get(target) or "")
+            tuic_pw = str(sub_tuic.get(target) or "")
+            added_any = False
             if uid:
                 vless_users.append(
                     {
@@ -862,16 +898,41 @@ def build_config(
                     }
                 )
                 vless_ws_users.append({"name": auth_name, "uuid": uid})
-            hy2_pw = str(sub_hy2.get(target) or "")
+                added_any = True
             if hy2_enabled and hy2_pw:
                 hy2_users_list.append({"name": auth_name, "password": hy2_pw})
-            anytls_pw = str(sub_anytls.get(target) or "")
+                added_any = True
             if anytls_enabled and anytls_pw:
                 anytls_users_list.append({"name": auth_name, "password": anytls_pw})
-            tuic_pw = str(sub_tuic.get(target) or "")
+                added_any = True
             if tuic_enabled and uid and tuic_pw:
                 tuic_users_list.append({"name": auth_name, "uuid": uid, "password": tuic_pw})
+                added_any = True
             users_by_outbound.setdefault(target, []).append(auth_name)
+            if added_any:
+                sub_auth_all.append(auth_name)
+                if target == "auto":
+                    sub_auth_auto = auth_name
+        raw_rr_ids = sub.get("route_rule_ids")
+        rr_filter: set[str] | None
+        if raw_rr_ids is None:
+            rr_filter = None
+        elif isinstance(raw_rr_ids, list):
+            rr_filter = {
+                r.strip().lower()
+                for r in raw_rr_ids
+                if isinstance(r, str) and r.strip()
+            }
+        else:
+            rr_filter = None
+        active_sub_specs.append(
+            {
+                "id": sub_id,
+                "auth_all": sub_auth_all,
+                "auth_auto": sub_auth_auto,
+                "route_rule_ids": rr_filter,
+            }
+        )
 
     inbounds.append(
         {
@@ -1062,6 +1123,7 @@ def build_config(
         else [auto_inbound_tag]
     )
     for rule in enabled_route_rules:
+        r_id = str(rule.get("id") or "").strip().lower()
         r_out = str(rule.get("outbound") or "").strip().lower()
         r_domains = [str(d).strip().lower() for d in (rule.get("domains") or []) if str(d).strip()]
         r_sets = [str(s).strip().lower() for s in (rule.get("rule_sets") or []) if str(s).strip()]
@@ -1078,14 +1140,40 @@ def build_config(
             {"action": "reject"} if r_out == "block" else {"outbound": r_out}
         )
         route_rules.append({"inbound": list(auto_rule_inbounds), **match_fields, **target_spec})
-        route_rules.append(
-            {
+
+        # Inverted loop: emit at most 1 smart rule per enabled rule regardless of subscription count.
+        # Block rules cover ALL inbound users (<sub_id>:auto + <sub_id>:<region>) to prevent bypass.
+        is_block = r_out == "block"
+        matched_auth_users: list[str] = list(default_block_auth_users if is_block else ["auto"])
+        seen_auth: set[str] = set(matched_auth_users)
+        for spec in active_sub_specs:
+            rr_filter = spec["route_rule_ids"]
+            if rr_filter is not None and r_id not in rr_filter:
+                continue
+            candidates = spec["auth_all"] if is_block else ([spec["auth_auto"]] if spec["auth_auto"] else [])
+            for auth_u in candidates:
+                if auth_u and auth_u not in seen_auth:
+                    seen_auth.add(auth_u)
+                    matched_auth_users.append(auth_u)
+
+        if matched_auth_users:
+            public_rule_match: dict[str, Any] = {
                 "inbound": list(public_inbounds),
-                "auth_user": list(auto_auth_users),
+                "auth_user": matched_auth_users,
                 **match_fields,
-                **target_spec,
             }
-        )
+            if r_out == "direct":
+                # Auto-guard public direct rules: resolve DNS then reject private/link-local/CGNAT IPs.
+                route_rules.append({**public_rule_match, "action": "resolve"})
+                route_rules.append({**public_rule_match, "ip_is_private": True, "action": "reject"})
+                route_rules.append(
+                    {
+                        **public_rule_match,
+                        "ip_cidr": ["169.254.0.0/16", "fe80::/10", "100.64.0.0/10", "64:ff9b::/96"],
+                        "action": "reject",
+                    }
+                )
+            route_rules.append({**public_rule_match, **target_spec})
 
     route_rules.append({"inbound": [auto_inbound_tag], "outbound": "auto"})
     if tun_enabled:

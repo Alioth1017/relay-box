@@ -23,6 +23,7 @@ import {
 } from "./js/core.mjs";
 import {
   bindDashboardEvents,
+  loadDailyUsage,
   loadStatus,
   loadTelemetry,
   renderDoctorResults,
@@ -35,6 +36,7 @@ import {
   loadFederation,
   renderFederation,
   renderFederationFormat,
+  stopFederationPolling,
 } from "./js/federation.mjs";
 import { bindHistoryEvents, loadSettingsHistory } from "./js/history.mjs";
 import {
@@ -161,6 +163,7 @@ function switchTab(tab, { updateHash = true } = {}) {
   if (tab === "dashboard") {
     loadStatus();
     loadTelemetry();
+    loadDailyUsage();
     loadFederation({ silent: true });
   } else if (tab === "regions") {
     if (!state.loaded.settings) loadSettings();
@@ -172,6 +175,9 @@ function switchTab(tab, { updateHash = true } = {}) {
     loadExport();
     loadTelemetry();
     loadFederation({ silent: true });
+  }
+  if (tab !== "dashboard" && tab !== "export") {
+    stopFederationPolling();
   }
   if (tab === "tls") {
     loadTls();
@@ -336,6 +342,7 @@ function bindShellEvents() {
 
   // Logout
   $("#btn-logout").addEventListener("click", async () => {
+    stopFederationPolling();
     try {
       await api("/api/logout", { method: "POST", body: {} });
     } catch {

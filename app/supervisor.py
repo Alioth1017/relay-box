@@ -275,16 +275,30 @@ class ManagedProcess:
 
 
 def _ensure_data_dirs(data_dir: Path) -> None:
-    data_dir.mkdir(parents=True, exist_ok=True)
-    cache_dir = data_dir / "cache"
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    certs_dir = data_dir / "certs"
-    certs_dir.mkdir(parents=True, exist_ok=True)
-    for d in (cache_dir, certs_dir):
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        cache_dir = data_dir / "cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        certs_dir = data_dir / "certs"
+        certs_dir.mkdir(parents=True, exist_ok=True)
+        for d in (cache_dir, certs_dir):
+            try:
+                os.chmod(d, 0o700)
+            except OSError:
+                pass
+        probe_fd, probe_name = tempfile.mkstemp(prefix=".write-check.", dir=str(data_dir))
         try:
-            os.chmod(d, 0o700)
-        except OSError:
-            pass
+            os.close(probe_fd)
+        finally:
+            Path(probe_name).unlink(missing_ok=True)
+    except PermissionError as exc:
+        sys.stderr.write(
+            f"[supervisor] ERROR: Data directory '{data_dir}' is not writable ({exc}). "
+            "If running with docker-compose.hardened.yml (UID/GID 10001:10001), run:\n"
+            "  chown -R 10001:10001 ./data\n"
+        )
+        sys.stderr.flush()
+        raise
 
 
 def main() -> int:
@@ -297,7 +311,10 @@ def main() -> int:
     pid_file = get_pid_file()
     state_file = get_state_file()
     pid_file.parent.mkdir(parents=True, exist_ok=True)
-    _ensure_data_dirs(data_dir)
+    try:
+        _ensure_data_dirs(data_dir)
+    except PermissionError:
+        return 1
     logger = LogTee()
 
     # Initialize admin credentials whenever admin console is enabled.
