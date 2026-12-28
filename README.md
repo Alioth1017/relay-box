@@ -288,7 +288,7 @@ python3 tests/e2e_smoke.py --image relay-box:local
 ```
 
 - **CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)): Runs `ruff`, `mypy` (39 source files), `py_compile`, changelog/version validation, JS syntax & `node --test tests/wg_import.test.mjs`, Compose validations, containerized unit tests, a **pinned Playwright headless Chromium UI smoke test** (`tests/ui_smoke.py`), and **`python-windows-test`** (Python 3.12 unit test suite on `windows-latest`).
-- **Desktop CI** ([.github/workflows/desktop-ci.yml](.github/workflows/desktop-ci.yml)): Runs desktop UI syntax checks, `en`/`zh-CN` i18n parity, zero-`innerHTML` enforcement, plus `cargo fmt`, `cargo clippy -D warnings`, and `cargo test --manifest-path desktop/Cargo.toml --workspace` across `ubuntu-22.04`, `macos-15`, and `windows-latest`.
+- **Desktop CI** ([.github/workflows/desktop-ci.yml](.github/workflows/desktop-ci.yml)): Runs desktop UI syntax checks, `en`/`zh-CN` i18n parity, zero-`innerHTML` enforcement, plus `cargo fmt`, `cargo clippy -D warnings`, and `cargo test --manifest-path desktop/Cargo.toml --workspace` across `ubuntu-22.04`, `macos-latest`, and `windows-latest`.
 - **Unified Release** ([.github/workflows/release.yml](.github/workflows/release.yml)): Triggered on `v*` tags to build and publish multi-arch Docker images (`linux/amd64`, `linux/arm64` on GHCR), cross-platform Tauri v2 desktop installers (Windows, macOS, Linux), `SHA256SUMS.txt`, optional Ed25519 updater manifest (`latest.json`), and the GitHub Release.
 
 ---

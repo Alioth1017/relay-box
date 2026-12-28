@@ -288,7 +288,7 @@ python3 tests/e2e_smoke.py --image relay-box:local
 ```
 
 - **CI**（[.github/workflows/ci.yml](.github/workflows/ci.yml)）：自动运行 `ruff`、`mypy`（39 个核心源文件）、`py_compile`、更新日志与版本一致性校验、JS 语法与 `node --test tests/wg_import.test.mjs`、Compose 校验、容器内单测、基于**锁定版本 Playwright Chromium** 的无头浏览器回归门禁（`tests/ui_smoke.py`），以及 **`python-windows-test`**（`windows-latest` 上的 Python 3.12 全量单测）。
-- **桌面端 CI**（[.github/workflows/desktop-ci.yml](.github/workflows/desktop-ci.yml)）：自动检查桌面 UI 语法、`en`/`zh-CN` i18n 键一致性、零 `innerHTML` 安全门禁，并在 `ubuntu-22.04`、`macos-15`、`windows-latest` 三平台矩阵执行 `cargo fmt`、`cargo clippy -D warnings` 与 `cargo test --manifest-path desktop/Cargo.toml --workspace`。
+- **桌面端 CI**（[.github/workflows/desktop-ci.yml](.github/workflows/desktop-ci.yml)）：自动检查桌面 UI 语法、`en`/`zh-CN` i18n 键一致性、零 `innerHTML` 安全门禁，并在 `ubuntu-22.04`、`macos-latest`、`windows-latest` 三平台矩阵执行 `cargo fmt`、`cargo clippy -D warnings` 与 `cargo test --manifest-path desktop/Cargo.toml --workspace`。
 - **统一发布**（[.github/workflows/release.yml](.github/workflows/release.yml)）：推送 `v*` 标签自动构建推送 `linux/amd64` + `linux/arm64` GHCR 镜像、打包三平台 Tauri v2 桌面安装包、生成 `SHA256SUMS.txt` 与可选 Ed25519 更新清单（`latest.json`），并创建 GitHub Release。
 
 ---
