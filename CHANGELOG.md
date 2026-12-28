@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v2.1.0] - 2026-12-28
+
 ### Added
 - **Hardened Non-Root / Read-Only Deployment (`Dockerfile`, `docker-compose.hardened.yml`, `app/supervisor.py`)**: Prepared `relay` (`10001:10001`, `HOME=/tmp`, `a+rX` on `/opt/relay-box` and `/opt/acme.sh`) while preserving default root runtime for zero-breaking upgrades; added opt-in `docker-compose.hardened.yml` (`read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, `tmpfs /tmp`) and actionable `/data` writability diagnostics.
 - **Persistent Session Revocation (`app/admin_auth.py`, `app/admin_server.py`, `app/routes/auth.py`)**: Persisted revoked session digests to `data/revoked_sessions.json` (`0600`, max `64 KiB` / `1024` entries, real expiry clamping, expired pruning, unlink when empty, non-blocking persist lock, fail-safe on corrupt/oversized/symlink files); rotates `session_secret` on overflow instead of evicting valid revocations and clears the file on password change.
@@ -212,7 +214,8 @@ Major UX and subscription overhaul with isolated multi-subscription exports, opt
 - Embedded Python Web Admin UI, Setup Mode recovery, `relay-cli`, and local file denylist / `ADMIN_PORT` collision guards.
 - Multi-arch Docker image publishing (`linux/amd64`, `linux/arm64` on GHCR), GitHub Actions CI, and cross-platform bare-metal deployment (`systemd` / `launchd`).
 
-[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v2.1.0...HEAD
+[v2.1.0]: https://github.com/Alioth1017/relay-box/compare/v2.0.0...v2.1.0
 [v2.0.0]: https://github.com/Alioth1017/relay-box/compare/v1.2.0...v2.0.0
 [v1.2.0]: https://github.com/Alioth1017/relay-box/compare/v1.1.0...v1.2.0
 [v1.1.0]: https://github.com/Alioth1017/relay-box/compare/v1.0.0...v1.1.0
