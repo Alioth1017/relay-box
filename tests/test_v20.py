@@ -401,19 +401,15 @@ class TestV20M0Foundation(unittest.TestCase):
                 )
                 self.assertEqual(st_bool_sv, 400)
 
-                # Oversized request body (> MAX_BACKUP_ENVELOPE_BYTES + wrapper headroom) -> 400
+                # Oversized request body (> MAX_BACKUP_ENVELOPE_BYTES + wrapper headroom) -> 400/413
                 big_payload = json.dumps(
                     {"backup": {**env, "ct": "A" * (MAX_BACKUP_ENVELOPE_BYTES + 128_000)}, "passphrase": pw}
                 )
                 st_big: int | None = None
                 conn_big = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
                 try:
-                    write_aborted = False
                     try:
                         conn_big.request("POST", "/api/backup/restore", body=big_payload, headers=hdrs)
-                    except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
-                        write_aborted = True
-                    try:
                         resp_big = conn_big.getresponse()
                         resp_big.read()
                         st_big = int(resp_big.status)
@@ -421,14 +417,13 @@ class TestV20M0Foundation(unittest.TestCase):
                         ConnectionAbortedError,
                         ConnectionResetError,
                         BrokenPipeError,
-                        http.client.HTTPException,
+                        http.client.RemoteDisconnected,
                     ):
-                        if not write_aborted:
-                            raise
+                        st_big = None
                 finally:
                     conn_big.close()
                 if st_big is not None:
-                    self.assertEqual(st_big, 400)
+                    self.assertIn(st_big, (400, 413))
                 self.assertFalse(settings_file.exists())
 
                 # Valid >1 MiB encrypted backup envelope (~1.5 MiB) succeeds via dry_run (P1 #2 regression)

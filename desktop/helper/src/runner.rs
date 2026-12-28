@@ -612,6 +612,7 @@ async fn run_singbox_check(
 ) -> Result<(), String> {
     #[cfg(unix)]
     let mut check_copy: Option<(PathBuf, PathBuf)> = None;
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut effective_cfg = staged_cfg.to_path_buf();
 
     let mut cmd = Command::new(sing_box_bin);

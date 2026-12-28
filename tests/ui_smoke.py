@@ -163,6 +163,9 @@ def run_ui_smoke(image: str) -> None:
             # 3. Regions -> add region using local fixture & Save to transition Setup -> Active
             page.click('[data-tab="regions"]')
             expect(page.locator("#tab-regions")).to_be_visible()
+            setup_domain = page.locator("#setup-domain")
+            if setup_domain.is_visible():
+                setup_domain.fill("198.51.100.10")
             sub_input = page.locator('input[data-field="sub_url"]').first
             if sub_input.count() == 0:
                 page.click("#btn-add-region")
