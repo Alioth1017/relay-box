@@ -277,6 +277,23 @@ function renderNotifications(cfg) {
   $("#notify-ch-telegram-enabled").checked = Boolean(ch.telegram?.enabled);
   setMaskPlaceholder("#notify-ch-telegram-token", ch.telegram?.has_bot_token, ch.telegram?.bot_token_masked || "");
   $("#notify-ch-telegram-chat-id").value = ch.telegram?.chat_id || "";
+  const tgOpsEn = $("#notify-tg-bot-ops-enabled");
+  if (tgOpsEn) tgOpsEn.checked = Boolean(ch.telegram?.bot_ops_enabled);
+  const tgAllowed = $("#notify-tg-allowed-chat-ids");
+  if (tgAllowed) {
+    tgAllowed.value = Array.isArray(ch.telegram?.allowed_chat_ids)
+      ? ch.telegram.allowed_chat_ids.join(", ")
+      : "";
+  }
+  setMaskPlaceholder(
+    "#notify-tg-bot-ops-token",
+    ch.telegram?.has_bot_ops_token,
+    ch.telegram?.bot_ops_token_masked || ""
+  );
+  const tgClearOps = $("#notify-tg-clear-bot-ops-token");
+  const tgOpsTok = $("#notify-tg-bot-ops-token");
+  if (tgClearOps) tgClearOps.checked = false;
+  if (tgOpsTok) tgOpsTok.disabled = false;
   $("#notify-ch-bark-enabled").checked = Boolean(ch.bark?.enabled);
   setMaskPlaceholder("#notify-ch-bark-url", ch.bark?.has_url, ch.bark?.url_masked || "");
   $("#notify-ch-feishu-enabled").checked = Boolean(ch.feishu?.enabled);
@@ -958,8 +975,25 @@ function bindTlsAndOpsEvents() {
       setBtnLoading(btn, false);
     }
   });
+  $("#notify-tg-clear-bot-ops-token")?.addEventListener("change", (e) => {
+    const tok = $("#notify-tg-bot-ops-token");
+    if (!tok) return;
+    const clear = Boolean(e.target.checked);
+    tok.disabled = clear;
+    if (clear) tok.value = "";
+  });
   $("#notifications-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const rawAllowed = ($("#notify-tg-allowed-chat-ids")?.value || "")
+      .split(/[\s,，]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (rawAllowed.some((id) => !/^\d{1,20}$/.test(id))) {
+      showToast(t("notify.tg_allowed_ids_invalid"), "error");
+      $("#notify-tg-allowed-chat-ids")?.focus();
+      return;
+    }
+    const clearOpsToken = Boolean($("#notify-tg-clear-bot-ops-token")?.checked);
     const btn = e.submitter || $("#btn-notify-save");
     setBtnLoading(btn, true, t("btn.saving"));
     try {
@@ -983,6 +1017,10 @@ function bindTlsAndOpsEvents() {
             enabled: $("#notify-ch-telegram-enabled").checked,
             bot_token: $("#notify-ch-telegram-token").value.trim(),
             chat_id: $("#notify-ch-telegram-chat-id").value.trim(),
+            bot_ops_enabled: Boolean($("#notify-tg-bot-ops-enabled")?.checked),
+            allowed_chat_ids: rawAllowed,
+            bot_ops_token: clearOpsToken ? "" : ($("#notify-tg-bot-ops-token")?.value || "").trim(),
+            clear_bot_ops_token: clearOpsToken,
           },
           bark: {
             enabled: $("#notify-ch-bark-enabled").checked,
@@ -1171,10 +1209,6 @@ function bindTlsAndOpsEvents() {
       stopLogSse();
       if ($("#log-auto")?.checked) startLogPolling();
     }
-  });
-  document.addEventListener("click", (e) => {
-    const btn = e.target.closest("button[data-sub-action='copy-portal']");
-    if (btn && btn.dataset.portalUrl) copyText(btn.dataset.portalUrl, "Portal URL");
   });
   $("#log-tail").addEventListener("change", () => loadLogs({ scrollToBottom: true }));
   let logFilterTimer = null;

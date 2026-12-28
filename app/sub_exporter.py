@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import ipaddress
 import json
 import os
 import re
@@ -23,6 +24,141 @@ from app.settings import format_url_host, normalize_protocol_name
 _INI_UNSAFE_RE = re.compile(r'[\x00-\x1f\x7f\u0085\u2028\u2029,=;\[\]"]+')
 _MULTI_SPACE_RE = re.compile(r" {2,}")
 _RESERVED_NODE_NAMES = frozenset({"direct", "block", "proxy", "auto", "reject"})
+
+_CUSTOM_RULE_TYPES = frozenset({"domain", "domain_suffix", "domain_keyword", "ip_cidr"})
+_CUSTOM_RULE_POLICIES = frozenset({"proxy", "direct", "reject"})
+_MAX_CUSTOM_RULES = 100
+_CUSTOM_RULE_UNSAFE_RE = re.compile(r"[\x00-\x1f\x7f\u0085\u2028\u2029\[\]=;,\r\n]")
+_CUSTOM_RULE_KEYWORD_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_CUSTOM_RULE_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+_HY2_MPORT_VALUE_RE = re.compile(r"^(\d{4,5})[:-](\d{4,5})$")
+_HY2_HOP_INTERVAL_RE = re.compile(r"^(\d+)s?$")
+_POLICY_TO_TARGET = {
+    "proxy": "RELAY",
+    "direct": "DIRECT",
+    "reject": "REJECT",
+}
+_RULE_TYPE_TO_PREFIX = {
+    "domain": "DOMAIN",
+    "domain_suffix": "DOMAIN-SUFFIX",
+    "domain_keyword": "DOMAIN-KEYWORD",
+}
+
+
+class _QuotedStr(str):
+    """Marker subclass serialized as a double-quoted YAML scalar (e.g. Clash Hy2 ports)."""
+
+
+def _extract_hy2_mport(outbound: dict[str, Any]) -> tuple[int, int, int] | None:
+    """Extract and validate Hysteria2 port-hopping (start, end, hop_interval_sec) from an outbound dict."""
+    raw_ports = outbound.get("server_ports")
+    if not isinstance(raw_ports, list) or len(raw_ports) != 1:
+        return None
+    port_spec = raw_ports[0]
+    if not isinstance(port_spec, str):
+        return None
+    match = _HY2_MPORT_VALUE_RE.match(port_spec.strip())
+    if not match:
+        return None
+    start = int(match.group(1))
+    end = int(match.group(2))
+    if not (1024 <= start < end <= 65535):
+        return None
+
+    raw_interval = outbound.get("hop_interval")
+    if raw_interval is None or raw_interval == "":
+        interval = 30
+    elif isinstance(raw_interval, bool):
+        return None
+    elif isinstance(raw_interval, int):
+        interval = raw_interval
+    elif isinstance(raw_interval, str):
+        imatch = _HY2_HOP_INTERVAL_RE.match(raw_interval.strip())
+        if not imatch:
+            return None
+        interval = int(imatch.group(1))
+    else:
+        return None
+    if not (10 <= interval <= 3600):
+        return None
+    return start, end, interval
+
+
+def _validate_custom_domain(value: str, rtype: str) -> str:
+    clean = value.lower()
+    if len(clean) > 253 or clean.startswith(".") or clean.endswith("."):
+        raise ValueError(f"Invalid {rtype} value in custom_rules: {value!r}")
+    labels = clean.split(".")
+    for label in labels:
+        if not label or not _CUSTOM_RULE_LABEL_RE.match(label):
+            raise ValueError(f"Invalid {rtype} label in custom_rules: {value!r}")
+    return clean
+
+
+def _validate_custom_rules(raw_rules: list[dict[str, Any]] | None) -> list[tuple[str, str, str]]:
+    """Defensively validate structured custom routing rules for all export formats."""
+    if not raw_rules:
+        return []
+    if not isinstance(raw_rules, list):
+        raise ValueError("custom_rules must be a list")
+    if len(raw_rules) > _MAX_CUSTOM_RULES:
+        raise ValueError(f"custom_rules exceeds maximum of {_MAX_CUSTOM_RULES} entries")
+    validated: list[tuple[str, str, str]] = []
+    for idx, item in enumerate(raw_rules):
+        if not isinstance(item, dict):
+            raise ValueError(f"custom_rules[{idx}] must be an object")
+        rtype = str(item.get("type") or "").strip().lower()
+        if rtype not in _CUSTOM_RULE_TYPES:
+            raise ValueError(f"custom_rules[{idx}].type must be one of {sorted(_CUSTOM_RULE_TYPES)}")
+        policy = str(item.get("policy") or "").strip().lower()
+        if policy not in _CUSTOM_RULE_POLICIES:
+            raise ValueError(f"custom_rules[{idx}].policy must be one of {sorted(_CUSTOM_RULE_POLICIES)}")
+        raw_val = item.get("value")
+        if not isinstance(raw_val, str):
+            raise ValueError(f"custom_rules[{idx}].value must be a string")
+        if _CUSTOM_RULE_UNSAFE_RE.search(raw_val):
+            raise ValueError(f"custom_rules[{idx}].value contains disallowed characters")
+        val = raw_val.strip()
+        if not val:
+            raise ValueError(f"custom_rules[{idx}].value must not be empty")
+        if rtype in ("domain", "domain_suffix"):
+            norm = _validate_custom_domain(val, rtype)
+        elif rtype == "domain_keyword":
+            if not _CUSTOM_RULE_KEYWORD_RE.match(val):
+                raise ValueError(f"custom_rules[{idx}].value is not a valid domain_keyword")
+            norm = val
+        else:
+            try:
+                net = ipaddress.ip_network(val, strict=False)
+            except ValueError as exc:
+                raise ValueError(f"custom_rules[{idx}].value is not a valid IP CIDR: {val!r}") from exc
+            if net.prefixlen == 0:
+                raise ValueError(f"custom_rules[{idx}].value must not be a /0 CIDR")
+            norm = str(net)
+        if _CUSTOM_RULE_UNSAFE_RE.search(norm):
+            raise ValueError(f"custom_rules[{idx}].value contains unsafe characters")
+        validated.append((rtype, norm, policy))
+    return validated
+
+
+def _format_rule_lines(
+    validated_rules: list[tuple[str, str, str]],
+    *,
+    ini_strict: bool = False,
+) -> list[str]:
+    lines: list[str] = []
+    for rtype, val, policy in validated_rules:
+        target = _POLICY_TO_TARGET[policy]
+        if rtype == "ip_cidr":
+            prefix = "IP-CIDR6" if ":" in val else "IP-CIDR"
+            line = f"{prefix},{val},{target},no-resolve"
+        else:
+            prefix = _RULE_TYPE_TO_PREFIX[rtype]
+            line = f"{prefix},{val},{target}"
+        if ini_strict and any(ch in line for ch in ("\r", "\n", "\u0085", "\u2028", "\u2029", "[", "]", "=", ";")):
+            raise ValueError(f"Unsafe INI characters in custom rule: {line!r}")
+        lines.append(line)
+    return lines
 
 CN_DIRECT_SUFFIXES: tuple[str, ...] = (
     "cn",
@@ -271,6 +407,10 @@ def build_uri_from_node(node: ParsedNode) -> str:
                 params["obfs-password"] = _clean_str(obfs["password"]).strip()
         if tls_cfg.get("insecure"):
             params["insecure"] = "1"
+        mport = _extract_hy2_mport(ob)
+        if mport is not None:
+            start, end, _interval = mport
+            params["mport"] = f"{start}-{end}"
         qs = f"?{urlencode(params)}" if params else ""
         return f"hysteria2://{quote(pw, safe='')}@{url_host}:{port}{qs}#{frag}"
 
@@ -496,6 +636,11 @@ def _node_to_clash_proxy(node: ParsedNode) -> dict[str, Any] | None:
             entry["up"] = f"{int(ob['up_mbps'])} Mbps"
         if ob.get("down_mbps"):
             entry["down"] = f"{int(ob['down_mbps'])} Mbps"
+        mport = _extract_hy2_mport(ob)
+        if mport is not None:
+            start, end, interval = mport
+            entry["ports"] = _QuotedStr(f"{start}-{end}")
+            entry["hop-interval"] = interval
         return entry
 
     if proto == "anytls":
@@ -674,11 +819,13 @@ def build_clash_yaml_from_nodes(
     nodes: list[ParsedNode],
     *,
     rule_template: str = "minimal",
+    custom_rules: list[dict[str, Any]] | None = None,
 ) -> str:
     """Build a Clash / Mihomo YAML subscription profile from normalized ParsedNodes."""
     import yaml
 
     deduped = deduplicate_nodes(nodes)
+    validated_custom = _validate_custom_rules(custom_rules)
     proxies: list[dict[str, Any]] = []
     proxy_names: list[str] = []
     for node in deduped:
@@ -689,6 +836,7 @@ def build_clash_yaml_from_nodes(
 
     tpl = (rule_template or "minimal").strip().lower()
     clash_rules = ["GEOIP,PRIVATE,DIRECT,no-resolve"]
+    clash_rules.extend(_format_rule_lines(validated_custom))
     if tpl == "cn_direct":
         clash_rules.extend(f"DOMAIN-SUFFIX,{suffix},DIRECT" for suffix in CN_DIRECT_SUFFIXES)
     clash_rules.append("MATCH,RELAY")
@@ -708,17 +856,27 @@ def build_clash_yaml_from_nodes(
         ],
         "rules": clash_rules,
     }
-    dumper = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
-    return str(yaml.dump(doc, Dumper=dumper, allow_unicode=True, sort_keys=False))
+    base_dumper: type[Any] = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
+
+    class _QuotedYamlDumper(base_dumper):
+        pass
+
+    _QuotedYamlDumper.add_representer(
+        _QuotedStr,
+        lambda dumper, data: dumper.represent_scalar("tag:yaml.org,2002:str", str(data), style='"'),
+    )
+    return str(yaml.dump(doc, Dumper=_QuotedYamlDumper, allow_unicode=True, sort_keys=False))
 
 
 def build_singbox_json_from_nodes(
     nodes: list[ParsedNode],
     *,
     rule_template: str = "minimal",
+    custom_rules: list[dict[str, Any]] | None = None,
 ) -> str:
     """Build a sing-box 1.14 client JSON subscription profile from normalized ParsedNodes."""
     deduped = deduplicate_nodes(nodes)
+    validated_custom = _validate_custom_rules(custom_rules)
     node_outbounds: list[dict[str, Any]] = []
     node_tags: list[str] = []
     for node in deduped:
@@ -727,9 +885,20 @@ def build_singbox_json_from_nodes(
         port = int(ob.get("server_port") or 0)
         if not server or not (1 <= port <= 65535):
             continue
-        ob["type"] = normalize_protocol_name(_clean_str(node.protocol or ob.get("type")))
+        proto = normalize_protocol_name(_clean_str(node.protocol or ob.get("type")))
+        ob["type"] = proto
         ob["tag"] = node.remark
         ob.pop("detour", None)
+        if proto == "hysteria2":
+            mport = _extract_hy2_mport(ob)
+            if mport is not None:
+                start, end, interval = mport
+                ob["server_ports"] = [f"{start}:{end}"]
+                ob["hop_interval"] = f"{interval}s"
+                ob.pop("server_port", None)
+            else:
+                ob.pop("server_ports", None)
+                ob.pop("hop_interval", None)
         node_outbounds.append(ob)
         node_tags.append(node.remark)
 
@@ -738,6 +907,11 @@ def build_singbox_json_from_nodes(
         {"action": "sniff"},
         {"ip_is_private": True, "outbound": "direct"},
     ]
+    for rtype, val, policy in validated_custom:
+        if policy == "reject":
+            sb_rules.append({rtype: [val], "action": "reject"})
+        else:
+            sb_rules.append({rtype: [val], "outbound": policy})
     if tpl == "cn_direct":
         sb_rules.append(
             {
@@ -794,9 +968,11 @@ def build_surge_from_nodes(
     nodes: list[ParsedNode],
     *,
     rule_template: str = "minimal",
+    custom_rules: list[dict[str, Any]] | None = None,
 ) -> str:
     """Build a Surge 5+ INI profile from normalized ParsedNodes with strict INI sanitization."""
     deduped = deduplicate_nodes(nodes)
+    validated_custom = _validate_custom_rules(custom_rules)
     proxy_lines: list[str] = []
     proxy_names: list[str] = []
     used_ini_lower: set[str] = set()
@@ -819,7 +995,12 @@ def build_surge_from_nodes(
                 continue
             disp = _dedupe_ini_name(node.remark, used_ini_lower)
             proxy_names.append(disp)
-            proxy_lines.append(f"{disp} = hysteria2, {server}, {port}, password={pw}, sni={sni}")
+            hy2_line = f"{disp} = hysteria2, {server}, {port}, password={pw}, sni={sni}"
+            mport = _extract_hy2_mport(ob)
+            if mport is not None:
+                start, end, interval = mport
+                hy2_line += f", port-hopping={start}-{end}, port-hopping-interval={interval}"
+            proxy_lines.append(hy2_line)
         elif proto == "tuic":
             uid = sanitize_ini_value(ob.get("uuid"))
             pw = sanitize_ini_value(ob.get("password"))
@@ -876,6 +1057,7 @@ def build_surge_from_nodes(
     group_members = ", ".join([*proxy_names, "DIRECT"]) if proxy_names else "DIRECT"
     tpl = (rule_template or "minimal").strip().lower()
     rules = ["GEOIP,PRIVATE,DIRECT,no-resolve"]
+    rules.extend(_format_rule_lines(validated_custom, ini_strict=True))
     if tpl == "cn_direct":
         rules.extend(f"DOMAIN-SUFFIX,{suffix},DIRECT" for suffix in CN_DIRECT_SUFFIXES)
     rules.append("FINAL,RELAY")
@@ -900,9 +1082,11 @@ def build_loon_from_nodes(
     nodes: list[ParsedNode],
     *,
     rule_template: str = "minimal",
+    custom_rules: list[dict[str, Any]] | None = None,
 ) -> str:
     """Build a Loon INI profile from normalized ParsedNodes with strict INI sanitization."""
     deduped = deduplicate_nodes(nodes)
+    validated_custom = _validate_custom_rules(custom_rules)
     proxy_lines: list[str] = []
     proxy_names: list[str] = []
     used_ini_lower: set[str] = set()
@@ -1015,6 +1199,7 @@ def build_loon_from_nodes(
     group_members = ", ".join([*proxy_names, "DIRECT"]) if proxy_names else "DIRECT"
     tpl = (rule_template or "minimal").strip().lower()
     rules = ["GEOIP,PRIVATE,DIRECT,no-resolve"]
+    rules.extend(_format_rule_lines(validated_custom, ini_strict=True))
     if tpl == "cn_direct":
         rules.extend(f"DOMAIN-SUFFIX,{suffix},DIRECT" for suffix in CN_DIRECT_SUFFIXES)
     rules.append("FINAL,RELAY")
@@ -1037,10 +1222,12 @@ def write_subscription_bundle_from_nodes(
     nodes: list[ParsedNode],
     *,
     rule_template: str = "minimal",
+    custom_rules: list[dict[str, Any]] | None = None,
 ) -> tuple[Path, Path, Path, Path]:
     """Write all 6 client subscription formats from normalized nodes, returning a 4-tuple of core paths."""
     target_dir.mkdir(parents=True, exist_ok=True)
     deduped = deduplicate_nodes(nodes)
+    validated_custom = _validate_custom_rules(custom_rules)
     links = [link for node in deduped if (link := build_uri_from_node(node))]
     plain_text = ("\n".join(links) + "\n") if links else ""
     b64_text = (base64.b64encode(plain_text.encode("utf-8")).decode("ascii") + "\n") if plain_text else ""
@@ -1054,19 +1241,27 @@ def write_subscription_bundle_from_nodes(
     _write_secure_file_if_changed(sub_path, b64_text)
     _write_secure_file_if_changed(
         sub_clash_path,
-        build_clash_yaml_from_nodes(deduped, rule_template=rule_template),
+        build_clash_yaml_from_nodes(
+            deduped, rule_template=rule_template, custom_rules=custom_rules if validated_custom else None
+        ),
     )
     _write_secure_file_if_changed(
         sub_singbox_path,
-        build_singbox_json_from_nodes(deduped, rule_template=rule_template),
+        build_singbox_json_from_nodes(
+            deduped, rule_template=rule_template, custom_rules=custom_rules if validated_custom else None
+        ),
     )
     _write_secure_file_if_changed(
         target_dir / "sub_surge.conf",
-        build_surge_from_nodes(deduped, rule_template=rule_template),
+        build_surge_from_nodes(
+            deduped, rule_template=rule_template, custom_rules=custom_rules if validated_custom else None
+        ),
     )
     _write_secure_file_if_changed(
         target_dir / "sub_loon.conf",
-        build_loon_from_nodes(deduped, rule_template=rule_template),
+        build_loon_from_nodes(
+            deduped, rule_template=rule_template, custom_rules=custom_rules if validated_custom else None
+        ),
     )
     return sub_path, share_links_path, sub_clash_path, sub_singbox_path
 

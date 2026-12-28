@@ -51,6 +51,22 @@ files = [
     "app/routes/settings.py",
     "app/routes/subscriptions.py",
     "app/routes/telemetry.py",
+    "app/tg_bot.py",
+    "app/notifier.py",
+    "app/supervisor.py",
+    "app/builder.py",
+    "app/sub_server.py",
+    "app/fetcher.py",
+    "app/cli.py",
+    "app/http_utils.py",
+    "app/portal.py",
+    "app/prometheus_metrics.py",
+    "app/version.py",
+    "app/parsers/__init__.py",
+    "app/parsers/models.py",
+    "app/parsers/uri.py",
+    "app/parsers/clash_yaml.py",
+    "app/parsers/singbox_json.py",
 ]
 follow_imports = "silent"
 ignore_missing_imports = true

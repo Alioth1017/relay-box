@@ -118,6 +118,7 @@ STATIC_FILES: dict[str, tuple[str, str]] = {
     "/js/history.mjs": ("js/history.mjs", "application/javascript; charset=utf-8"),
     "/js/federation.mjs": ("js/federation.mjs", "application/javascript; charset=utf-8"),
     "/js/version.mjs": ("js/version.mjs", "application/javascript; charset=utf-8"),
+    "/js/wg_import.mjs": ("js/wg_import.mjs", "application/javascript; charset=utf-8"),
     "/favicon.svg": ("favicon.svg", "image/svg+xml"),
     "/favicon.ico": ("favicon.ico", "image/x-icon"),
     "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),

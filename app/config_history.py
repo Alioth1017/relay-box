@@ -61,7 +61,7 @@ def redact_settings_for_diff(settings_dict: dict[str, Any]) -> dict[str, Any]:
     for node in data.get("exit_nodes") or []:
         if not isinstance(node, dict):
             continue
-        for secret_key in ("password", "private_key", "preshared_key"):
+        for secret_key in ("password", "private_key", "preshared_key", "pre_shared_key"):
             if node.get(secret_key):
                 node[secret_key] = "***"
         if isinstance(node.get("uri"), str) and node["uri"]:

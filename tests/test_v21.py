@@ -1059,7 +1059,7 @@ class TestV21RemoteBackupSecurity(unittest.TestCase):
                     "enabled": False,
                     "target": "telegram",
                     "passphrase": "SavedPassphrase123!",
-                    "telegram": {"bot_token": "123456:abc", "chat_id": "999"},
+                    "telegram": {"bot_token": "123456:AAAAAAAAAAAAAAAAAAAA", "chat_id": "999"},
                 },
             )
             self.assertEqual(

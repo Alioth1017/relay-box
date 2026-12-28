@@ -276,8 +276,16 @@ function renderExport(data) {
   } else {
     warnBox.hidden = true;
   }
+  const hy2MportEnabled = pi.hy2_mport_enabled !== undefined
+    ? Boolean(pi.hy2_mport_enabled)
+    : Boolean(state.settings?.public_hy2_mport_enabled);
+  const hy2MportStart = pi.hy2_mport_start ?? state.settings?.public_hy2_mport_start;
+  const hy2MportEnd = pi.hy2_mport_end ?? state.settings?.public_hy2_mport_end;
+  const hy2HopSuffix = hy2MportEnabled && hy2MportStart && hy2MportEnd
+    ? ` (hop ${escapeHtml(hy2MportStart)}-${escapeHtml(hy2MportEnd)})`
+    : "";
   const extraPorts = [
-    pi.hy2_enabled ? `<span>Hy2: <code class="mono">:${escapeHtml(pi.hy2_port)}/udp</code></span>` : "",
+    pi.hy2_enabled ? `<span>Hy2: <code class="mono">:${escapeHtml(pi.hy2_port)}/udp${hy2HopSuffix}</code></span>` : "",
     pi.ws_enabled ? `<span>WS: <code class="mono">:${escapeHtml(pi.ws_mode === "reverse_proxy" ? pi.ws_public_port : pi.ws_port)}/tcp</code></span>` : "",
     pi.anytls_enabled ? `<span>AnyTLS: <code class="mono">:${escapeHtml(pi.anytls_port)}/tcp</code></span>` : "",
     pi.tuic_enabled ? `<span>TUIC v5: <code class="mono">:${escapeHtml(pi.tuic_port)}/udp</code></span>` : "",
@@ -439,6 +447,9 @@ function bindExportEvents() {
 
     if (act === "copy") {
       if (url) copyText(url, t("copy.sub_url"));
+    } else if (act === "copy-portal") {
+      const portalUrl = btn.dataset.portalUrl || sub.portal_url || "";
+      if (portalUrl) copyText(portalUrl, "Portal URL");
     } else if (act === "qr") {
       if (url) openQrModal(sub.name, url, qr);
     } else if (act === "edit") {

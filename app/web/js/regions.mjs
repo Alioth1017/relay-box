@@ -5,6 +5,7 @@ import {
   $$,
   api,
   confirmAction,
+  copyText,
   escapeHtml,
   escapeRegexLiteral,
   hooks,
@@ -18,6 +19,274 @@ import {
   t,
 } from "./core.mjs";
 import { loadStatus } from "./dashboard.mjs";
+import { MAX_WG_CONF_BYTES, MAX_WG_CONF_LINES, parseWireGuardConf } from "./wg_import.mjs";
+
+const MAX_SUB_CUSTOM_RULES = 100;
+const HY2_FW_IFACE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,14}$/;
+const SUB_RULE_TYPE_MAP = new Map([
+  ["domain", "domain"],
+  ["domain-suffix", "domain_suffix"],
+  ["domain_suffix", "domain_suffix"],
+  ["domain-keyword", "domain_keyword"],
+  ["domain_keyword", "domain_keyword"],
+  ["ip-cidr", "ip_cidr"],
+  ["ip_cidr", "ip_cidr"],
+]);
+const SUB_RULE_TYPE_DISPLAY = {
+  domain: "DOMAIN",
+  domain_suffix: "DOMAIN-SUFFIX",
+  domain_keyword: "DOMAIN-KEYWORD",
+  ip_cidr: "IP-CIDR",
+};
+const SUB_RULE_POLICY_MAP = new Map([
+  ["proxy", "proxy"],
+  ["relay", "proxy"],
+  ["direct", "direct"],
+  ["reject", "reject"],
+]);
+const SUB_RULE_DOMAIN_RE = /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
+const SUB_RULE_KEYWORD_RE = /^[A-Za-z0-9._-]{1,128}$/;
+
+function isValidIpv4Host(ip) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
+  if (!m) return false;
+  for (let i = 1; i <= 4; i++) {
+    if (m[i].length > 1 && m[i].startsWith("0")) return false;
+    const n = Number(m[i]);
+    if (n < 0 || n > 255) return false;
+  }
+  return true;
+}
+
+function isValidIpv6Host(ip) {
+  if (!ip || !ip.includes(":") || !/^[0-9a-fA-F:.]+$/.test(ip)) return false;
+  const halves = ip.split("::");
+  if (halves.length > 2) return false;
+  const countGroups = (seg) => {
+    if (!seg) return { count: 0, ok: true };
+    const parts = seg.split(":");
+    let count = 0;
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      if (!p) return { count: 0, ok: false };
+      if (p.includes(".")) {
+        if (i !== parts.length - 1 || !isValidIpv4Host(p)) return { count: 0, ok: false };
+        count += 2;
+      } else if (/^[0-9a-fA-F]{1,4}$/.test(p)) {
+        count += 1;
+      } else {
+        return { count: 0, ok: false };
+      }
+    }
+    return { count, ok: true };
+  };
+  if (halves.length === 1) {
+    const r = countGroups(ip);
+    return r.ok && r.count === 8;
+  }
+  const l = countGroups(halves[0]);
+  const r = countGroups(halves[1]);
+  return l.ok && r.ok && l.count + r.count < 8;
+}
+
+function isValidNonZeroCidr(raw) {
+  const slashIdx = raw.indexOf("/");
+  let ip = raw;
+  let pfxStr = "";
+  if (slashIdx >= 0) {
+    if (raw.indexOf("/", slashIdx + 1) >= 0) return false;
+    ip = raw.slice(0, slashIdx);
+    pfxStr = raw.slice(slashIdx + 1);
+    if (!/^\d+$/.test(pfxStr)) return false;
+  }
+  if (isValidIpv4Host(ip)) {
+    if (!pfxStr) return true;
+    const pfx = Number(pfxStr);
+    return pfx > 0 && pfx <= 32;
+  }
+  if (isValidIpv6Host(ip)) {
+    if (!pfxStr) return true;
+    const pfx = Number(pfxStr);
+    return pfx > 0 && pfx <= 128;
+  }
+  return false;
+}
+
+function formatSubCustomRules(rules) {
+  if (!Array.isArray(rules) || !rules.length) return "";
+  return rules
+    .map((r) => {
+      const typeKey = SUB_RULE_TYPE_DISPLAY[String(r?.type || "").toLowerCase()] || String(r?.type || "").toUpperCase();
+      const val = String(r?.value || "").trim();
+      const pol = String(r?.policy || "proxy").toUpperCase();
+      return `${typeKey},${val},${pol}`;
+    })
+    .join("\n");
+}
+
+function parseSubCustomRules(rawText) {
+  const text = String(rawText || "");
+  const lines = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+  const rules = [];
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const lineNo = i + 1;
+    const parts = trimmed.split(",").map((p) => p.trim());
+    if (parts.length !== 3) {
+      return {
+        rules: null,
+        error: t("global.sub_custom_rules_err_line", {
+          line: lineNo,
+          reason: t("global.sub_custom_rules_reason_cols"),
+        }),
+      };
+    }
+    const rtype = SUB_RULE_TYPE_MAP.get(parts[0].toLowerCase());
+    if (!rtype) {
+      return {
+        rules: null,
+        error: t("global.sub_custom_rules_err_line", {
+          line: lineNo,
+          reason: t("global.sub_custom_rules_reason_type"),
+        }),
+      };
+    }
+    const rval = parts[1];
+    const rpolicy = SUB_RULE_POLICY_MAP.get(parts[2].toLowerCase());
+    if (!rpolicy) {
+      return {
+        rules: null,
+        error: t("global.sub_custom_rules_err_line", {
+          line: lineNo,
+          reason: t("global.sub_custom_rules_reason_policy"),
+        }),
+      };
+    }
+    if (!rval || /\s/.test(rval) || /[\u0000-\u001f\u007f\u0085\u2028\u2029[\]=;]/.test(rval)) {
+      return {
+        rules: null,
+        error: t("global.sub_custom_rules_err_line", {
+          line: lineNo,
+          reason: t("global.sub_custom_rules_reason_value"),
+        }),
+      };
+    }
+    if (rtype === "domain" || rtype === "domain_suffix") {
+      if (isValidIpv4Host(rval) || isValidIpv6Host(rval) || !SUB_RULE_DOMAIN_RE.test(rval)) {
+        return {
+          rules: null,
+          error: t("global.sub_custom_rules_err_line", {
+            line: lineNo,
+            reason: t("global.sub_custom_rules_reason_value"),
+          }),
+        };
+      }
+    } else if (rtype === "domain_keyword") {
+      if (!SUB_RULE_KEYWORD_RE.test(rval)) {
+        return {
+          rules: null,
+          error: t("global.sub_custom_rules_err_line", {
+            line: lineNo,
+            reason: t("global.sub_custom_rules_reason_value"),
+          }),
+        };
+      }
+    } else if (rtype === "ip_cidr") {
+      if (!isValidNonZeroCidr(rval)) {
+        return {
+          rules: null,
+          error: t("global.sub_custom_rules_err_line", {
+            line: lineNo,
+            reason: t("global.sub_custom_rules_reason_cidr"),
+          }),
+        };
+      }
+    }
+    rules.push({ type: rtype, value: rval, policy: rpolicy });
+    if (rules.length > MAX_SUB_CUSTOM_RULES) {
+      return {
+        rules: null,
+        error: t("global.sub_custom_rules_err_max", { max: MAX_SUB_CUSTOM_RULES, count: rules.length }),
+      };
+    }
+  }
+  return { rules, error: "" };
+}
+
+function renderHy2MportHelpers() {
+  const start = Math.trunc(Number($("#g-hy2-mport-start")?.value || 20000));
+  const end = Math.trunc(Number($("#g-hy2-mport-end")?.value || 30000));
+  const hy2Port = Math.trunc(Number($("#g-hy2-port")?.value || 20821));
+  const enabled = Boolean($("#g-hy2-mport-enabled")?.checked);
+
+  // Non-blocking overlap warning for WireGuard (51820) and Tailscale (41641)
+  const warnWrap = $("#hy2-mport-overlap-wrap");
+  const warnEl = $("#hy2-mport-overlap-warn");
+  if (warnWrap && warnEl) {
+    const overlaps = [];
+    if (enabled && Number.isFinite(start) && Number.isFinite(end) && start < end) {
+      if (start <= 51820 && 51820 <= end) overlaps.push("51820 (WireGuard)");
+      if (start <= 41641 && 41641 <= end) overlaps.push("41641 (Tailscale)");
+    }
+    if (overlaps.length) {
+      warnEl.textContent = t("global.hy2_mport_overlap_warn", { ports: overlaps.join(", ") });
+      warnWrap.hidden = false;
+    } else {
+      warnEl.textContent = "";
+      warnWrap.hidden = true;
+    }
+  }
+
+  // Client-side read-only firewall templates (strict NIC validation)
+  const ifaceInput = $("#hy2-fw-iface");
+  const ifaceErr = $("#hy2-fw-iface-error");
+  const iptPre = $("#hy2-fw-iptables");
+  const nftPre = $("#hy2-fw-nftables");
+  if (!ifaceInput || !iptPre || !nftPre) return;
+
+  const iface = ifaceInput.value.trim();
+  const validRange = Number.isInteger(start) && Number.isInteger(end) && start >= 1024 && end <= 65535 && start < end;
+  const validPort = Number.isInteger(hy2Port) && hy2Port >= 1 && hy2Port <= 65535;
+  if (!HY2_FW_IFACE_RE.test(iface)) {
+    if (ifaceErr) {
+      ifaceErr.textContent = t("global.hy2_fw_iface_err");
+      ifaceErr.hidden = false;
+    }
+    iptPre.textContent = "";
+    nftPre.textContent = "";
+    return;
+  }
+  if (ifaceErr) {
+    ifaceErr.textContent = "";
+    ifaceErr.hidden = true;
+  }
+  if (!validRange || !validPort) {
+    iptPre.textContent = t("global.hy2_mport_range_err");
+    nftPre.textContent = t("global.hy2_mport_range_err");
+    return;
+  }
+
+  iptPre.textContent = [
+    "# Apply (IPv4 + IPv6)",
+    `iptables -t nat -I PREROUTING 1 -i ${iface} -p udp --dport ${start}:${end} -j REDIRECT --to-ports ${hy2Port}`,
+    `ip6tables -t nat -I PREROUTING 1 -i ${iface} -p udp --dport ${start}:${end} -j REDIRECT --to-ports ${hy2Port}`,
+    "",
+    "# Rollback (IPv4 + IPv6)",
+    `iptables -t nat -D PREROUTING -i ${iface} -p udp --dport ${start}:${end} -j REDIRECT --to-ports ${hy2Port}`,
+    `ip6tables -t nat -D PREROUTING -i ${iface} -p udp --dport ${start}:${end} -j REDIRECT --to-ports ${hy2Port}`,
+  ].join("\n");
+
+  nftPre.textContent = [
+    "# Apply (nftables inet · IPv4 + IPv6)",
+    "nft add table inet relay_box_hy2",
+    "nft 'add chain inet relay_box_hy2 prerouting { type nat hook prerouting priority dstnat - 1; policy accept; }'",
+    `nft 'add rule inet relay_box_hy2 prerouting iifname "${iface}" udp dport ${start}-${end} counter redirect to :${hy2Port}'`,
+    "",
+    "# Rollback",
+    "nft delete table inet relay_box_hy2",
+  ].join("\n");
+}
 
 function loadSettings() {
   return runDeduped("settings", async () => {
@@ -30,6 +299,10 @@ function loadSettings() {
         public_vless_port: state.settings.public_vless_port,
         sub_port: state.settings.sub_port,
         lan_auto_port: state.settings.lan_auto_port,
+        public_hy2_port: state.settings.public_hy2_port,
+        public_ws_port: state.settings.public_ws_port,
+        public_anytls_port: state.settings.public_anytls_port,
+        public_tuic_port: state.settings.public_tuic_port,
       };
       state.regionsDirty = false;
       setGlobalDirty(false);
@@ -208,12 +481,24 @@ function populateGlobalForm() {
   $("#g-fetch-proxy").value = s.fetch_proxy || "";
   $("#g-default-sub-url").value = s.default_sub_url || "";
   $("#g-sub-rule-template").value = s.sub_rule_template === "cn_direct" ? "cn_direct" : "minimal";
+  const customRulesEl = $("#g-sub-custom-rules");
+  if (customRulesEl) customRulesEl.value = formatSubCustomRules(s.sub_custom_rules);
+  const customRulesErr = $("#sub-custom-rules-error");
+  if (customRulesErr) {
+    customRulesErr.hidden = true;
+    customRulesErr.textContent = "";
+  }
   $("#g-clash-api-port").value = s.clash_api_port ?? 20891;
   $("#g-hy2-enabled").checked = Boolean(s.public_hy2_enabled);
   $("#g-hy2-port").value = s.public_hy2_port ?? 20821;
   $("#g-hy2-up").value = s.public_hy2_up_mbps ?? 100;
   $("#g-hy2-down").value = s.public_hy2_down_mbps ?? 100;
   $("#g-hy2-masquerade").value = s.public_hy2_masquerade || "";
+  if ($("#g-hy2-mport-enabled")) $("#g-hy2-mport-enabled").checked = Boolean(s.public_hy2_mport_enabled);
+  if ($("#g-hy2-mport-start")) $("#g-hy2-mport-start").value = s.public_hy2_mport_start ?? 20000;
+  if ($("#g-hy2-mport-end")) $("#g-hy2-mport-end").value = s.public_hy2_mport_end ?? 30000;
+  if ($("#g-hy2-hop-interval")) $("#g-hy2-hop-interval").value = s.public_hy2_hop_interval ?? 30;
+  renderHy2MportHelpers();
   $("#g-ws-enabled").checked = Boolean(s.public_ws_enabled);
   $("#g-ws-mode").value = s.public_ws_mode === "reverse_proxy" ? "reverse_proxy" : "tls";
   $("#g-ws-port").value = s.public_ws_port ?? 20822;
@@ -343,7 +628,11 @@ function checkPortChangedWarning() {
   const changed =
     Number($("#g-vless-port").value) !== Number(state.originalPorts.public_vless_port) ||
     Number($("#g-sub-port").value) !== Number(state.originalPorts.sub_port) ||
-    Number($("#g-auto-port").value) !== Number(state.originalPorts.lan_auto_port);
+    Number($("#g-auto-port").value) !== Number(state.originalPorts.lan_auto_port) ||
+    Number($("#g-hy2-port").value) !== Number(state.originalPorts.public_hy2_port) ||
+    Number($("#g-ws-port").value) !== Number(state.originalPorts.public_ws_port) ||
+    Number($("#g-anytls-port").value) !== Number(state.originalPorts.public_anytls_port) ||
+    Number($("#g-tuic-port").value) !== Number(state.originalPorts.public_tuic_port);
   $("#global-port-warn").hidden = !changed;
 }
 
@@ -363,12 +652,25 @@ function readGlobalIntoSettings() {
   s.fetch_proxy = $("#g-fetch-proxy").value.trim();
   s.default_sub_url = $("#g-default-sub-url").value.trim();
   s.sub_rule_template = $("#g-sub-rule-template").value === "cn_direct" ? "cn_direct" : "minimal";
+  if ($("#g-sub-custom-rules")) {
+    const parsedRules = parseSubCustomRules($("#g-sub-custom-rules").value);
+    if (parsedRules.error) {
+      throw new Error(parsedRules.error);
+    }
+    s.sub_custom_rules = parsedRules.rules;
+  }
   s.clash_api_port = Number($("#g-clash-api-port").value);
   s.public_hy2_enabled = $("#g-hy2-enabled").checked;
   s.public_hy2_port = Number($("#g-hy2-port").value) || 20821;
   s.public_hy2_up_mbps = Number($("#g-hy2-up").value) || 100;
   s.public_hy2_down_mbps = Number($("#g-hy2-down").value) || 100;
   s.public_hy2_masquerade = $("#g-hy2-masquerade").value.trim();
+  if ($("#g-hy2-mport-enabled")) {
+    s.public_hy2_mport_enabled = Boolean($("#g-hy2-mport-enabled").checked);
+    s.public_hy2_mport_start = Math.trunc(Number($("#g-hy2-mport-start")?.value || 20000));
+    s.public_hy2_mport_end = Math.trunc(Number($("#g-hy2-mport-end")?.value || 30000));
+    s.public_hy2_hop_interval = Math.trunc(Number($("#g-hy2-hop-interval")?.value || 30));
+  }
   s.public_ws_enabled = $("#g-ws-enabled").checked;
   s.public_ws_mode = $("#g-ws-mode").value === "reverse_proxy" ? "reverse_proxy" : "tls";
   s.public_ws_port = Number($("#g-ws-port").value) || 20822;
@@ -447,6 +749,10 @@ async function saveSettings(candidateSettings, errorBoxEl = $("#regions-save-err
       public_vless_port: candidateSettings.public_vless_port,
       sub_port: candidateSettings.sub_port,
       lan_auto_port: candidateSettings.lan_auto_port,
+      public_hy2_port: candidateSettings.public_hy2_port,
+      public_ws_port: candidateSettings.public_ws_port,
+      public_anytls_port: candidateSettings.public_anytls_port,
+      public_tuic_port: candidateSettings.public_tuic_port,
     };
     $("#global-port-warn").hidden = true;
     const msg = res.exited_setup_mode
@@ -974,7 +1280,7 @@ function bindRegionsAndGlobalEvents() {
     box.className = "sni-probe-result";
     box.textContent = t("global.sni_probing");
     try {
-      const res = await api("/api/probe/sni", { method: "POST", body: JSON.stringify({ sni }) });
+      const res = await api("/api/probe/sni", { method: "POST", body: { sni } });
       if (res.error) {
         box.className = "sni-probe-result is-err";
         box.textContent = t("global.sni_fail", { error: res.error });
@@ -1004,6 +1310,178 @@ function bindRegionsAndGlobalEvents() {
       box.textContent = t("global.sni_fail", { error: err.message });
     } finally {
       btn.disabled = false;
+    }
+  });
+
+  // Structured sub_custom_rules inline validation
+  $("#g-sub-custom-rules")?.addEventListener("input", () => {
+    const errBox = $("#sub-custom-rules-error");
+    if (!errBox) return;
+    const { error } = parseSubCustomRules($("#g-sub-custom-rules").value);
+    if (error) {
+      errBox.textContent = error;
+      errBox.hidden = false;
+    } else {
+      errBox.textContent = "";
+      errBox.hidden = true;
+    }
+  });
+
+  // Hysteria2 port hopping helpers & firewall template copy
+  for (const sel of ["#g-hy2-mport-enabled", "#g-hy2-mport-start", "#g-hy2-mport-end", "#g-hy2-port", "#hy2-fw-iface"]) {
+    $(sel)?.addEventListener("input", renderHy2MportHelpers);
+    $(sel)?.addEventListener("change", renderHy2MportHelpers);
+  }
+  $("#btn-copy-hy2-iptables")?.addEventListener("click", () => {
+    const text = $("#hy2-fw-iptables")?.textContent || "";
+    if (text && !$("#hy2-fw-iface-error")?.textContent) copyText(text, t("global.hy2_fw_copy_ipt"));
+  });
+  $("#btn-copy-hy2-nftables")?.addEventListener("click", () => {
+    const text = $("#hy2-fw-nftables")?.textContent || "";
+    if (text && !$("#hy2-fw-iface-error")?.textContent) copyText(text, t("global.hy2_fw_copy_nft"));
+  });
+
+  // WireGuard .conf paste import dialog (client-side only)
+  const wgDialog = $("#wg-import-dialog");
+  const wgText = $("#wg-import-text");
+  const wgFile = $("#wg-import-file");
+  const wgWarn = $("#wg-import-warnings");
+  const wgErr = $("#wg-import-error");
+  const clearWgImportDialog = () => {
+    if (wgText) wgText.value = "";
+    if (wgFile) wgFile.value = "";
+    if (wgWarn) {
+      wgWarn.textContent = "";
+      wgWarn.hidden = true;
+    }
+    if (wgErr) {
+      wgErr.textContent = "";
+      wgErr.hidden = true;
+    }
+  };
+  const updateWgWarnings = (parsed) => {
+    if (!wgWarn) return;
+    const parts = [];
+    if (parsed.dangerousDirectives?.length) {
+      parts.push(t("wg_import.warn_dangerous", { items: parsed.dangerousDirectives.join(", ") }));
+    }
+    const nonDangerous = (parsed.ignoredDirectives || []).filter(
+      (d) => !(parsed.dangerousDirectives || []).includes(d)
+    );
+    if (nonDangerous.length) {
+      parts.push(t("wg_import.warn_ignored", { items: nonDangerous.join(", ") }));
+    }
+    if (parts.length) {
+      wgWarn.textContent = parts.join(" · ");
+      wgWarn.hidden = false;
+    } else {
+      wgWarn.textContent = "";
+      wgWarn.hidden = true;
+    }
+  };
+  $("#btn-import-wg")?.addEventListener("click", () => {
+    clearWgImportDialog();
+    wgDialog?.showModal();
+    wgText?.focus();
+  });
+  $("#btn-wg-import-cancel")?.addEventListener("click", () => {
+    clearWgImportDialog();
+    wgDialog?.close();
+  });
+  wgDialog?.addEventListener("close", clearWgImportDialog);
+  wgFile?.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file || !wgText) return;
+    if (file.size > MAX_WG_CONF_BYTES) {
+      if (wgErr) {
+        wgErr.textContent = t("wg_import.file_too_large", { max: MAX_WG_CONF_BYTES });
+        wgErr.hidden = false;
+      }
+      e.target.value = "";
+      return;
+    }
+    const content = await file.text();
+    const linesCount = content.split(/\r\n|\r|\n/).length;
+    if (linesCount > MAX_WG_CONF_LINES) {
+      if (wgErr) {
+        wgErr.textContent = `WireGuard config exceeds ${MAX_WG_CONF_LINES} lines limit (got ${linesCount})`;
+        wgErr.hidden = false;
+      }
+      e.target.value = "";
+      return;
+    }
+    wgText.value = content;
+    if (wgErr) wgErr.hidden = true;
+    try {
+      updateWgWarnings(parseWireGuardConf(content));
+    } catch {
+      if (wgWarn) wgWarn.hidden = true;
+    }
+  });
+  wgText?.addEventListener("input", () => {
+    if (wgErr) wgErr.hidden = true;
+    const raw = wgText.value;
+    if (!raw.trim()) {
+      if (wgWarn) wgWarn.hidden = true;
+      return;
+    }
+    try {
+      updateWgWarnings(parseWireGuardConf(raw));
+    } catch {
+      if (wgWarn) wgWarn.hidden = true;
+    }
+  });
+  $("#wg-import-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (!state.settings || !wgText) return;
+    const raw = wgText.value;
+    if (!raw.trim()) {
+      if (wgErr) {
+        wgErr.textContent = t("wg_import.empty_err");
+        wgErr.hidden = false;
+      }
+      return;
+    }
+    let parsed;
+    try {
+      parsed = parseWireGuardConf(raw);
+    } catch (err) {
+      if (wgErr) {
+        wgErr.textContent = err.message;
+        wgErr.hidden = false;
+      }
+      return;
+    }
+    if (!Array.isArray(state.settings.exit_nodes)) state.settings.exit_nodes = [];
+    const usedIds = new Set(state.settings.exit_nodes.map((x) => String(x.id || "").toLowerCase()));
+    let n = 1;
+    while (usedIds.has(`wg-${n}`)) n += 1;
+    const id = `wg-${n}`;
+    state.settings.exit_nodes.push({
+      id,
+      remark: `WireGuard ${n}`,
+      type: "wireguard",
+      server: parsed.server,
+      server_port: parsed.server_port,
+      local_address: [...parsed.local_address],
+      mtu: parsed.mtu,
+      private_key: parsed.private_key,
+      peer_public_key: parsed.public_key,
+      pre_shared_key: parsed.pre_shared_key,
+      reserved: [...parsed.reserved],
+    });
+    const warnedItems = [...(parsed.ignoredDirectives || [])];
+    clearWgImportDialog();
+    wgDialog?.close();
+    const exitDetails = $("#exit-nodes-disclosure");
+    if (exitDetails) exitDetails.open = true;
+    setGlobalDirty(true);
+    renderExitNodes();
+    renderRegions();
+    if (warnedItems.length) {
+      showToast(t("wg_import.imported_warn_toast", { id, items: warnedItems.join(", ") }), "warn");
+    } else {
+      showToast(t("wg_import.imported_toast", { id }), "ok");
     }
   });
 
@@ -1226,7 +1704,18 @@ function bindRegionsAndGlobalEvents() {
       }
       $("#g-domain").value = setupDomain;
     }
-    const merged = readGlobalIntoSettings();
+    const merged = (() => {
+      try {
+        return readGlobalIntoSettings();
+      } catch (err) {
+        const errBox = $("#regions-save-error");
+        errBox.textContent = err.message;
+        errBox.hidden = false;
+        showToast(err.message, "error");
+        return null;
+      }
+    })();
+    if (!merged) return;
     saveSettings(merged, $("#regions-save-error"));
   });
   $("#regions-sticky-save").addEventListener("click", () => $("#btn-save-regions").click());
@@ -1460,13 +1949,48 @@ function bindRegionsAndGlobalEvents() {
   $("#global-form").addEventListener("input", () => {
     setGlobalDirty(true);
   });
-  ["#g-vless-port", "#g-sub-port", "#g-auto-port"].forEach((sel) =>
+  ["#g-vless-port", "#g-sub-port", "#g-auto-port", "#g-hy2-port", "#g-ws-port", "#g-anytls-port", "#g-tuic-port"].forEach((sel) =>
     $(sel).addEventListener("input", checkPortChangedWarning)
   );
   $("#global-form").addEventListener("submit", (e) => {
     e.preventDefault();
     if (!state.settings) return;
     const advDetails = $("#global-advanced-details");
+    const customRulesEl = $("#g-sub-custom-rules");
+    const customRulesErr = $("#sub-custom-rules-error");
+    if (customRulesEl) {
+      const parsedRules = parseSubCustomRules(customRulesEl.value);
+      if (parsedRules.error) {
+        if (advDetails) advDetails.open = true;
+        if (customRulesErr) {
+          customRulesErr.textContent = parsedRules.error;
+          customRulesErr.hidden = false;
+        }
+        customRulesEl.focus();
+        return;
+      }
+    }
+    if ($("#g-hy2-mport-enabled")?.checked) {
+      const sPort = Number($("#g-hy2-mport-start")?.value);
+      const ePort = Number($("#g-hy2-mport-end")?.value);
+      const hopInt = Number($("#g-hy2-hop-interval")?.value);
+      const span = ePort - sPort + 1;
+      if (
+        !Number.isInteger(sPort) ||
+        !Number.isInteger(ePort) ||
+        !(sPort >= 1024 && sPort < ePort && ePort <= 65535 && span >= 10 && span <= 20000) ||
+        !Number.isInteger(hopInt) ||
+        hopInt < 10 ||
+        hopInt > 3600
+      ) {
+        if (advDetails) advDetails.open = true;
+        const errBox = $("#global-save-error");
+        errBox.textContent = t("global.hy2_mport_range_err");
+        errBox.hidden = false;
+        $("#g-hy2-mport-start")?.focus();
+        return;
+      }
+    }
     if (advDetails && advDetails.querySelector(":invalid")) {
       advDetails.open = true;
     }
@@ -1478,7 +2002,15 @@ function bindRegionsAndGlobalEvents() {
       e.target.reportValidity();
       return;
     }
-    const merged = readGlobalIntoSettings();
+    let merged;
+    try {
+      merged = readGlobalIntoSettings();
+    } catch (err) {
+      const errBox = $("#global-save-error");
+      errBox.textContent = err.message;
+      errBox.hidden = false;
+      return;
+    }
     saveSettings(merged, $("#global-save-error"), e.submitter || null);
   });
   $("#global-sticky-save").addEventListener("click", () => {
@@ -1593,5 +2125,8 @@ export {
   renderRuleSets,
   renderRouteRules,
   renderTunCapability,
+  renderHy2MportHelpers,
+  parseSubCustomRules,
+  formatSubCustomRules,
   bindRegionsAndGlobalEvents,
 };

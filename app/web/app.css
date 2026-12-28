@@ -3448,3 +3448,144 @@ details.custom-sub-rotate summary {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* v2.2.0 UI additions */
+.inline-val-error {
+  margin-top: 0.4rem;
+  margin-bottom: 0;
+  font-size: var(--text-sm);
+  padding: 0.5rem 0.75rem;
+}
+
+.hy2-fw-details {
+  margin-top: 0.25rem;
+}
+
+.hy2-fw-body {
+  display: grid;
+  gap: 0.65rem;
+  margin-top: 0.65rem;
+}
+
+.hy2-fw-error {
+  color: var(--danger);
+}
+
+.hy2-fw-block {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.hy2-fw-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  font-size: var(--text-sm);
+}
+
+.hy2-fw-pre {
+  margin: 0;
+  padding: 0.65rem 0.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 0.78rem;
+  line-height: 1.45;
+  overflow-x: auto;
+  white-space: pre;
+  user-select: all;
+}
+
+.notify-tg-ops-divider {
+  margin-top: 0.65rem;
+  padding-top: 0.65rem;
+  border-top: 1px dashed var(--border);
+  display: grid;
+  gap: 0.5rem;
+}
+
+.notify-tg-ops-divider .field {
+  margin-bottom: 0;
+}
+
+/* Upgraded interactive live topology SVG */
+.topo-dot {
+  fill: var(--muted);
+}
+
+.topo-dot.is-ok { fill: var(--ok); }
+.topo-dot.is-warn { fill: var(--warn); }
+.topo-dot.is-fail { fill: var(--danger); }
+.topo-dot.is-neutral { fill: var(--muted); }
+
+.topo-edge-danger {
+  stroke: color-mix(in srgb, var(--danger) 65%, var(--border));
+  stroke-dasharray: 3 3;
+}
+
+.topo-tone-ok {
+  stroke: color-mix(in srgb, var(--ok) 48%, var(--border));
+}
+
+.topo-tone-warn {
+  stroke: color-mix(in srgb, var(--warn) 55%, var(--border));
+}
+
+.topo-tone-fail {
+  stroke: color-mix(in srgb, var(--danger) 60%, var(--border));
+}
+
+.topo-node-muted {
+  fill: color-mix(in srgb, var(--surface-2) 70%, var(--surface));
+  stroke-dasharray: 3 2;
+}
+
+.topo-pill-text,
+.topo-pill-title {
+  fill: var(--text);
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.topo-pill-sub {
+  fill: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 8.75px;
+}
+
+.topo-peer-text {
+  fill: var(--text);
+  font-family: var(--font-mono);
+  font-size: 8.75px;
+  font-weight: 600;
+}
+
+.topo-hub-badge {
+  fill: var(--accent-ink);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 600;
+  opacity: 0.92;
+}
+
+.topo-hub-metric {
+  fill: var(--accent-ink);
+  font-family: var(--font-mono);
+  font-size: 8.75px;
+  font-weight: 500;
+  opacity: 0.95;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .topo-node-group .topo-node,
+  .topo-edge,
+  .topo-edge-accent {
+    transition: none;
+    animation: none;
+  }
+}

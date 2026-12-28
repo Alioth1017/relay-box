@@ -40,9 +40,7 @@ from app.settings import (
     TAG_RE,
     _parse_port,
     _validate_hostname,
-    check_tun_environment,
-    get_admin_host,
-    is_public_admin_allowed_in_tun_mode,
+    check_tun_activation_allowed,
     validate_settings_dict,
 )
 
@@ -255,23 +253,9 @@ class BackupRoutesMixin(_RouteMixinBase):
                 self._msg("备份中缺少 settings 字段", "Backup is missing 'settings'")
             )
         validated_settings = validate_settings_dict(raw_settings, source_label="backup settings")
-        if validated_settings.get("tun_enabled", False):
-            if get_admin_host() == "0.0.0.0" and not is_public_admin_allowed_in_tun_mode():
-                raise ValueError(
-                    self._msg(
-                        "备份启用了 TUN 模式，禁止在 ADMIN_HOST=0.0.0.0 下恢复（防止管理端暴露公网）。请设置 ADMIN_BIND_IP=127.0.0.1（推荐）或显式设置 ALLOW_PUBLIC_ADMIN_IN_TUN_MODE=true。",
-                        "Refusing to restore backup with tun_enabled=true when ADMIN_HOST=0.0.0.0. Set ADMIN_BIND_IP=127.0.0.1 (recommended) or explicitly set ALLOW_PUBLIC_ADMIN_IN_TUN_MODE=true.",
-                    )
-                )
-            tun_env = check_tun_environment()
-            if not tun_env["capable"]:
-                reason = str(tun_env["reason"] or "TUN prerequisites not met")
-                raise ValueError(
-                    self._msg(
-                        f"备份启用了 TUN 模式，但当前环境不支持: {reason}",
-                        f"Backup enables TUN mode, which is not supported in this runtime environment: {reason}",
-                    )
-                )
+        tun_ok, tun_zh, tun_en = check_tun_activation_allowed(validated_settings)
+        if not tun_ok:
+            raise ValueError(self._msg(tun_zh, tun_en))
 
         clean_auth: dict[str, Any] | None = None
         raw_auth = backup.get("auth")

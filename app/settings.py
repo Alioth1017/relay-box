@@ -40,6 +40,11 @@ DEFAULT_EXCLUDE_REGEX = (
     r"(?i)(剩余流量|套餐到期|过期时间|官网|重置|流量重置|expire|traffic|notice)"
 )
 SUB_RULE_TEMPLATES = ("minimal", "cn_direct")
+SUB_CUSTOM_RULE_TYPES = ("domain", "domain_suffix", "domain_keyword", "ip_cidr")
+SUB_CUSTOM_RULE_POLICIES = ("proxy", "direct", "reject")
+MAX_SUB_CUSTOM_RULES = 100
+_DOMAIN_KEYWORD_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_CUSTOM_RULE_CTRL_RE = re.compile(r"[\r\n\x00\u0085\u2028\u2029\[\]=;,/]")
 
 PROTOCOL_ALIASES = {
     "hy2": "hysteria2",
@@ -98,6 +103,21 @@ _PEM_PRIVATE_KEY_RE = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"
 )
 _TELEGRAM_BOT_RE = re.compile(r"(/bot)[0-9]+:[A-Za-z0-9_-]{20,}")
+TELEGRAM_BOT_TOKEN_RE = re.compile(r"^\d{5,16}:[A-Za-z0-9_-]{20,128}$")
+
+
+def validate_telegram_bot_token(token: str) -> str:
+    """Validate a Telegram Bot API token strictly to prevent URL path/query injection."""
+    if not isinstance(token, str):
+        raise ValueError("Invalid Telegram bot_token type")
+    if any(ch in token for ch in ("\r", "\n", "\x00")):
+        raise ValueError("Telegram bot_token must not contain control characters")
+    val = token.strip()
+    if not val:
+        raise ValueError("Telegram bot_token must not be empty")
+    if any(ch.isspace() or ch in {"/", "?", "#"} for ch in val) or not TELEGRAM_BOT_TOKEN_RE.match(val):
+        raise ValueError("Invalid Telegram bot_token format (expected '<digits>:<token>')")
+    return val
 
 
 def curl_escape(val: str) -> str:
@@ -337,6 +357,30 @@ def check_tun_environment() -> dict[str, Any]:
     }
 
 
+def check_tun_activation_allowed(settings: dict[str, Any]) -> tuple[bool, str, str]:
+    """Check whether activating a settings dict with tun_enabled=True is allowed.
+
+    Returns (allowed, zh_error_message, en_error_message).
+    """
+    if not settings.get("tun_enabled", False):
+        return (True, "", "")
+    if get_admin_host() == "0.0.0.0" and not is_public_admin_allowed_in_tun_mode():
+        return (
+            False,
+            "TUN 模式禁止在 ADMIN_HOST=0.0.0.0 下启用（防止管理端暴露公网）。请设置 ADMIN_BIND_IP=127.0.0.1（推荐）或显式设置 ALLOW_PUBLIC_ADMIN_IN_TUN_MODE=true。",
+            "Refusing to enable TUN mode with ADMIN_HOST=0.0.0.0 (would expose Web Admin on public interfaces). Set ADMIN_BIND_IP=127.0.0.1 (recommended) or explicitly set ALLOW_PUBLIC_ADMIN_IN_TUN_MODE=true.",
+        )
+    tun_env = check_tun_environment()
+    if not tun_env["capable"]:
+        reason = str(tun_env["reason"] or "TUN prerequisites not met")
+        return (
+            False,
+            f"当前运行环境不支持 TUN 模式: {reason}",
+            f"TUN mode is not supported in this runtime environment: {reason}",
+        )
+    return (True, "", "")
+
+
 def get_runtime_dir() -> Path:
     """Resolve directory for ephemeral supervisor PID/state/log files."""
     env_dir = os.environ.get("RELAY_RUNTIME_DIR", "").strip()
@@ -470,9 +514,14 @@ def default_settings_template() -> dict[str, Any]:
         "default_sub_url": "",
         "default_exclude_regex": DEFAULT_EXCLUDE_REGEX,
         "sub_rule_template": "minimal",
+        "sub_custom_rules": [],
         "clash_api_port": 20891,
         "public_hy2_enabled": False,
         "public_hy2_port": 20821,
+        "public_hy2_mport_enabled": False,
+        "public_hy2_mport_start": 20000,
+        "public_hy2_mport_end": 30000,
+        "public_hy2_hop_interval": 30,
         "public_hy2_up_mbps": 100,
         "public_hy2_down_mbps": 100,
         "public_hy2_masquerade": "",
@@ -592,6 +641,35 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         raise ValueError("public_hy2_enabled must be a boolean")
     raw_hy2_port = raw.get("public_hy2_port", 20821)
     public_hy2_port = _parse_port(20821 if raw_hy2_port is None or raw_hy2_port == "" else raw_hy2_port, "public_hy2_port")
+    public_hy2_mport_enabled = raw.get("public_hy2_mport_enabled", False)
+    if not isinstance(public_hy2_mport_enabled, bool):
+        raise ValueError("public_hy2_mport_enabled must be a boolean")
+    raw_mport_start = raw.get("public_hy2_mport_start", 20000)
+    public_hy2_mport_start = _parse_int(
+        20000 if raw_mport_start is None or raw_mport_start == "" else raw_mport_start,
+        "public_hy2_mport_start",
+    )
+    raw_mport_end = raw.get("public_hy2_mport_end", 30000)
+    public_hy2_mport_end = _parse_int(
+        30000 if raw_mport_end is None or raw_mport_end == "" else raw_mport_end,
+        "public_hy2_mport_end",
+    )
+    raw_hop_interval = raw.get("public_hy2_hop_interval", 30)
+    public_hy2_hop_interval = _parse_int(
+        30 if raw_hop_interval is None or raw_hop_interval == "" else raw_hop_interval,
+        "public_hy2_hop_interval",
+    )
+    if not (1024 <= public_hy2_mport_start < public_hy2_mport_end <= 65535):
+        raise ValueError(
+            "public_hy2_mport range must satisfy 1024 <= start < end <= 65535"
+        )
+    mport_span = public_hy2_mport_end - public_hy2_mport_start + 1
+    if not (10 <= mport_span <= 20000):
+        raise ValueError(
+            f"public_hy2_mport range span must be between 10 and 20000 ports (got {mport_span})"
+        )
+    if not (10 <= public_hy2_hop_interval <= 3600):
+        raise ValueError("public_hy2_hop_interval must be between 10 and 3600 seconds")
     raw_hy2_up = raw.get("public_hy2_up_mbps", 100)
     public_hy2_up_mbps = _parse_int(100 if raw_hy2_up is None or raw_hy2_up == "" else raw_hy2_up, "public_hy2_up_mbps")
     if not (1 <= public_hy2_up_mbps <= 10000):
@@ -959,6 +1037,28 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
     if not enabled_tags:
         raise ValueError(f"{source_label} must have at least one enabled region")
 
+    if public_hy2_mport_enabled:
+        reserved_ports: list[tuple[int, str]] = [
+            (get_admin_port(), "ADMIN_PORT"),
+            (public_vless_port, "public_vless_port"),
+            (sub_port, "sub_port"),
+            (lan_auto_port, "lan_auto_port"),
+            (public_hy2_port, "public_hy2_port"),
+            (public_ws_port, "public_ws_port"),
+            (public_anytls_port, "public_anytls_port"),
+            (public_tuic_port, "public_tuic_port"),
+        ]
+        if clash_api_port > 0:
+            reserved_ports.append((clash_api_port, "clash_api_port"))
+        for r in regions:
+            reserved_ports.append((int(r["lan_port"]), f"regions({r['tag']}).lan_port"))
+        for rport, rlabel in reserved_ports:
+            if public_hy2_mport_start <= rport <= public_hy2_mport_end:
+                raise ValueError(
+                    f"public_hy2_mport range {public_hy2_mport_start}-{public_hy2_mport_end} "
+                    f"overlaps with {rlabel} ({rport})"
+                )
+
     if tun_enabled:
         if dns_mode != "custom":
             raise ValueError(
@@ -1007,6 +1107,76 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
             f"sub_rule_template must be one of {list(SUB_RULE_TEMPLATES)}, got {raw.get('sub_rule_template')!r}"
         )
 
+    # Validate optional structured custom client routing rules (closed schema, additive v2.2)
+    raw_custom_rules = raw.get("sub_custom_rules")
+    sub_custom_rules: list[dict[str, str]] = []
+    if raw_custom_rules is not None:
+        if not isinstance(raw_custom_rules, list):
+            raise ValueError("sub_custom_rules must be a list")
+        if len(raw_custom_rules) > MAX_SUB_CUSTOM_RULES:
+            raise ValueError(f"sub_custom_rules cannot exceed {MAX_SUB_CUSTOM_RULES} entries")
+        _allowed_rule_keys = {"type", "value", "policy"}
+        for idx, entry in enumerate(raw_custom_rules):
+            if not isinstance(entry, dict):
+                raise ValueError(f"sub_custom_rules[{idx}] must be an object")
+            extra_keys = set(entry.keys()) - _allowed_rule_keys
+            if extra_keys:
+                raise ValueError(
+                    f"sub_custom_rules[{idx}] contains unsupported keys: {sorted(extra_keys)}"
+                )
+            rtype = str(entry.get("type") or "").strip().lower()
+            if rtype not in SUB_CUSTOM_RULE_TYPES:
+                raise ValueError(
+                    f"sub_custom_rules[{idx}].type must be one of {list(SUB_CUSTOM_RULE_TYPES)}, got {entry.get('type')!r}"
+                )
+            rpolicy = str(entry.get("policy") or "").strip().lower()
+            if rpolicy not in SUB_CUSTOM_RULE_POLICIES:
+                raise ValueError(
+                    f"sub_custom_rules[{idx}].policy must be one of {list(SUB_CUSTOM_RULE_POLICIES)}, got {entry.get('policy')!r}"
+                )
+            raw_val = entry.get("value")
+            if not isinstance(raw_val, str):
+                raise ValueError(f"sub_custom_rules[{idx}].value must be a string")
+            if any(ch in raw_val for ch in ("\r", "\n", "\x00", "\u0085", "\u2028", "\u2029")):
+                raise ValueError(f"sub_custom_rules[{idx}].value contains forbidden control/newline characters")
+            rval = raw_val.strip()
+            if not rval or any(ch.isspace() for ch in rval):
+                raise ValueError(f"sub_custom_rules[{idx}].value must be non-empty without whitespace")
+            if rtype in {"domain", "domain_suffix"}:
+                if _CUSTOM_RULE_CTRL_RE.search(rval) or ":" in rval or "://" in rval or len(rval) > 253:
+                    raise ValueError(f"sub_custom_rules[{idx}].value is not a valid domain")
+                norm_domain = rval.lower().rstrip(".")
+                try:
+                    ipaddress.ip_address(norm_domain)
+                except ValueError:
+                    pass
+                else:
+                    raise ValueError(
+                        f"sub_custom_rules[{idx}].value must be a domain name (use ip_cidr for IP literals)"
+                    )
+                labels = norm_domain.split(".")
+                if not norm_domain or not all(HOSTNAME_LABEL_RE.match(part) for part in labels):
+                    raise ValueError(f"sub_custom_rules[{idx}].value is not a valid domain: {rval!r}")
+                rval = norm_domain
+            elif rtype == "domain_keyword":
+                if not _DOMAIN_KEYWORD_RE.match(rval):
+                    raise ValueError(
+                        f"sub_custom_rules[{idx}].value must match {_DOMAIN_KEYWORD_RE.pattern!r}"
+                    )
+            else:
+                if any(ch in rval for ch in ("[", "]", "=", ";", ",")):
+                    raise ValueError(f"sub_custom_rules[{idx}].value contains forbidden characters")
+                try:
+                    net = ipaddress.ip_network(rval, strict=False)
+                except ValueError as exc:
+                    raise ValueError(
+                        f"sub_custom_rules[{idx}].value must be a valid IP/CIDR: {rval!r}"
+                    ) from exc
+                if net.prefixlen == 0:
+                    raise ValueError(f"sub_custom_rules[{idx}].value must not be a /0 prefix")
+                rval = str(net)
+            sub_custom_rules.append({"type": rtype, "value": rval, "policy": rpolicy})
+
     # Validate optional static exit nodes (for detour chaining)
     raw_exits = raw.get("exit_nodes")
     exit_nodes: list[dict[str, Any]] = []
@@ -1018,28 +1188,54 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
             raise ValueError("exit_nodes cannot exceed 20 entries")
         import base64 as _b64
 
+        def _is_blocked_exit_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+            norm_ip = getattr(ip_obj, "ipv4_mapped", None) or ip_obj
+            if (
+                norm_ip in _METADATA_IPS
+                or norm_ip.is_loopback
+                or norm_ip.is_unspecified
+                or norm_ip.is_link_local
+                or norm_ip.is_multicast
+            ):
+                return True
+            return bool(
+                norm_ip.is_reserved
+                and not (isinstance(norm_ip, ipaddress.IPv4Address) and norm_ip in _CGNAT_NET)
+            )
+
         def _validate_exit_host(host_val: str, label: str) -> str:
-            server = _validate_hostname(host_val, label)
+            clean_host = host_val.strip()
+            if clean_host.startswith("[") and clean_host.endswith("]"):
+                clean_host = clean_host[1:-1]
+            server = _validate_hostname(clean_host, label)
             srv_lower = server.lower().rstrip(".")
             if srv_lower == "localhost" or srv_lower.endswith(".localhost") or srv_lower in _METADATA_HOSTS:
                 raise ValueError(f"{label} must not target loopback/metadata hosts")
+            lit_ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None
             try:
-                srv_ip = ipaddress.ip_address(srv_lower)
-                norm_ip = getattr(srv_ip, "ipv4_mapped", None) or srv_ip
-                if (
-                    norm_ip in _METADATA_IPS
-                    or norm_ip.is_loopback
-                    or norm_ip.is_unspecified
-                    or norm_ip.is_link_local
-                    or norm_ip.is_multicast
-                    or norm_ip.is_reserved
-                ):
+                lit_ip = ipaddress.ip_address(srv_lower)
+            except ValueError:
+                lit_ip = None
+            if lit_ip is not None:
+                if _is_blocked_exit_ip(lit_ip):
                     raise ValueError(
-                        f"{label} must not target loopback/unspecified/link-local/metadata IP"
+                        f"{label} must not target loopback/unspecified/link-local/metadata/reserved IP"
                     )
-            except ValueError as exc:
-                if "must not target" in str(exc):
-                    raise
+            else:
+                try:
+                    infos = socket.getaddrinfo(srv_lower, None)
+                except OSError:
+                    infos = []
+                for info in infos:
+                    addr_str = str(info[4][0]).split("%", 1)[0]
+                    try:
+                        resolved_ip = ipaddress.ip_address(addr_str)
+                    except ValueError:
+                        continue
+                    if _is_blocked_exit_ip(resolved_ip):
+                        raise ValueError(
+                            f"{label} resolves to blocked loopback/unspecified/link-local/metadata/reserved IP"
+                        )
             return server
 
         def _validate_wg_key(raw_key: Any, label: str, *, required: bool = True) -> str:
@@ -1109,13 +1305,30 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
                     local_list = []
                 if not (1 <= len(local_list) <= 2):
                     raise ValueError(f"exit_nodes[{idx}]({eid}).local_address must contain 1 or 2 IP CIDRs")
+                normalized_locals: list[str] = []
+                v4_count = 0
+                v6_count = 0
                 for addr_cidr in local_list:
                     try:
-                        ipaddress.ip_interface(addr_cidr)
+                        iface = ipaddress.ip_interface(addr_cidr)
                     except ValueError as exc:
                         raise ValueError(
                             f"exit_nodes[{idx}]({eid}).local_address contains invalid CIDR {addr_cidr!r}"
                         ) from exc
+                    if iface.ip.is_unspecified or iface.ip.is_multicast or iface.ip.is_reserved:
+                        raise ValueError(
+                            f"exit_nodes[{idx}]({eid}).local_address must not use unspecified/multicast/reserved address {addr_cidr!r}"
+                        )
+                    if isinstance(iface.ip, ipaddress.IPv4Address):
+                        v4_count += 1
+                    else:
+                        v6_count += 1
+                    if v4_count > 1 or v6_count > 1:
+                        raise ValueError(
+                            f"exit_nodes[{idx}]({eid}).local_address allows at most 1 IPv4 and 1 IPv6 address"
+                        )
+                    normalized_locals.append(str(iface))
+                local_list = normalized_locals
                 private_key = _validate_wg_key(item.get("private_key"), f"exit_nodes[{idx}]({eid}).private_key")
                 peer_public_key = _validate_wg_key(
                     item.get("peer_public_key"), f"exit_nodes[{idx}]({eid}).peer_public_key"
@@ -1127,7 +1340,23 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
                 reserved: list[int] = []
                 if raw_reserved is not None and raw_reserved != "" and raw_reserved != []:
                     if isinstance(raw_reserved, str):
-                        parts = [p.strip() for p in raw_reserved.split(",") if p.strip()]
+                        res_str = raw_reserved.strip()
+                        if res_str.startswith("[") and res_str.endswith("]"):
+                            res_str = res_str[1:-1].strip()
+                        if "," in res_str:
+                            parts: list[Any] = [p.strip() for p in res_str.split(",") if p.strip()]
+                        else:
+                            try:
+                                dec_res = _b64.b64decode(res_str, validate=True)
+                            except Exception as exc:
+                                raise ValueError(
+                                    f"exit_nodes[{idx}]({eid}).reserved must be 3 integers (0..255) or 3-byte Base64"
+                                ) from exc
+                            if len(dec_res) != 3:
+                                raise ValueError(
+                                    f"exit_nodes[{idx}]({eid}).reserved Base64 must decode to exactly 3 bytes"
+                                )
+                            parts = list(dec_res)
                     elif isinstance(raw_reserved, list):
                         parts = raw_reserved
                     else:
@@ -1337,9 +1566,14 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         "default_sub_url": default_sub_url,
         "default_exclude_regex": default_exclude_regex,
         "sub_rule_template": raw_tpl,
+        "sub_custom_rules": sub_custom_rules,
         "clash_api_port": clash_api_port,
         "public_hy2_enabled": public_hy2_enabled,
         "public_hy2_port": public_hy2_port,
+        "public_hy2_mport_enabled": public_hy2_mport_enabled,
+        "public_hy2_mport_start": public_hy2_mport_start,
+        "public_hy2_mport_end": public_hy2_mport_end,
+        "public_hy2_hop_interval": public_hy2_hop_interval,
         "public_hy2_up_mbps": public_hy2_up_mbps,
         "public_hy2_down_mbps": public_hy2_down_mbps,
         "public_hy2_masquerade": public_hy2_masquerade,

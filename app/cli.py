@@ -309,8 +309,9 @@ def run_doctor_checks(
     scheme = "https" if is_sub_https_active(data_dir) else "http"
     if has_certs:
         cert_path = data_dir / "certs" / "fullchain.pem"
+        cert_proc: subprocess.CompletedProcess[str] | None
         try:
-            proc = subprocess.run(
+            cert_proc = subprocess.run(
                 ["openssl", "x509", "-in", str(cert_path), "-noout", "-checkend", "86400"],
                 capture_output=True,
                 text=True,
@@ -318,8 +319,8 @@ def run_doctor_checks(
                 check=False,
             )
         except subprocess.TimeoutExpired:
-            proc = None
-        if proc is not None and proc.returncode == 0:
+            cert_proc = None
+        if cert_proc is not None and cert_proc.returncode == 0:
             try:
                 end_proc = subprocess.run(
                     ["openssl", "x509", "-in", str(cert_path), "-noout", "-enddate"],

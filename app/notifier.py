@@ -6,18 +6,22 @@ import atexit
 import ipaddress
 import json
 import os
+import re
 import socket
 import threading
 import time
-import urllib.error
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from app.builder import write_secure_file
-from app.settings import get_admin_enabled, get_admin_port, redact_sensitive_text
+from app.settings import (
+    get_admin_enabled,
+    get_admin_port,
+    redact_sensitive_text,
+    validate_telegram_bot_token,
+)
 
 NOTIFICATIONS_FILENAME = "notifications.json"
 DEFAULT_COOLDOWN_MINUTES = 60
@@ -48,6 +52,8 @@ _METADATA_IPS = {
     ipaddress.ip_address("fd00:ec2::254"),
 }
 _CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+_TG_CHAT_ID_RE = re.compile(r"^\d{1,20}$")
+_MAX_ALLOWED_CHAT_IDS = 32
 _cooldown_lock = threading.Lock()
 _last_sent_at: dict[tuple[str, str], float] = {}
 _notify_pool_lock = threading.Lock()
@@ -75,7 +81,14 @@ def _default_config() -> dict[str, Any]:
             "update_available": False,
         },
         "channels": {
-            "telegram": {"enabled": False, "bot_token": "", "chat_id": ""},
+            "telegram": {
+                "enabled": False,
+                "bot_token": "",
+                "chat_id": "",
+                "bot_ops_enabled": False,
+                "allowed_chat_ids": [],
+                "bot_ops_token": "",
+            },
             "bark": {"enabled": False, "url": ""},
             "feishu": {"enabled": False, "webhook_url": ""},
             "wecom": {"enabled": False, "webhook_url": ""},
@@ -199,17 +212,36 @@ def validate_webhook_url(url: str, *, allow_private: bool | None = None) -> str:
     return val
 
 
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Block all HTTP redirects on outbound webhooks to prevent SSRF bypass."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise urllib.error.HTTPError(
-            req.full_url,
-            code,
-            "Redirects are blocked on outbound webhooks",
-            headers,
-            fp,
-        )
+def _normalize_allowed_chat_ids(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    items: list[Any]
+    if isinstance(raw, str):
+        items = [part for part in re.split(r"[\s,;]+", raw.strip()) if part]
+    elif isinstance(raw, list):
+        items = raw
+    else:
+        raise ValueError("telegram.allowed_chat_ids must be a list of numeric IDs or a comma-separated string")
+    out: list[str] = []
+    seen: set[str] = set()
+    for entry in items:
+        if isinstance(entry, bool) or not isinstance(entry, (str, int)):
+            raise ValueError("telegram.allowed_chat_ids entries must be numeric user IDs")
+        val = str(entry).strip()
+        if not val:
+            continue
+        if not _TG_CHAT_ID_RE.match(val):
+            raise ValueError(
+                f"telegram.allowed_chat_ids entry must be a positive numeric DM user ID (1-20 digits), got {val!r}"
+            )
+        if val not in seen:
+            seen.add(val)
+            out.append(val)
+            if len(out) > _MAX_ALLOWED_CHAT_IDS:
+                raise ValueError(
+                    f"telegram.allowed_chat_ids cannot exceed {_MAX_ALLOWED_CHAT_IDS} entries"
+                )
+    return out
 
 
 def _post_json(
@@ -218,8 +250,10 @@ def _post_json(
     *,
     headers: dict[str, str] | None = None,
     allow_private: bool | None = None,
+    data_dir: Path | None = None,
 ) -> tuple[bool, str]:
-    safe_url = validate_webhook_url(url, allow_private=allow_private)
+    eff_private = _allow_private_webhook() if allow_private is None else bool(allow_private)
+    safe_url = validate_webhook_url(url, allow_private=eff_private)
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req_headers = {
         "Content-Type": "application/json; charset=utf-8",
@@ -228,21 +262,23 @@ def _post_json(
     }
     if headers:
         req_headers.update(headers)
-    req = urllib.request.Request(safe_url, data=data, headers=req_headers, method="POST")
-    opener = urllib.request.build_opener(_NoRedirectHandler())
+    from app.backup_sync import pinned_http_request
+
     try:
-        with opener.open(req, timeout=HTTP_TIMEOUT_SECONDS) as resp:
-            resp.read(MAX_RESPONSE_BYTES)
-            status = getattr(resp, "status", 200)
-            if 200 <= status < 300:
-                return True, ""
-            return False, f"HTTP {status}"
-    except urllib.error.HTTPError as exc:
-        try:
-            exc.read(MAX_RESPONSE_BYTES)
-        except OSError:
-            pass
-        return False, f"HTTP {exc.code}"
+        status, _, _ = pinned_http_request(
+            "POST",
+            safe_url,
+            headers=req_headers,
+            body=data,
+            timeout=HTTP_TIMEOUT_SECONDS,
+            max_bytes=MAX_RESPONSE_BYTES,
+            allow_private=eff_private,
+            allow_loopback=eff_private,
+            data_dir=data_dir,
+        )
+        if 200 <= status < 300:
+            return True, ""
+        return False, f"HTTP {status}"
     except Exception as exc:
         return False, redact_sensitive_text(str(exc))
 
@@ -278,6 +314,17 @@ def load_notifications_config(data_dir: Path) -> dict[str, Any]:
                 for k in list(cfg["channels"][ch].keys()):
                     if k == "enabled":
                         continue
+                    if ch == "telegram" and k == "bot_ops_enabled":
+                        if isinstance(src.get(k), bool):
+                            cfg["channels"][ch][k] = src[k]
+                        continue
+                    if ch == "telegram" and k == "allowed_chat_ids":
+                        if k in src:
+                            try:
+                                cfg["channels"][ch][k] = _normalize_allowed_chat_ids(src[k])
+                            except ValueError:
+                                cfg["channels"][ch][k] = []
+                        continue
                     if isinstance(src.get(k), str):
                         cfg["channels"][ch][k] = src[k].strip()
     except (OSError, json.JSONDecodeError):
@@ -296,6 +343,10 @@ def get_notifications_public_config(data_dir: Path) -> dict[str, Any]:
                 "has_bot_token": bool(val["bot_token"]),
                 "bot_token_masked": _mask(val["bot_token"]),
                 "chat_id": val["chat_id"],
+                "bot_ops_enabled": bool(val.get("bot_ops_enabled", False)),
+                "allowed_chat_ids": list(val.get("allowed_chat_ids") or []),
+                "has_bot_ops_token": bool(val.get("bot_ops_token")),
+                "bot_ops_token_masked": _mask(val.get("bot_ops_token", "")),
             }
         elif ch == "bark":
             channels_out[ch] = {
@@ -366,19 +417,57 @@ def save_notifications_config(data_dir: Path, payload: Any) -> dict[str, Any]:
     else:
         updated["events"] = dict(existing["events"])
 
-    in_channels = payload.get("channels") if isinstance(payload.get("channels"), dict) else {}
+    raw_in_channels = payload.get("channels")
+    in_channels: dict[str, Any] = raw_in_channels if isinstance(raw_in_channels, dict) else {}
     for ch in CHANNEL_KEYS:
         ex_ch = existing["channels"][ch]
-        src = in_channels.get(ch) if isinstance(in_channels.get(ch), dict) else {}
+        raw_src = in_channels.get(ch)
+        src: dict[str, Any] = raw_src if isinstance(raw_src, dict) else {}
         ch_enabled = bool(src.get("enabled", ex_ch["enabled"]))
         if ch == "telegram":
             bot_token = _clean_secret_input(src.get("bot_token"), ex_ch["bot_token"], "telegram.bot_token")
+            if bot_token:
+                bot_token = validate_telegram_bot_token(bot_token)
             chat_id = str(src.get("chat_id") if "chat_id" in src else ex_ch["chat_id"]).strip()
             if any(c in chat_id for c in ("\r", "\n", "\x00")):
                 raise ValueError("telegram.chat_id contains invalid characters")
+            if "bot_ops_enabled" in src and not isinstance(src["bot_ops_enabled"], bool):
+                raise ValueError("telegram.bot_ops_enabled must be a boolean")
+            bot_ops_enabled = bool(src.get("bot_ops_enabled", ex_ch.get("bot_ops_enabled", False)))
+            if "allowed_chat_ids" in src:
+                allowed_chat_ids = _normalize_allowed_chat_ids(src["allowed_chat_ids"])
+            else:
+                allowed_chat_ids = list(ex_ch.get("allowed_chat_ids") or [])
+            clear_ops_token = bool(src.get("clear_bot_ops_token", False))
+            if clear_ops_token:
+                bot_ops_token = ""
+            else:
+                bot_ops_token = _clean_secret_input(
+                    src.get("bot_ops_token"),
+                    str(ex_ch.get("bot_ops_token") or ""),
+                    "telegram.bot_ops_token",
+                )
+            if bot_ops_token:
+                bot_ops_token = validate_telegram_bot_token(bot_ops_token)
             if ch_enabled and (not bot_token or not chat_id):
                 raise ValueError("Telegram requires bot_token and chat_id when enabled")
-            updated["channels"][ch] = {"enabled": ch_enabled, "bot_token": bot_token, "chat_id": chat_id}
+            if bot_ops_enabled:
+                if not allowed_chat_ids:
+                    raise ValueError(
+                        "Telegram bot_ops_enabled requires at least one numeric allowed_chat_id"
+                    )
+                if not (bot_ops_token or bot_token):
+                    raise ValueError(
+                        "Telegram bot_ops_enabled requires bot_ops_token or bot_token"
+                    )
+            updated["channels"][ch] = {
+                "enabled": ch_enabled,
+                "bot_token": bot_token,
+                "chat_id": chat_id,
+                "bot_ops_enabled": bot_ops_enabled,
+                "allowed_chat_ids": allowed_chat_ids,
+                "bot_ops_token": bot_ops_token,
+            }
         elif ch == "bark":
             url = _clean_secret_input(src.get("url"), ex_ch["url"], "bark.url", is_url=True)
             if ch_enabled and not url:
@@ -409,7 +498,8 @@ def _send_to_channel(ch: str, ch_cfg: dict[str, Any], event_type: str, title: st
     text_msg = f"[relay-box] {safe_title}\n{safe_body}" if safe_body else f"[relay-box] {safe_title}"
 
     if ch == "telegram":
-        url = f"https://api.telegram.org/bot{ch_cfg['bot_token']}/sendMessage"
+        tg_tok = validate_telegram_bot_token(ch_cfg["bot_token"])
+        url = f"https://api.telegram.org/bot{tg_tok}/sendMessage"
         return _post_json(
             url,
             {
@@ -492,9 +582,12 @@ def dispatch_event(
             ok, err = _send_to_channel(ch, ch_cfg, event_type, title, body)
         except Exception as exc:
             ok, err = False, redact_sensitive_text(str(exc))
-        # Ensure telegram bot token never leaks in error message.
-        if ch == "telegram" and ch_cfg.get("bot_token"):
-            err = err.replace(ch_cfg["bot_token"], "<redacted>")
+        # Ensure telegram tokens never leak in error messages.
+        if ch == "telegram":
+            for tok_key in ("bot_token", "bot_ops_token"):
+                tok_val = str(ch_cfg.get(tok_key) or "")
+                if tok_val:
+                    err = err.replace(tok_val, "<redacted>")
         results[ch] = {"ok": ok, "error": err}
     return results
 

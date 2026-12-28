@@ -21,6 +21,41 @@ from app.parsers.models import (
 )
 
 _TOP_LEVEL_KEY_RE = re.compile(r"""^["']?[A-Za-z0-9_.-]+["']?\s*:""")
+_HY2_PORTS_RE = re.compile(r"^(\d+)-(\d+)$")
+_HY2_HOP_INTERVAL_RE = re.compile(r"^(\d+)s?$")
+
+
+def _parse_clash_hy2_ports(raw_ports: Any) -> str:
+    if not isinstance(raw_ports, str):
+        raise ValueError(f"Clash hysteria2 ports must be a 'start-end' string, got {raw_ports!r}")
+    match = _HY2_PORTS_RE.match(raw_ports.strip())
+    if not match:
+        raise ValueError(f"Invalid Clash hysteria2 ports range: {raw_ports!r}")
+    start = int(match.group(1))
+    end = int(match.group(2))
+    if not (1024 <= start < end <= 65535):
+        raise ValueError(f"Clash hysteria2 ports out of bounds (1024..65535): {raw_ports!r}")
+    span = end - start + 1
+    if not (10 <= span <= 20000):
+        raise ValueError(f"Clash hysteria2 ports span must be 10..20000 ports: {raw_ports!r}")
+    return f"{start}:{end}"
+
+
+def _parse_clash_hy2_hop_interval(raw_hop: Any) -> str:
+    if isinstance(raw_hop, bool):
+        raise ValueError(f"Invalid Clash hysteria2 hop-interval: {raw_hop!r}")
+    if isinstance(raw_hop, int):
+        interval = raw_hop
+    elif isinstance(raw_hop, str):
+        match = _HY2_HOP_INTERVAL_RE.match(raw_hop.strip())
+        if not match:
+            raise ValueError(f"Invalid Clash hysteria2 hop-interval: {raw_hop!r}")
+        interval = int(match.group(1))
+    else:
+        raise ValueError(f"Invalid Clash hysteria2 hop-interval: {raw_hop!r}")
+    if not (10 <= interval <= 3600):
+        raise ValueError(f"Clash hysteria2 hop-interval must be 10..3600 seconds: {raw_hop!r}")
+    return f"{interval}s"
 
 
 def _convert_clash_proxy(proxy: dict[str, Any]) -> ParsedNode | None:
@@ -126,6 +161,15 @@ def _convert_clash_proxy(proxy: dict[str, Any]) -> ParsedNode | None:
             outbound["up_mbps"] = up_mbps
         if down_mbps:
             outbound["down_mbps"] = down_mbps
+        raw_ports = proxy.get("ports")
+        has_ports = raw_ports is not None and str(raw_ports).strip() != ""
+        if has_ports:
+            outbound["server_ports"] = [_parse_clash_hy2_ports(raw_ports)]
+        raw_hop = proxy.get("hop-interval")
+        if raw_hop is not None and str(raw_hop).strip() != "":
+            hop_interval = _parse_clash_hy2_hop_interval(raw_hop)
+            if has_ports:
+                outbound["hop_interval"] = hop_interval
         return ParsedNode(protocol="hysteria2", remark=remark, outbound=outbound)
 
     if protocol == "tuic":
@@ -240,8 +284,10 @@ def _build_clash_transport(proxy: dict[str, Any]) -> dict[str, Any] | None:
         return None
 
     if network == "ws":
-        opts = proxy.get("ws-opts") if isinstance(proxy.get("ws-opts"), dict) else {}
-        headers = opts.get("headers") if isinstance(opts.get("headers"), dict) else {}
+        raw_ws_opts = proxy.get("ws-opts")
+        opts: dict[str, Any] = raw_ws_opts if isinstance(raw_ws_opts, dict) else {}
+        raw_headers = opts.get("headers")
+        headers: dict[str, Any] = raw_headers if isinstance(raw_headers, dict) else {}
         host = ""
         for k, v in headers.items():
             if str(k).lower() == "host":
@@ -266,18 +312,20 @@ def _build_clash_transport(proxy: dict[str, Any]) -> dict[str, Any] | None:
         return transport
 
     if network == "grpc":
-        opts = proxy.get("grpc-opts") if isinstance(proxy.get("grpc-opts"), dict) else {}
+        raw_grpc_opts = proxy.get("grpc-opts")
+        grpc_opts: dict[str, Any] = raw_grpc_opts if isinstance(raw_grpc_opts, dict) else {}
         return build_transport_config(
             network="grpc",
-            service_name=str(opts.get("grpc-service-name") or ""),
+            service_name=str(grpc_opts.get("grpc-service-name") or ""),
         )
 
     if network in {"h2", "http"}:
         opts_key = "h2-opts" if network == "h2" else "http-opts"
-        opts = proxy.get(opts_key) if isinstance(proxy.get(opts_key), dict) else {}
-        raw_hosts = opts.get("host") or []
+        raw_http_opts = proxy.get(opts_key)
+        http_opts: dict[str, Any] = raw_http_opts if isinstance(raw_http_opts, dict) else {}
+        raw_hosts = http_opts.get("host") or []
         host = ",".join(str(h) for h in raw_hosts if str(h).strip()) if isinstance(raw_hosts, list) else str(raw_hosts)
-        raw_path = opts.get("path") or "/"
+        raw_path = http_opts.get("path") or "/"
         path = str(raw_path[0] if isinstance(raw_path, list) and raw_path else raw_path)
         return build_transport_config(network="http", path=path, host=host)
 
@@ -318,7 +366,7 @@ def _extract_proxies_yaml_slice(text: str) -> str | None:
 def parse_clash_yaml(text: str) -> list[ParsedNode]:
     """Parse a Clash/Mihomo YAML subscription document."""
     try:
-        import yaml  # type: ignore[import-untyped]
+        import yaml
     except ImportError as exc:
         raise RuntimeError(
             "PyYAML is required to parse Clash YAML subscriptions. Install PyYAML or run inside Docker."

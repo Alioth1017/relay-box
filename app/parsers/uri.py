@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 from urllib.parse import parse_qsl, unquote, urlsplit
 
@@ -162,6 +163,24 @@ def _parse_vless(line: str) -> ParsedNode:
     return ParsedNode(protocol="vless", remark=remark, outbound=outbound)
 
 
+_HY2_MPORT_RE = re.compile(r"^(\d+)-(\d+)$")
+
+
+def _parse_hy2_mport(raw: str) -> str:
+    """Validate single contiguous Hysteria2 mport range (start-end) and normalize to 'start:end'."""
+    match = _HY2_MPORT_RE.match(raw.strip())
+    if not match:
+        raise ValueError(f"Invalid hysteria2 mport range: {raw!r}")
+    start = int(match.group(1))
+    end = int(match.group(2))
+    if not (1024 <= start < end <= 65535):
+        raise ValueError(f"hysteria2 mport out of bounds (1024..65535): {raw!r}")
+    span = end - start + 1
+    if not (10 <= span <= 20000):
+        raise ValueError(f"hysteria2 mport span must be 10..20000 ports: {raw!r}")
+    return f"{start}:{end}"
+
+
 def _parse_hysteria2(line: str) -> ParsedNode:
     parsed = urlsplit(line)
     host, port = _extract_host_port(parsed)
@@ -198,6 +217,10 @@ def _parse_hysteria2(line: str) -> ParsedNode:
         outbound["up_mbps"] = up_mbps
     if down_mbps:
         outbound["down_mbps"] = down_mbps
+
+    mport_raw = _qs_first(qs, "mport")
+    if mport_raw:
+        outbound["server_ports"] = [_parse_hy2_mport(mport_raw)]
 
     return ParsedNode(protocol="hysteria2", remark=remark, outbound=outbound)
 

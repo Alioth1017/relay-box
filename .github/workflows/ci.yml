@@ -54,6 +54,9 @@ jobs:
             node --check "$f"
           done
 
+      - name: Run JavaScript unit tests
+        run: node --test tests/wg_import.test.mjs
+
       - name: Check i18n key parity
         run: |
           node - <<'JS'
@@ -108,3 +111,11 @@ jobs:
 
       - name: Run container E2E smoke test
         run: python3 tests/e2e_smoke.py --image relay-box:ci
+
+      - name: Install Playwright (pinned, CI-only)
+        run: |
+          python3 -m pip install --quiet playwright==1.50.0
+          python3 -m playwright install chromium --with-deps
+
+      - name: Run Playwright UI smoke test
+        run: python3 tests/ui_smoke.py --image relay-box:ci

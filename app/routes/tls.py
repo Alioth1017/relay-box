@@ -21,6 +21,7 @@ from app.acme_manager import (
     validate_issuable_domain,
 )
 from app.admin_helpers import mask_secret as _mask_secret
+from app.audit_log import record_audit_event
 from app.builder import write_secure_file
 from app.dns_providers import (
     get_dns_status_payload,
@@ -280,6 +281,12 @@ class TlsRoutesMixin(_RouteMixinBase):
         body = self._read_json_body()
         with self.state.mutation_guard():
             cfg = save_notifications_config(self.state.data_dir, body)
+            record_audit_event(
+                self.state.data_dir,
+                "notifications_save",
+                self._audit_actor(),
+                f"enabled={cfg['enabled']}",
+            )
             self._send_json(200, {"ok": True, "notifications": cfg})
 
     def _handle_test_notifications(self) -> None:

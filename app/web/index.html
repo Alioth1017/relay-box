@@ -378,7 +378,7 @@
             <div class="dashboard-col">
               <div class="panel">
                 <div class="panel-head">
-                  <h2 data-i18n="dashboard.doctor_title">6 项一键体检（Doctor）</h2>
+                  <h2 data-i18n="dashboard.doctor_title">7 项一键体检（Doctor）</h2>
                   <button type="button" id="btn-run-doctor" class="btn btn-secondary btn-sm" data-i18n="dashboard.doctor_run">执行体检</button>
                 </div>
                 <div id="doctor-results" class="doctor-list">
@@ -402,47 +402,7 @@
                   <span id="topo-tun-badge" class="badge badge-ok mono topo-tun-badge" hidden></span>
                 </div>
                 <div class="topology-wrap">
-                  <svg class="topology-svg" viewBox="0 0 360 190" role="img" aria-label="Relay topology">
-                    <defs>
-                      <linearGradient id="topo-hub-grad" x1="0" y1="0" x2="1" y2="1">
-                        <stop offset="0%" class="topo-stop-a"/>
-                        <stop offset="52%" class="topo-stop-b"/>
-                        <stop offset="100%" class="topo-stop-c"/>
-                      </linearGradient>
-                    </defs>
-                    <path class="topo-edge-accent" d="M 106 42 L 148 92"/>
-                    <path class="topo-edge-accent" d="M 106 144 L 148 98"/>
-                    <path class="topo-edge-accent" d="M 218 95 L 256 48"/>
-                    <path class="topo-edge" d="M 218 95 L 256 142"/>
-
-                    <g class="topo-node-group" data-topo-tab="export" role="button" tabindex="0">
-                      <rect class="topo-node" x="10" y="18" width="96" height="48" rx="8"/>
-                      <text class="topo-label" x="58" y="39" text-anchor="middle" data-i18n="topology.lan">局域网入口</text>
-                      <text class="topo-sub" id="topo-lan-port" x="58" y="55" text-anchor="middle">:20810+</text>
-                    </g>
-
-                    <g class="topo-node-group" data-topo-tab="export" role="button" tabindex="0">
-                      <rect class="topo-node" x="10" y="120" width="96" height="48" rx="8"/>
-                      <text class="topo-label" x="58" y="141" text-anchor="middle" data-i18n="topology.public">公网 Reality</text>
-                      <text class="topo-sub" id="topo-pub-port" x="58" y="157" text-anchor="middle">:20820</text>
-                    </g>
-
-                    <rect class="topo-hub" id="topo-hub" x="144" y="67" width="76" height="56" rx="10"/>
-                    <text class="topo-hub-text" x="182" y="92" text-anchor="middle">relay-box</text>
-                    <text class="topo-hub-text" id="topo-hub-state" x="182" y="109" text-anchor="middle" style="font-weight:500;font-size:10px;">--</text>
-
-                    <g class="topo-node-group" data-topo-tab="regions" role="button" tabindex="0">
-                      <rect class="topo-node" x="254" y="24" width="96" height="48" rx="8"/>
-                      <text class="topo-label" x="302" y="45" text-anchor="middle" data-i18n="topology.upstreams">上游节点</text>
-                      <text class="topo-sub" id="topo-regions" x="302" y="61" text-anchor="middle">0</text>
-                    </g>
-
-                    <g class="topo-node-group" data-topo-tab="tls" role="button" tabindex="0">
-                      <rect class="topo-node" x="254" y="118" width="96" height="48" rx="8"/>
-                      <text class="topo-label" x="302" y="139" text-anchor="middle" data-i18n="topology.sub">订阅服务</text>
-                      <text class="topo-sub" id="topo-sub-mode" x="302" y="155" text-anchor="middle">HTTP</text>
-                    </g>
-                  </svg>
+                  <svg id="topology-svg" class="topology-svg" viewBox="0 0 460 220" role="img" aria-label="Relay topology"></svg>
                 </div>
               </div>
             </div>
@@ -580,6 +540,12 @@
                     <option value="cn_direct" data-i18n="global.sub_rule_cn_direct">国内直连（CN Direct）</option>
                   </select>
                 </div>
+                <div class="field span-2">
+                  <label for="g-sub-custom-rules" data-i18n="global.sub_custom_rules_label">自定义客户端分流规则（结构化，最多 100 条）</label>
+                  <textarea id="g-sub-custom-rules" rows="4" class="mono" spellcheck="false" aria-describedby="sub-custom-rules-hint" placeholder="DOMAIN-SUFFIX,openai.com,PROXY&#10;DOMAIN-KEYWORD,corp,DIRECT&#10;DOMAIN,ads.example.com,REJECT&#10;IP-CIDR,192.168.50.0/24,DIRECT" data-i18n-placeholder="global.sub_custom_rules_placeholder"></textarea>
+                  <span id="sub-custom-rules-hint" class="hint" data-i18n="global.sub_custom_rules_hint">每行格式：TYPE,VALUE,POLICY（忽略空行与 # 注释）。TYPE 支持 DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / IP-CIDR；POLICY 支持 PROXY（RELAY）/ DIRECT / REJECT。</span>
+                  <div id="sub-custom-rules-error" class="callout callout-danger inline-val-error" role="alert" hidden></div>
+                </div>
                 <div class="field">
                   <label for="g-clash-api-port" data-i18n="global.clash_api_port">内部 clash_api 端口（回环）</label>
                   <input id="g-clash-api-port" type="number" min="0" max="65535" value="20891" class="mono">
@@ -607,6 +573,55 @@
                   <label for="g-hy2-masquerade" data-i18n="global.hy2_masquerade">伪装目标 URL（可选 HTTPS）</label>
                   <input id="g-hy2-masquerade" type="text" class="mono" placeholder="https://www.apple.com">
                 </div>
+                <div class="field span-2">
+                  <label class="checkbox-inline">
+                    <input id="g-hy2-mport-enabled" type="checkbox">
+                    <span data-i18n="global.hy2_mport_enabled">启用 Hysteria2 端口跳跃（mport，仅单一连续 UDP 区间）</span>
+                  </label>
+                </div>
+                <div class="field">
+                  <label for="g-hy2-mport-start" data-i18n="global.hy2_mport_start">跳跃起始端口</label>
+                  <input id="g-hy2-mport-start" type="number" min="1024" max="65535" value="20000" class="mono">
+                </div>
+                <div class="field">
+                  <label for="g-hy2-mport-end" data-i18n="global.hy2_mport_end">跳跃结束端口</label>
+                  <input id="g-hy2-mport-end" type="number" min="1024" max="65535" value="30000" class="mono">
+                </div>
+                <div class="field">
+                  <label for="g-hy2-hop-interval" data-i18n="global.hy2_hop_interval">跳跃间隔（秒）</label>
+                  <input id="g-hy2-hop-interval" type="number" min="10" max="3600" value="30" class="mono">
+                </div>
+                <div class="field span-2" id="hy2-mport-overlap-wrap" hidden>
+                  <div id="hy2-mport-overlap-warn" class="callout callout-warn" style="margin-bottom:0;" role="status"></div>
+                </div>
+                <details id="hy2-fw-details" class="advanced-box hy2-fw-details span-2">
+                  <summary data-i18n="global.hy2_fw_summary">宿主机防火墙端口重定向模板（IPv4 + IPv6 只读生成）</summary>
+                  <div class="hy2-fw-body">
+                    <div class="callout callout-warn" style="margin-bottom:0.65rem;">
+                      <strong data-i18n="global.hy2_fw_warn_title">切勿在 Docker Compose 中映射万级 UDP 端口段！</strong>
+                      <span data-i18n="global.hy2_fw_warn_body">请仅映射主 Hy2 UDP 端口，然后在 Linux 宿主机使用以下 NAT REDIRECT 规则。若使用 Docker bridge 网络且未配置 userland-proxy: false，PREROUTING 规则需结合 host 网络或确认流量路径。</span>
+                    </div>
+                    <div class="field" style="max-width:260px;">
+                      <label for="hy2-fw-iface" data-i18n="global.hy2_fw_iface">外网网卡名称（NIC）</label>
+                      <input id="hy2-fw-iface" type="text" class="mono" value="eth0" placeholder="eth0" maxlength="15">
+                      <span id="hy2-fw-iface-error" class="hint hy2-fw-error" role="alert" hidden></span>
+                    </div>
+                    <div class="hy2-fw-block">
+                      <div class="hy2-fw-block-head">
+                        <strong class="mono">iptables / ip6tables (IPv4 + IPv6)</strong>
+                        <button type="button" id="btn-copy-hy2-iptables" class="btn btn-secondary btn-sm" data-i18n="export.copy">复制</button>
+                      </div>
+                      <pre id="hy2-fw-iptables" class="hy2-fw-pre mono" tabindex="0"></pre>
+                    </div>
+                    <div class="hy2-fw-block">
+                      <div class="hy2-fw-block-head">
+                        <strong class="mono">nftables (inet · IPv4 + IPv6)</strong>
+                        <button type="button" id="btn-copy-hy2-nftables" class="btn btn-secondary btn-sm" data-i18n="export.copy">复制</button>
+                      </div>
+                      <pre id="hy2-fw-nftables" class="hy2-fw-pre mono" tabindex="0"></pre>
+                    </div>
+                  </div>
+                </details>
                 <div class="field span-2">
                   <label class="checkbox-inline">
                     <input id="g-ws-enabled" type="checkbox">
@@ -1003,7 +1018,10 @@
             <div class="panel-disclosure-body">
               <div class="adv-sub-head">
                 <p class="muted" style="margin:0;" data-i18n="exit.subtitle">配置静态住宅 SOCKS5 / HTTP 落地节点后，可在「地区与订阅」中为任意地区绑定第二跳 detour；禁止指向回环/元数据地址。</p>
-                <button type="button" id="btn-add-exit-node" class="btn btn-secondary btn-sm" data-i18n="exit.add_btn">+ 新增落地节点</button>
+                <div class="head-actions">
+                  <button type="button" id="btn-import-wg" class="btn btn-secondary btn-sm" data-i18n="wg_import.btn">+ 导入 WireGuard .conf</button>
+                  <button type="button" id="btn-add-exit-node" class="btn btn-secondary btn-sm" data-i18n="exit.add_btn">+ 新增落地节点</button>
+                </div>
               </div>
               <div id="exit-nodes-list" class="adv-item-list"></div>
             </div>
@@ -1071,7 +1089,23 @@
                 <div class="notify-ch-card">
                   <label class="checkbox-inline notify-ch-head"><input id="notify-ch-telegram-enabled" type="checkbox"><strong>Telegram Bot</strong></label>
                   <div class="field"><label for="notify-ch-telegram-token" data-i18n="notify.tg_token">Bot Token</label><input id="notify-ch-telegram-token" type="password" class="mono" autocomplete="off" data-i18n-placeholder="tls.keep_existing" placeholder="留空则保持原有值"></div>
-                  <div class="field" style="margin-bottom:0;"><label for="notify-ch-telegram-chat-id" data-i18n="notify.tg_chat_id">Chat ID</label><input id="notify-ch-telegram-chat-id" type="text" class="mono" autocomplete="off" placeholder="123456789"></div>
+                  <div class="field"><label for="notify-ch-telegram-chat-id" data-i18n="notify.tg_chat_id">Chat ID</label><input id="notify-ch-telegram-chat-id" type="text" class="mono" autocomplete="off" placeholder="123456789"></div>
+                  <div class="notify-tg-ops-divider">
+                    <label class="checkbox-inline notify-ch-head"><input id="notify-tg-bot-ops-enabled" type="checkbox"><strong data-i18n="notify.tg_bot_ops_enabled">启用 Bot 双向运维指令</strong></label>
+                    <div class="field">
+                      <label for="notify-tg-allowed-chat-ids" data-i18n="notify.tg_allowed_chat_ids">允许的私聊数字 ID（逗号分隔）</label>
+                      <input id="notify-tg-allowed-chat-ids" type="text" class="mono" autocomplete="off" placeholder="123456789, 987654321">
+                    </div>
+                    <div class="field">
+                      <label for="notify-tg-bot-ops-token" data-i18n="notify.tg_bot_ops_token">独立轮询 Bot Token（可选）</label>
+                      <input id="notify-tg-bot-ops-token" type="password" class="mono" autocomplete="off" data-i18n-placeholder="notify.tg_bot_ops_token_placeholder" placeholder="留空则复用上方 Bot Token">
+                      <label class="checkbox-inline" style="margin-top:0.35rem;">
+                        <input id="notify-tg-clear-bot-ops-token" type="checkbox">
+                        <span data-i18n="notify.tg_clear_bot_ops_token">清除已保存的独立轮询 Token</span>
+                      </label>
+                    </div>
+                    <p class="hint" style="margin:0;" data-i18n="notify.tg_bot_ops_hint">仅限私聊白名单：/status、/doctor、/usage、/sync、/help（纯文本脱敏输出，多节点联邦建议配置独立 Token）。</p>
+                  </div>
                 </div>
                 <div class="notify-ch-card">
                   <label class="checkbox-inline notify-ch-head"><input id="notify-ch-bark-enabled" type="checkbox"><strong>Bark</strong></label>
@@ -1680,6 +1714,33 @@
         <button type="button" id="btn-fed-peer-test" class="btn btn-secondary" data-i18n="fed.peer_test">测试连通性</button>
         <button type="button" id="btn-fed-peer-cancel" class="btn btn-secondary" data-i18n="confirm.cancel">取消</button>
         <button type="submit" id="btn-fed-peer-submit" class="btn btn-primary" data-i18n="fed.peer_save_btn">保存节点</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Modal: Import WireGuard .conf -->
+  <dialog id="wg-import-dialog" closedby="any" aria-labelledby="wg-import-title" class="modal-dialog modal-md">
+    <div class="modal-head">
+      <h1 id="wg-import-title" data-i18n="wg_import.dialog_title">导入 WireGuard .conf</h1>
+      <form method="dialog">
+        <button type="submit" value="close" class="icon-btn" aria-label="关闭" data-i18n-aria-label="confirm.cancel">✕</button>
+      </form>
+    </div>
+    <form id="wg-import-form" class="modal-body" novalidate>
+      <p class="muted" style="margin:0 0 0.7rem;" data-i18n="wg_import.subtitle">纯浏览器本地解析（≤16 KiB / 200 行），导入或关闭弹窗后立即清空粘贴内容。</p>
+      <div class="field">
+        <label for="wg-import-file" data-i18n="wg_import.file_label">选择 .conf 文件（可选）</label>
+        <input id="wg-import-file" type="file" accept=".conf,.ini,.txt">
+      </div>
+      <div class="field">
+        <label for="wg-import-text" data-i18n="wg_import.text_label">或直接粘贴 WireGuard 配置</label>
+        <textarea id="wg-import-text" rows="8" class="mono" spellcheck="false" autocomplete="off" placeholder="[Interface]&#10;PrivateKey = ...&#10;Address = 172.16.0.2/32&#10;&#10;[Peer]&#10;PublicKey = ...&#10;Endpoint = engage.cloudflareclient.com:2408"></textarea>
+      </div>
+      <div id="wg-import-warnings" class="callout callout-warn" role="status" hidden></div>
+      <div id="wg-import-error" class="callout callout-danger" role="alert" hidden></div>
+      <div class="modal-actions">
+        <button type="button" id="btn-wg-import-cancel" class="btn btn-secondary" data-i18n="confirm.cancel">取消</button>
+        <button type="submit" id="btn-wg-import-submit" class="btn btn-primary" data-i18n="wg_import.submit_btn">解析并导入</button>
       </div>
     </form>
   </dialog>

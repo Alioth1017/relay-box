@@ -28,7 +28,7 @@ from xml.parsers import expat
 
 from app.builder import write_secure_file
 from app.notifier import validate_webhook_url
-from app.settings import format_url_host, get_admin_port, redact_sensitive_text
+from app.settings import format_url_host, get_admin_port, redact_sensitive_text, validate_telegram_bot_token
 
 BACKUP_SYNC_FILENAME = "backup_sync.json"
 MAX_BACKUP_ENVELOPE_BYTES = 10 * 1024 * 1024  # 10 MiB
@@ -460,6 +460,7 @@ def _validate_backup_url(
     url: str,
     *,
     allow_private: bool | None = None,
+    allow_loopback: bool = False,
     data_dir: Path | None = None,
     _allow_loopback_for_test: bool = False,
 ) -> str:
@@ -471,7 +472,8 @@ def _validate_backup_url(
     parsed = urlsplit(val)
     scheme = parsed.scheme.lower()
     eff_private = _allow_private_backup() if allow_private is None else bool(allow_private)
-    if scheme != "https" and not (scheme == "http" and (eff_private or _allow_loopback_for_test)):
+    eff_loopback = bool(allow_loopback or _allow_loopback_for_test)
+    if scheme != "https" and not (scheme == "http" and (eff_private or eff_loopback)):
         raise ValueError("Backup URL must use https:// (or http:// only for private targets with ALLOW_PRIVATE_BACKUP=true)")
     if parsed.username or parsed.password:
         raise ValueError("Backup URL must not embed userinfo credentials")
@@ -480,7 +482,7 @@ def _validate_backup_url(
         raise ValueError("Backup URL is missing a hostname")
     if host in _METADATA_HOSTS:
         raise ValueError(f"Blocked backup target metadata host: {host!r}")
-    if (host == "localhost" or host.endswith(".localhost")) and not _allow_loopback_for_test:
+    if (host == "localhost" or host.endswith(".localhost")) and not eff_loopback:
         raise ValueError("Blocked backup target: localhost")
     try:
         port = parsed.port
@@ -501,10 +503,10 @@ def _validate_backup_url(
         _validate_backup_ip(
             ip_obj,
             allow_private=eff_private,
-            allow_loopback_for_test=_allow_loopback_for_test,
+            allow_loopback_for_test=eff_loopback,
         )
         if scheme == "http" and not _is_private_or_cgnat_ip(ip_obj) and not (
-            _allow_loopback_for_test and _normalize_ip(ip_obj).is_loopback
+            eff_loopback and _normalize_ip(ip_obj).is_loopback
         ):
             raise ValueError("Unencrypted http:// is not allowed for public backup targets")
     return val
@@ -618,6 +620,8 @@ def save_backup_sync_config(data_dir: Path, payload: Any) -> dict[str, Any]:
     raw_tg = payload.get("telegram")
     tg_in: dict[str, Any] = raw_tg if isinstance(raw_tg, dict) else {}
     tg_tok = _keep_secret(tg_in.get("bot_token"), cur["telegram"]["bot_token"])
+    if tg_tok:
+        tg_tok = validate_telegram_bot_token(tg_tok)
     raw_tg_cid = str(tg_in.get("chat_id") if "chat_id" in tg_in else cur["telegram"]["chat_id"])
     if any(ch in raw_tg_cid for ch in ("\r", "\n", "\x00")):
         raise ValueError("telegram.chat_id must not contain CR/LF or NUL characters")
@@ -697,6 +701,7 @@ def _pinned_http_request(
     timeout: float = _TIMEOUT_SEC,
     max_bytes: int = MAX_BACKUP_ENVELOPE_BYTES,
     allow_private: bool | None = None,
+    allow_loopback: bool = False,
     data_dir: Path | None = None,
     _allow_loopback_for_test: bool = False,
 ) -> tuple[int, dict[str, str], bytes]:
@@ -705,9 +710,11 @@ def _pinned_http_request(
     if eff_method not in _ALLOWED_HTTP_METHODS:
         raise ValueError(f"Unsupported HTTP method: {eff_method!r}")
     eff_private = _allow_private_backup() if allow_private is None else bool(allow_private)
+    eff_loopback = bool(allow_loopback or _allow_loopback_for_test)
     clean_url = _validate_backup_url(
         url,
         allow_private=eff_private,
+        allow_loopback=allow_loopback,
         data_dir=data_dir,
         _allow_loopback_for_test=_allow_loopback_for_test,
     )
@@ -748,10 +755,10 @@ def _pinned_http_request(
         _validate_backup_ip(
             ip_obj,
             allow_private=eff_private,
-            allow_loopback_for_test=_allow_loopback_for_test,
+            allow_loopback_for_test=eff_loopback,
         )
         if scheme == "http" and not _is_private_or_cgnat_ip(ip_obj) and not (
-            _allow_loopback_for_test and _normalize_ip(ip_obj).is_loopback
+            eff_loopback and _normalize_ip(ip_obj).is_loopback
         ):
             raise ValueError(f"Unencrypted http:// is not allowed for public IP {ip_obj}")
 
@@ -769,7 +776,7 @@ def _pinned_http_request(
     if has_creds and scheme == "http":
         for ip_obj in resolved_ips:
             if not _is_private_or_cgnat_ip(ip_obj) and not (
-                _allow_loopback_for_test and _normalize_ip(ip_obj).is_loopback
+                eff_loopback and _normalize_ip(ip_obj).is_loopback
             ):
                 raise ValueError("Refusing to send credentials over unencrypted public http://")
 
@@ -821,6 +828,34 @@ def _pinned_http_request(
                 raw_sock.close()
             except OSError:
                 pass
+
+
+def pinned_http_request(
+    method: str,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    body: bytes | None = None,
+    timeout: float = _TIMEOUT_SEC,
+    max_bytes: int = MAX_BACKUP_ENVELOPE_BYTES,
+    allow_private: bool | None = None,
+    allow_loopback: bool = False,
+    data_dir: Path | None = None,
+    _allow_loopback_for_test: bool = False,
+) -> tuple[int, dict[str, str], bytes]:
+    """Send an IP-pinned, zero-redirect, strictly bounded HTTP(S) request."""
+    return _pinned_http_request(
+        method,
+        url,
+        headers=headers,
+        body=body,
+        timeout=timeout,
+        max_bytes=max_bytes,
+        allow_private=allow_private,
+        allow_loopback=allow_loopback,
+        data_dir=data_dir,
+        _allow_loopback_for_test=_allow_loopback_for_test,
+    )
 
 
 def _canonical_s3_query_string(query_params: dict[str, str] | list[tuple[str, str]]) -> str:
@@ -1445,7 +1480,8 @@ def push_encrypted_backup(data_dir: Path, snapshot_obj: dict[str, Any]) -> dict[
             )
             _http_send(url, encrypted, hdrs, method="PUT", data_dir=data_dir)
         else:
-            tg_url = f"https://api.telegram.org/bot{cfg['telegram']['bot_token']}/sendDocument"
+            tg_tok = validate_telegram_bot_token(cfg["telegram"]["bot_token"])
+            tg_url = f"https://api.telegram.org/bot{tg_tok}/sendDocument"
             body, ctype = _build_multipart_telegram(cfg["telegram"]["chat_id"], filename, encrypted)
             _http_send(tg_url, body, {"Content-Type": ctype}, method="POST", data_dir=data_dir)
 
@@ -1456,6 +1492,9 @@ def push_encrypted_backup(data_dir: Path, snapshot_obj: dict[str, Any]) -> dict[
         return {"ok": True, "target": target, "filename": filename, "bytes": len(encrypted)}
     except Exception as exc:
         err = redact_sensitive_text(str(exc))
+        raw_tg_tok = str(cfg.get("telegram", {}).get("bot_token") or "")
+        if raw_tg_tok:
+            err = err.replace(raw_tg_tok, "<redacted>")
         cfg["last_backup_at"] = _iso_utc_now()
         cfg["last_backup_ok"] = False
         cfg["last_backup_error"] = err

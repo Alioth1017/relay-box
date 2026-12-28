@@ -720,7 +720,8 @@ def make_handler(
                 up_b, down_b = usage_cache.get(str(portal_meta["sub_id"]))
                 scheme = "https" if isinstance(self.connection, ssl.SSLSocket) else "http"
                 cfg_domain = str(portal_meta.get("domain") or "").strip()
-                cfg_port = int(portal_meta.get("sub_port") or 0)
+                raw_cfg_port = portal_meta.get("sub_port")
+                cfg_port = int(str(raw_cfg_port)) if raw_cfg_port else 0
                 if cfg_domain:
                     url_host = format_url_host(cfg_domain)
                     if cfg_port and not (
@@ -730,7 +731,8 @@ def make_handler(
                     else:
                         base_sub_url = f"{scheme}://{url_host}/sub/{portal_meta['token']}"
                 else:
-                    listen_port = int(self.server.server_address[1])
+                    srv_addr = self.server.server_address
+                    listen_port = int(srv_addr[1]) if isinstance(srv_addr, tuple) else 0
                     base_sub_url = f"{scheme}://127.0.0.1:{listen_port}/sub/{portal_meta['token']}"
                 html_bytes = render_portal_html(
                     name=str(portal_meta["name"]),
@@ -738,7 +740,7 @@ def make_handler(
                     disabled_reason=str(portal_meta["disabled_reason"]),
                     upload_bytes=up_b,
                     download_bytes=down_b,
-                    limit_bytes=int(portal_meta["limit_bytes"]),
+                    limit_bytes=int(str(portal_meta["limit_bytes"])),
                     expires_at=str(portal_meta["expires_at"]),
                     base_sub_url=base_sub_url,
                     lang=q_lang,

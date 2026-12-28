@@ -22,6 +22,7 @@ from app.settings import (
     curl_escape,
     get_admin_enabled,
     get_admin_port,
+    get_data_dir,
     redact_sensitive_text,
     validate_proxy_url,
 )
@@ -63,10 +64,26 @@ SENSITIVE_DATA_FILES = {
     "sub_surge.conf",
     "sub_loon.conf",
     "share_links.txt",
+    "tg_bot_offset.json",
     "tls_state.json",
     "totp.json",
 }
 SENSITIVE_DATA_DIRS = {"certs", "acme", "cache", "federation", "history", "subs", ".runtime"}
+
+
+def _get_blocked_clash_api_port() -> int | None:
+    """Dynamically read clash_api_port from settings.json (falling back to default 20891)."""
+    settings_path = get_data_dir() / "settings.json"
+    if settings_path.is_file():
+        try:
+            raw = json.loads(settings_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and "clash_api_port" in raw:
+                cp = raw.get("clash_api_port")
+                if isinstance(cp, int) and not isinstance(cp, bool):
+                    return cp if 1 <= cp <= 65535 else None
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+    return 20891
 
 
 def _check_resolved_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address, port: int) -> bool:
@@ -82,7 +99,8 @@ def _check_resolved_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address, po
     if norm_ip.is_loopback:
         if get_admin_enabled() and port == get_admin_port():
             raise ValueError("Blocked request targeting local Admin Console port")
-        if port == 20891:
+        clash_port = _get_blocked_clash_api_port()
+        if clash_port is not None and port == clash_port:
             raise ValueError("Blocked request targeting local clash_api port")
     return bool(norm_ip.is_loopback)
 
@@ -160,6 +178,8 @@ def _read_local_sub_file(file_path: Path, *, allowed_file_root: Path | None) -> 
         if not resolved.is_relative_to(root_resolved):
             raise ValueError(f"Local subscription path must stay within {root_resolved}")
         rel = resolved.relative_to(root_resolved)
+        if any(part.startswith(".") for part in rel.parts):
+            raise ValueError(f"Refusing to read hidden/dotfile as subscription: {rel}")
         if rel.parts and (rel.parts[0] in SENSITIVE_DATA_DIRS or resolved.name in SENSITIVE_DATA_FILES):
             raise ValueError(f"Refusing to read sensitive file as subscription: {rel}")
 

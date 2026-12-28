@@ -199,6 +199,7 @@ class TelemetryRoutesMixin(_RouteMixinBase):
         )
 
     def _handle_failover_check(self) -> None:
+        self._drain_optional_body()
         if self.state.is_setup_mode():
             raise ValueError(
                 self._msg(

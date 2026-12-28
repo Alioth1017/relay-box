@@ -61,7 +61,7 @@ class LogTee:
     def __init__(self, log_path: Path | None = None) -> None:
         self.log_path = log_path if log_path is not None else get_log_file()
         self._lock = threading.Lock()
-        self._fh = None
+        self._fh: Any = None
         self._size = 0
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -742,6 +742,32 @@ def main() -> int:
             if stop_event.wait(timeout=sleep_sec):
                 return
 
+    def _tg_bot_loop() -> None:
+        from app.tg_bot import start_tg_bot_loop
+
+        def _sync_cb() -> str:
+            with state_lock:
+                if state["setup_mode"]:
+                    return "Sync skipped: relay is in setup mode."
+            _run_sync_and_maybe_reload()
+            with state_lock:
+                ok = state.get("last_sync_ok")
+                err = str(state.get("last_sync_error") or "")
+                fallbacks = list(state.get("cache_fallback_tags") or [])
+            if ok:
+                if fallbacks:
+                    return f"Sync OK (cache fallback: {', '.join(fallbacks)})"
+                return "Sync OK."
+            return f"Sync failed: {err}" if err else "Sync failed."
+
+        start_tg_bot_loop(
+            data_dir,
+            stop_event,
+            _sync_cb,
+            sing_box_bin=sing_box_bin,
+            log_fn=logger.write,
+        )
+
     if admin_enabled:
         admin_server_proc.start()
     if not state["setup_mode"]:
@@ -761,6 +787,8 @@ def main() -> int:
     backup_sync_thread.start()
     federation_thread = threading.Thread(target=_federation_loop, name="federation-loop", daemon=True)
     federation_thread.start()
+    tg_bot_thread = threading.Thread(target=_tg_bot_loop, name="tg-bot-loop", daemon=True)
+    tg_bot_thread.start()
 
     try:
         while not stop_event.is_set():

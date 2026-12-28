@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import concurrent.futures
 import contextlib
 import copy
@@ -21,12 +20,11 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urlencode
 
 from app.fetcher import fetch_region_nodes, fetch_text
 from app.parsers import parse_subscription
 from app.parsers.models import ParsedNode
-from app.settings import TAG_RE, format_url_host, load_settings
+from app.settings import TAG_RE, load_settings
 from app.sub_exporter import (
     CN_DIRECT_SUFFIXES as _CN_DIRECT_SUFFIXES,
 )
@@ -331,11 +329,11 @@ def load_or_create_auth(auth_path: Path) -> list[dict[str, str]]:
     for idx, entry in enumerate(users):
         if not isinstance(entry, dict):
             raise ValueError(f"{auth_path} users[{idx}] must be an object")
-        username = entry.get("username")
-        password = entry.get("password")
-        if not isinstance(username, str) or not username or not isinstance(password, str) or not password:
+        raw_username = entry.get("username")
+        raw_password = entry.get("password")
+        if not isinstance(raw_username, str) or not raw_username or not isinstance(raw_password, str) or not raw_password:
             raise ValueError(f"{auth_path} users[{idx}] must have non-empty string 'username' and 'password'")
-        validated.append({"username": username, "password": password})
+        validated.append({"username": raw_username, "password": raw_password})
     return validated
 
 
@@ -811,9 +809,12 @@ def build_config(
 
     public_users_map = public_cfg["users"]
     assert isinstance(public_users_map, dict)
-    public_hy2_map = public_cfg.get("hy2_users") if isinstance(public_cfg.get("hy2_users"), dict) else {}
-    public_anytls_map = public_cfg.get("anytls_users") if isinstance(public_cfg.get("anytls_users"), dict) else {}
-    public_tuic_map = public_cfg.get("tuic_users") if isinstance(public_cfg.get("tuic_users"), dict) else {}
+    raw_hy2_map = public_cfg.get("hy2_users")
+    public_hy2_map: dict[str, Any] = raw_hy2_map if isinstance(raw_hy2_map, dict) else {}
+    raw_anytls_map = public_cfg.get("anytls_users")
+    public_anytls_map: dict[str, Any] = raw_anytls_map if isinstance(raw_anytls_map, dict) else {}
+    raw_tuic_map = public_cfg.get("tuic_users")
+    public_tuic_map: dict[str, Any] = raw_tuic_map if isinstance(raw_tuic_map, dict) else {}
     public_sni = str(public_cfg["sni"])
 
     vless_users: list[dict[str, str]] = [
@@ -867,10 +868,14 @@ def build_config(
         if not isinstance(sub, dict) or not sub.get("enabled", True):
             continue
         sub_id = str(sub.get("id") or "")
-        sub_users = sub.get("users") if isinstance(sub.get("users"), dict) else {}
-        sub_hy2 = sub.get("hy2_users") if isinstance(sub.get("hy2_users"), dict) else {}
-        sub_anytls = sub.get("anytls_users") if isinstance(sub.get("anytls_users"), dict) else {}
-        sub_tuic = sub.get("tuic_users") if isinstance(sub.get("tuic_users"), dict) else {}
+        raw_sub_users = sub.get("users")
+        sub_users: dict[str, Any] = raw_sub_users if isinstance(raw_sub_users, dict) else {}
+        raw_sub_hy2 = sub.get("hy2_users")
+        sub_hy2: dict[str, Any] = raw_sub_hy2 if isinstance(raw_sub_hy2, dict) else {}
+        raw_sub_anytls = sub.get("anytls_users")
+        sub_anytls: dict[str, Any] = raw_sub_anytls if isinstance(raw_sub_anytls, dict) else {}
+        raw_sub_tuic = sub.get("tuic_users")
+        sub_tuic: dict[str, Any] = raw_sub_tuic if isinstance(raw_sub_tuic, dict) else {}
         if not sub_id:
             continue
         targets: list[str] = []
@@ -1236,54 +1241,6 @@ def build_config(
     return cfg_doc
 
 
-def generate_subscription_files(
-    data_dir: Path,
-    public_cfg: dict[str, Any],
-    regions: list[dict[str, Any]],
-    settings: dict[str, Any],
-    user_order: list[str],
-) -> tuple[Path, Path]:
-    """Write v2rayN VLESS-Reality share links and Base64 subscription file."""
-    domain = str(public_cfg["domain"])
-    port = int(public_cfg["vless_port"])
-    sni = str(public_cfg["sni"])
-    pbk = str(public_cfg["public_key"])
-    sid = str(public_cfg["short_id"])
-    users_map = public_cfg["users"]
-    assert isinstance(users_map, dict)
-
-    remark_map = {"auto": str(settings["lan_auto_remark"])}
-    for region in regions:
-        remark_map[str(region["tag"])] = str(region["remark"])
-
-    query = urlencode(
-        {
-            "encryption": "none",
-            "flow": "xtls-rprx-vision",
-            "security": "reality",
-            "sni": sni,
-            "fp": "chrome",
-            "pbk": pbk,
-            "sid": sid,
-            "type": "tcp",
-        }
-    )
-
-    url_host = format_url_host(domain)
-    links = [
-        f"vless://{users_map[name]}@{url_host}:{port}?{query}#{quote(remark_map[name])}"
-        for name in user_order
-    ]
-    plain_text = "\n".join(links) + "\n"
-    b64_text = base64.b64encode(plain_text.encode("utf-8")).decode("ascii") + "\n"
-
-    sub_path = data_dir / "sub.txt"
-    share_links_path = data_dir / "share_links.txt"
-    write_secure_file(share_links_path, plain_text)
-    write_secure_file(sub_path, b64_text)
-    return sub_path, share_links_path
-
-
 def _parse_dns_server_entry(raw_url: str, tag: str) -> dict[str, Any]:
     """Convert a validated https://, tls://, or udp:// DNS URL into a sing-box 1.14 DNS server entry."""
     import ipaddress
@@ -1393,6 +1350,30 @@ def build_local_export_nodes(
     hy2_enabled = bool(settings.get("public_hy2_enabled", False))
     hy2_map = hy2_users_override if hy2_users_override is not None else (public_cfg.get("hy2_users") or {})
     hy2_port = int(settings.get("public_hy2_port", 20821))
+    hy2_mport: tuple[int, int, int] | None = None
+    if hy2_enabled and settings.get("public_hy2_mport_enabled") is True:
+        raw_start = settings.get("public_hy2_mport_start", 20000)
+        raw_end = settings.get("public_hy2_mport_end", 30000)
+        raw_interval = settings.get("public_hy2_hop_interval", 30)
+        if isinstance(raw_start, bool) or isinstance(raw_end, bool) or isinstance(raw_interval, bool):
+            raise ValueError("Hysteria2 mport parameters must be integers")
+        mport_start = int(raw_start)
+        mport_end = int(raw_end)
+        hop_interval = int(raw_interval)
+        if not (1024 <= mport_start < mport_end <= 65535):
+            raise ValueError(
+                f"Invalid Hysteria2 mport range: {mport_start}-{mport_end} (must satisfy 1024 <= start < end <= 65535)"
+            )
+        span = mport_end - mport_start + 1
+        if not (10 <= span <= 20000):
+            raise ValueError(
+                f"Invalid Hysteria2 mport span: {span} (must be between 10 and 20000 ports)"
+            )
+        if not (10 <= hop_interval <= 3600):
+            raise ValueError(
+                f"Invalid Hysteria2 hop_interval: {hop_interval} (must be between 10 and 3600 seconds)"
+            )
+        hy2_mport = (mport_start, mport_end, hop_interval)
     anytls_enabled = bool(settings.get("public_anytls_enabled", False))
     anytls_map = anytls_users_override if anytls_users_override is not None else (public_cfg.get("anytls_users") or {})
     anytls_port = int(settings.get("public_anytls_port", 20823))
@@ -1445,21 +1426,26 @@ def build_local_export_nodes(
             )
         )
         if hy2_enabled and isinstance(hy2_map, dict) and hy2_map.get(name):
+            hy2_outbound: dict[str, Any] = {
+                "type": "hysteria2",
+                "server": domain,
+                "server_port": hy2_port,
+                "password": str(hy2_map[name]),
+                "tls": {
+                    "enabled": True,
+                    "server_name": domain,
+                    "alpn": ["h3"],
+                },
+            }
+            if hy2_mport is not None:
+                mport_start, mport_end, hop_interval = hy2_mport
+                hy2_outbound["server_ports"] = [f"{mport_start}:{mport_end}"]
+                hy2_outbound["hop_interval"] = f"{hop_interval}s"
             nodes.append(
                 ParsedNode(
                     protocol="hysteria2",
                     remark=f"{display_name} [Hy2]",
-                    outbound={
-                        "type": "hysteria2",
-                        "server": domain,
-                        "server_port": hy2_port,
-                        "password": str(hy2_map[name]),
-                        "tls": {
-                            "enabled": True,
-                            "server_name": domain,
-                            "alpn": ["h3"],
-                        },
-                    },
+                    outbound=hy2_outbound,
                 )
             )
         if ws_enabled:
@@ -1542,6 +1528,7 @@ def build_clash_yaml_subscription(
     anytls_users_override: dict[str, str] | None = None,
     tuic_users_override: dict[str, str] | None = None,
     rule_template: str | None = None,
+    custom_rules: list[dict[str, Any]] | None = None,
 ) -> str:
     """Build a Clash / Mihomo YAML subscription profile for relay nodes."""
     nodes = build_local_export_nodes(
@@ -1555,7 +1542,8 @@ def build_clash_yaml_subscription(
         tuic_users_override=tuic_users_override,
     )
     tpl = (rule_template or str(settings.get("sub_rule_template") or "minimal")).strip().lower()
-    return build_clash_yaml_from_nodes(nodes, rule_template=tpl)
+    rules = custom_rules if custom_rules is not None else (settings.get("sub_custom_rules") or [])
+    return build_clash_yaml_from_nodes(nodes, rule_template=tpl, custom_rules=rules)
 
 
 def build_singbox_json_subscription(
@@ -1569,6 +1557,7 @@ def build_singbox_json_subscription(
     anytls_users_override: dict[str, str] | None = None,
     tuic_users_override: dict[str, str] | None = None,
     rule_template: str | None = None,
+    custom_rules: list[dict[str, Any]] | None = None,
 ) -> str:
     """Build a sing-box 1.14 client JSON subscription profile for relay nodes."""
     nodes = build_local_export_nodes(
@@ -1582,7 +1571,8 @@ def build_singbox_json_subscription(
         tuic_users_override=tuic_users_override,
     )
     tpl = (rule_template or str(settings.get("sub_rule_template") or "minimal")).strip().lower()
-    return build_singbox_json_from_nodes(nodes, rule_template=tpl)
+    rules = custom_rules if custom_rules is not None else (settings.get("sub_custom_rules") or [])
+    return build_singbox_json_from_nodes(nodes, rule_template=tpl, custom_rules=rules)
 
 
 def build_surge_subscription(
@@ -1596,6 +1586,7 @@ def build_surge_subscription(
     anytls_users_override: dict[str, str] | None = None,
     tuic_users_override: dict[str, str] | None = None,
     rule_template: str | None = None,
+    custom_rules: list[dict[str, Any]] | None = None,
 ) -> str:
     """Build a Surge 5+ INI subscription profile (supports native Hysteria2 and TUIC v5)."""
     nodes = build_local_export_nodes(
@@ -1609,7 +1600,8 @@ def build_surge_subscription(
         tuic_users_override=tuic_users_override,
     )
     tpl = (rule_template or str(settings.get("sub_rule_template") or "minimal")).strip().lower()
-    return build_surge_from_nodes(nodes, rule_template=tpl)
+    rules = custom_rules if custom_rules is not None else (settings.get("sub_custom_rules") or [])
+    return build_surge_from_nodes(nodes, rule_template=tpl, custom_rules=rules)
 
 
 def build_loon_subscription(
@@ -1623,6 +1615,7 @@ def build_loon_subscription(
     anytls_users_override: dict[str, str] | None = None,
     tuic_users_override: dict[str, str] | None = None,
     rule_template: str | None = None,
+    custom_rules: list[dict[str, Any]] | None = None,
 ) -> str:
     """Build a Loon INI subscription profile (supports VLESS-Reality, Hysteria2, VLESS+WS, and TUIC v5)."""
     nodes = build_local_export_nodes(
@@ -1636,7 +1629,8 @@ def build_loon_subscription(
         tuic_users_override=tuic_users_override,
     )
     tpl = (rule_template or str(settings.get("sub_rule_template") or "minimal")).strip().lower()
-    return build_loon_from_nodes(nodes, rule_template=tpl)
+    rules = custom_rules if custom_rules is not None else (settings.get("sub_custom_rules") or [])
+    return build_loon_from_nodes(nodes, rule_template=tpl, custom_rules=rules)
 
 
 def write_subscription_bundle(
@@ -1650,6 +1644,7 @@ def write_subscription_bundle(
     hy2_users_override: dict[str, str] | None = None,
     anytls_users_override: dict[str, str] | None = None,
     tuic_users_override: dict[str, str] | None = None,
+    custom_rules: list[dict[str, Any]] | None = None,
 ) -> tuple[Path, Path, Path, Path]:
     """Write v2rayN, share_links, Clash YAML, sing-box JSON, Surge, and Loon subscription files."""
     nodes = build_local_export_nodes(
@@ -1663,7 +1658,10 @@ def write_subscription_bundle(
         tuic_users_override=tuic_users_override,
     )
     tpl = str(settings.get("sub_rule_template") or "minimal").strip().lower()
-    return write_subscription_bundle_from_nodes(target_dir, nodes, rule_template=tpl)
+    rules = custom_rules if custom_rules is not None else (settings.get("sub_custom_rules") or [])
+    return write_subscription_bundle_from_nodes(
+        target_dir, nodes, rule_template=tpl, custom_rules=rules
+    )
 
 
 def _stat_sig(path: Path) -> tuple[int, int, int] | None:
@@ -1864,7 +1862,12 @@ def sync_once(
         )
         changed = validate_and_write_config(config, config_path, sing_box_bin)
         sub_path, share_links_path, sub_clash_path, sub_singbox_path = write_subscription_bundle(
-            data_dir, public_cfg, regions, settings, include_auto=True
+            data_dir,
+            public_cfg,
+            regions,
+            settings,
+            include_auto=True,
+            custom_rules=settings.get("sub_custom_rules") or [],
         )
 
         # Render custom downstream subscriptions and prune disabled/orphan directories.
@@ -1901,6 +1904,7 @@ def sync_once(
                 hy2_users_override=sub.get("hy2_users") if isinstance(sub.get("hy2_users"), dict) else {},
                 anytls_users_override=sub.get("anytls_users") if isinstance(sub.get("anytls_users"), dict) else {},
                 tuic_users_override=sub.get("tuic_users") if isinstance(sub.get("tuic_users"), dict) else {},
+                custom_rules=settings.get("sub_custom_rules") or [],
             )
             active_sub_ids.add(sub_id)
         if subs_root.is_dir():

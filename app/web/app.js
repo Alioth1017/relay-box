@@ -23,6 +23,7 @@ import {
 } from "./js/core.mjs";
 import {
   bindDashboardEvents,
+  clearTopology,
   loadDailyUsage,
   loadStatus,
   loadTelemetry,
@@ -45,6 +46,7 @@ import {
   loadSettings,
   renderAuthUsers,
   renderExitNodes,
+  renderHy2MportHelpers,
   renderRegions,
   renderRouteRules,
   renderTunCapability,
@@ -62,6 +64,7 @@ import {
   renderTls,
   startLogPolling,
   stopLogPolling,
+  stopLogSse,
   stopTlsJobPolling,
 } from "./js/tls.mjs";
 import { bindVersionEvents, loadVersion, renderVersionUi } from "./js/version.mjs";
@@ -108,10 +111,17 @@ function applyLanguage(lang) {
 
   applyTheme(state.themePref);
 
-  if (state.lastStatus) renderStatus(state.lastStatus);
-  else renderTunCapability(null);
+  if (state.lastStatus) {
+    state.lastTopologySig = "";
+    renderStatus(state.lastStatus);
+  } else {
+    renderTunCapability(null);
+  }
   if (state.lastDoctor) renderDoctorResults(state.lastDoctor);
-  if (state.settings) renderRegions();
+  if (state.settings) {
+    renderRegions();
+    renderHy2MportHelpers();
+  }
   renderAuthUsers();
   applyPasswordSourceUi();
   if (state.exportData) renderExport(state.exportData);
@@ -185,6 +195,7 @@ function switchTab(tab, { updateHash = true } = {}) {
     if ($("#log-auto")?.checked) startLogPolling();
   } else {
     stopLogPolling();
+    stopLogSse();
   }
 }
 
@@ -369,7 +380,9 @@ function bindShellEvents() {
 
 registerHooks({
   stopLogPolling,
+  stopLogSse,
   stopTlsJobPolling,
+  clearTopology,
   applyLanguage,
   switchTab,
   loadStatus,

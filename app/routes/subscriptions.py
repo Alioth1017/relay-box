@@ -16,6 +16,7 @@ from urllib.parse import (
 
 from app.acme_manager import is_sub_https_active
 from app.admin_helpers import make_qr_svg as _make_qr_svg
+from app.audit_log import record_audit_event
 from app.builder import (
     generate_hy2_password,
     generate_reality_keypair,
@@ -465,6 +466,10 @@ class SubscriptionRoutesMixin(_RouteMixinBase):
                 "public_key": pub["public_key"],
                 "hy2_enabled": bool(settings.get("public_hy2_enabled", False)),
                 "hy2_port": int(settings.get("public_hy2_port", 20821)),
+                "hy2_mport_enabled": bool(settings.get("public_hy2_mport_enabled", False)),
+                "hy2_mport_start": int(settings.get("public_hy2_mport_start", 20000)),
+                "hy2_mport_end": int(settings.get("public_hy2_mport_end", 30000)),
+                "hy2_hop_interval": int(settings.get("public_hy2_hop_interval", 30)),
                 "ws_enabled": bool(settings.get("public_ws_enabled", False)),
                 "ws_mode": str(settings.get("public_ws_mode") or "tls"),
                 "ws_port": int(settings.get("public_ws_port", 20822)),
@@ -564,6 +569,12 @@ class SubscriptionRoutesMixin(_RouteMixinBase):
                     )
                 ) from exc
             reloaded = self._srv()._signal_supervisor(signal.SIGUSR1) if enabled else False
+            record_audit_event(
+                self.state.data_dir,
+                "sub_create",
+                self._audit_actor(),
+                f"id={sub_id} name={name}",
+            )
             scheme = "https" if is_sub_https_active(self.state.data_dir) else "http"
             self._send_json(
                 201,
@@ -695,6 +706,12 @@ class SubscriptionRoutesMixin(_RouteMixinBase):
                     )
                 ) from exc
             reloaded = self._srv()._signal_supervisor(signal.SIGUSR1) if res.changed else False
+            record_audit_event(
+                self.state.data_dir,
+                "sub_update",
+                self._audit_actor(),
+                f"id={sub_id} enabled={enabled}",
+            )
             scheme = "https" if is_sub_https_active(self.state.data_dir) else "http"
             usage_map = get_all_sub_usage(self.state.data_dir)
             self._send_json(
@@ -754,6 +771,12 @@ class SubscriptionRoutesMixin(_RouteMixinBase):
                     )
                 ) from exc
             reloaded = self._srv()._signal_supervisor(signal.SIGUSR1) if res.changed else False
+            record_audit_event(
+                self.state.data_dir,
+                "sub_delete",
+                self._audit_actor(),
+                f"id={sub_id}",
+            )
             self._send_json(200, {"ok": True, "deleted": sub_id, "reloaded": reloaded})
 
     def _handle_rotate_subscription(self, sub_id: str) -> None:
@@ -847,6 +870,12 @@ class SubscriptionRoutesMixin(_RouteMixinBase):
                 reloaded = self._srv()._signal_supervisor(signal.SIGUSR2)
             elif need_sb_reload and res.changed:
                 reloaded = self._srv()._signal_supervisor(signal.SIGUSR1)
+            record_audit_event(
+                self.state.data_dir,
+                "sub_rotate",
+                self._audit_actor(),
+                f"id={sub_id} target={target}",
+            )
             self._send_json(200, {"ok": True, "id": sub_id, "target": target, "reloaded": reloaded})
 
     def _handle_rotate(self) -> None:
@@ -910,4 +939,10 @@ class SubscriptionRoutesMixin(_RouteMixinBase):
 
             # Full reload so sub_server refreshes sub_token and sing-box refreshes keys/UUIDs.
             reloaded = self._srv()._signal_supervisor(signal.SIGUSR2)
+            record_audit_event(
+                self.state.data_dir,
+                "key_rotate",
+                self._audit_actor(),
+                f"target={target}",
+            )
             self._send_json(200, {"ok": True, "target": target, "reloaded": reloaded})

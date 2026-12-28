@@ -2,7 +2,9 @@
 
 export const hooks = {
   stopLogPolling: () => {},
+  stopLogSse: () => {},
   stopTlsJobPolling: () => {},
+  clearTopology: () => {},
   applyLanguage: () => {},
   switchTab: () => {},
   loadStatus: () => {},
@@ -67,6 +69,7 @@ const state = {
   lastTls: null,
   lastTelemetry: null,
   lastTelemetryRegionsJson: "",
+  lastTopologySig: "",
   lastNotifications: null,
   lastFederation: null,
   loaded: {
@@ -375,7 +378,10 @@ function startLoginLockCountdown(seconds) {
 function showLogin(setupMode, retryAfter = 0) {
   state.setupMode = !!setupMode;
   hooks.stopLogPolling();
+  hooks.stopLogSse();
   hooks.stopTlsJobPolling();
+  hooks.clearTopology();
+  state.lastTopologySig = "";
   state.loaded = {
     status: false,
     telemetry: false,

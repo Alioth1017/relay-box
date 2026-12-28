@@ -119,7 +119,8 @@ def render_prometheus_metrics(
     _emit_sample("relay_box_traffic_down_bps", down_bps)
 
     fo_state = load_failover_state(data_dir)
-    groups = fo_state.get("groups") if isinstance(fo_state.get("groups"), dict) else {}
+    raw_groups = fo_state.get("groups")
+    groups: dict[str, Any] = raw_groups if isinstance(raw_groups, dict) else {}
     _emit_header("relay_box_region_delay_ms", "gauge", "Latest probed latency in ms per region selector.")
     _emit_header(
         "relay_box_region_failover_consecutive_failures",

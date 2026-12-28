@@ -14,6 +14,353 @@ import {
   t,
 } from "./core.mjs";
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function svgEl(tag, attrs = {}, text = undefined) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v !== undefined && v !== null) el.setAttribute(k, String(v));
+  }
+  if (text !== undefined) el.textContent = String(text);
+  return el;
+}
+
+function truncateTopoLabel(str, max = 24) {
+  const s = String(str ?? "");
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
+function clearTopology() {
+  state.lastTopologySig = "";
+  const svg = $("#topology-svg") || $(".topology-svg");
+  if (svg) svg.replaceChildren();
+}
+
+function collectTopologyInbounds(data) {
+  const ports = Array.isArray(data?.ports) ? data.ports : [];
+  const autoPortObj = ports.find((p) => p.label === "in-auto");
+  const pubPortObj = ports.find((p) => p.label === "in-vless-public");
+  const pills = [
+    {
+      label: `LAN :${autoPortObj ? autoPortObj.port : 20810}+`,
+      full: `LAN mixed :${autoPortObj ? autoPortObj.port : 20810}+`,
+      open: autoPortObj ? Boolean(autoPortObj.open) : false,
+    },
+    {
+      label: `Reality :${pubPortObj ? pubPortObj.port : 20820}`,
+      full: `Public Reality :${pubPortObj ? pubPortObj.port : 20820}`,
+      open: pubPortObj ? Boolean(pubPortObj.open) : false,
+    },
+  ];
+  for (const p of ports) {
+    const lbl = String(p.label || "");
+    if (lbl.startsWith("in-hy2-public")) {
+      pills.push({ label: `Hy2 :${p.port}`, full: `${lbl} :${p.port}`, open: Boolean(p.open) });
+    } else if (lbl.startsWith("in-vless-ws")) {
+      pills.push({ label: `WS :${p.port}`, full: `${lbl} :${p.port}`, open: Boolean(p.open) });
+    } else if (lbl.startsWith("in-anytls-public")) {
+      pills.push({ label: `AnyTLS :${p.port}`, full: `${lbl} :${p.port}`, open: Boolean(p.open) });
+    } else if (lbl.startsWith("in-tuic-public")) {
+      pills.push({ label: `TUIC :${p.port}`, full: `${lbl} :${p.port}`, open: Boolean(p.open) });
+    }
+  }
+  if (data?.tun_enabled) {
+    const iface = String(data.tun_interface_name || "rb-tun0");
+    pills.push({ label: truncateTopoLabel(`TUN ${iface}`, 18), full: `TUN ${iface}`, open: Boolean(data.sing_box_pid) });
+  }
+  return pills.slice(0, 7);
+}
+
+function renderTopology(data = state.lastStatus, telemetry = state.lastTelemetry, federation = state.lastFederation) {
+  const svg = $("#topology-svg") || $(".topology-svg");
+  if (!svg || !data) return;
+
+  const inbounds = collectTopologyInbounds(data);
+  const mode = data.setup_mode
+    ? "SETUP"
+    : data.sing_box_pid && data.sub_server_pid
+      ? "ONLINE"
+      : "DEGRADED";
+
+  const upText = telemetry?.available ? formatRate(telemetry.up_bps) : "--";
+  const downText = telemetry?.available ? formatRate(telemetry.down_bps) : "--";
+  const connText = telemetry?.available ? t("topology.conns_short", { count: Number(telemetry.active_conns || 0) }) : "--";
+
+  const upstreams = Array.isArray(data.upstreams) ? data.upstreams : [];
+  const regionMap = telemetry?.regions || {};
+  const foGroups = telemetry?.failover?.state?.groups || {};
+  const maxRegionPills = upstreams.length > 8 ? 7 : 8;
+  const shownRegions = upstreams.slice(0, maxRegionPills).map((u) => {
+    const tag = String(u.tag || "");
+    const sel = regionMap[tag];
+    const fo = foGroups[tag] || foGroups[`${tag}-hop`];
+    const fails = Number(fo?.consecutive_failures || 0);
+    const delayMs = sel?.delay_ms ?? fo?.last_delay_ms ?? null;
+    const pr = state.probeResults[tag];
+    let tone = "neutral";
+    let delayPart = "";
+    if (fails > 0 || (pr && !pr.ok)) {
+      tone = "fail";
+      delayPart = fails > 0 ? `!${fails}` : "ERR";
+    } else if (pr?.ok && pr.latency_ms !== null && pr.latency_ms !== undefined) {
+      tone = pr.latency_ms >= 800 ? "warn" : "ok";
+      delayPart = `${pr.latency_ms}ms`;
+    } else if (delayMs !== null && delayMs !== undefined) {
+      tone = Number(delayMs) >= 800 ? "warn" : "ok";
+      delayPart = `${delayMs}ms`;
+    }
+    const detour = u.detour_exit ? ` → ${u.detour_exit}` : "";
+    const protoShort = String(u.protocol || "").replace(/\s*\(.*\)$/, "");
+    return {
+      tag,
+      label: truncateTopoLabel(u.remark || tag, 20),
+      sub: truncateTopoLabel([protoShort, delayPart].filter(Boolean).join(" · ") + detour, 24),
+      full: `${u.remark || tag} (${u.protocol || ""}${delayPart ? `, ${delayPart}` : ""}${u.detour_exit ? `, detour → ${u.detour_exit}` : ""})`,
+      tone,
+    };
+  });
+  const extraRegions = Math.max(0, upstreams.length - maxRegionPills);
+
+  const subProto = data.sub_https ? "HTTPS" : "HTTP";
+  const subPortObj = (data.ports || []).find((p) => p.label === "sub_server" || p.kind === "sub");
+  const subPill = {
+    label: t("topology.sub_svc", { proto: subProto }),
+    sub: subPortObj ? `:${subPortObj.port}` : subProto,
+    full: `Subscription Service (${subProto}${subPortObj ? ` :${subPortObj.port}` : ""})`,
+    open: subPortObj ? Boolean(subPortObj.open) : Boolean(data.sub_server_pid),
+  };
+
+  const peers = Array.isArray(federation?.peers) ? federation.peers : [];
+  const fedStatuses = federation?.statuses || {};
+  const maxPeers = 6;
+  const shownPeers = peers.slice(0, maxPeers).map((p) => {
+    const st = fedStatuses[p.id];
+    const tone = p.enabled === false ? "neutral" : st?.online ? "ok" : st ? "fail" : "warn";
+    const text = truncateTopoLabel(p.prefix || p.name || p.id || "peer", 10);
+    return {
+      label: text,
+      full: `${p.name || p.id} (${p.enabled === false ? "paused" : st?.online ? "online" : "offline"})`,
+      tone,
+    };
+  });
+  const extraPeers = Math.max(0, peers.length - maxPeers);
+
+  const sig = JSON.stringify({
+    lang: state.lang,
+    mode,
+    upText,
+    downText,
+    connText,
+    inbounds,
+    shownRegions,
+    extraRegions,
+    subPill,
+    shownPeers,
+    extraPeers,
+  });
+  if (sig === state.lastTopologySig) return;
+  state.lastTopologySig = sig;
+
+  // Deterministic layered layout
+  const W = 460;
+  const leftX = 10;
+  const leftW = 120;
+  const hubX = 166;
+  const hubW = 124;
+  const hubH = 92;
+  const rightX = 322;
+  const rightW = 128;
+  const topPad = 14;
+  const rowGap = 6;
+  const leftH = 26;
+  const rightH = 30;
+  const extraRow = extraRegions > 0 ? 1 : 0;
+  const rightCount = shownRegions.length + extraRow + 1; // +1 for Sub Service
+  const leftTotalH = inbounds.length * leftH + Math.max(0, inbounds.length - 1) * rowGap;
+  const rightTotalH = rightCount * rightH + Math.max(0, rightCount - 1) * rowGap;
+  const mainH = Math.max(170, leftTotalH, rightTotalH);
+  const fedStripH = shownPeers.length ? 42 : 0;
+  const H = topPad + mainH + fedStripH + 14;
+  const hubY = Math.round(topPad + (mainH - hubH) / 2);
+  const hubMidY = hubY + hubH / 2;
+
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+
+  const frag = document.createDocumentFragment();
+  const defs = svgEl("defs");
+  const grad = svgEl("linearGradient", { id: "topo-hub-grad", x1: "0", y1: "0", x2: "1", y2: "1" });
+  grad.append(
+    svgEl("stop", { offset: "0%", class: "topo-stop-a" }),
+    svgEl("stop", { offset: "52%", class: "topo-stop-b" }),
+    svgEl("stop", { offset: "100%", class: "topo-stop-c" })
+  );
+  defs.append(grad);
+  frag.append(defs);
+
+  const edgesLayer = svgEl("g", { class: "topo-edges-layer" });
+  const nodesLayer = svgEl("g", { class: "topo-nodes-layer" });
+  frag.append(edgesLayer, nodesLayer);
+
+  // Left: Inbounds
+  const leftStartY = Math.round(topPad + (mainH - leftTotalH) / 2);
+  inbounds.forEach((pill, i) => {
+    const y = leftStartY + i * (leftH + rowGap);
+    const midY = y + leftH / 2;
+    const pathD = `M ${leftX + leftW} ${midY} C ${leftX + leftW + 18} ${midY}, ${hubX - 18} ${hubMidY}, ${hubX} ${hubMidY}`;
+    edgesLayer.append(svgEl("path", { class: pill.open ? "topo-edge-accent" : "topo-edge", d: pathD }));
+
+    const g = svgEl("g", {
+      class: "topo-node-group",
+      "data-topo-tab": "export",
+      role: "button",
+      tabindex: "0",
+      "aria-label": pill.full,
+    });
+    g.append(
+      svgEl("title", {}, pill.full),
+      svgEl("rect", { class: "topo-node", x: leftX, y, width: leftW, height: leftH, rx: 6 }),
+      svgEl("circle", {
+        class: `topo-dot ${pill.open ? "is-ok" : "is-fail"}`,
+        cx: leftX + 10,
+        cy: midY,
+        r: 3,
+      }),
+      svgEl("text", { class: "topo-pill-text", x: leftX + 18, y: midY + 3.5 }, truncateTopoLabel(pill.label, 18))
+    );
+    nodesLayer.append(g);
+  });
+
+  // Right: Regions + optional "+N more" + Sub Service
+  const rightStartY = Math.round(topPad + (mainH - rightTotalH) / 2);
+  let rIdx = 0;
+  shownRegions.forEach((reg) => {
+    const y = rightStartY + rIdx * (rightH + rowGap);
+    rIdx += 1;
+    const midY = y + rightH / 2;
+    const pathD = `M ${hubX + hubW} ${hubMidY} C ${hubX + hubW + 18} ${hubMidY}, ${rightX - 18} ${midY}, ${rightX} ${midY}`;
+    edgesLayer.append(svgEl("path", {
+      class: reg.tone === "fail" ? "topo-edge topo-edge-danger" : "topo-edge-accent",
+      d: pathD,
+    }));
+
+    const g = svgEl("g", {
+      class: "topo-node-group",
+      "data-topo-tab": "regions",
+      role: "button",
+      tabindex: "0",
+      "aria-label": reg.full,
+    });
+    g.append(
+      svgEl("title", {}, reg.full),
+      svgEl("rect", { class: `topo-node topo-tone-${reg.tone}`, x: rightX, y, width: rightW, height: rightH, rx: 6 }),
+      svgEl("circle", { class: `topo-dot is-${reg.tone}`, cx: rightX + 9, cy: y + 11, r: 2.8 }),
+      svgEl("text", { class: "topo-pill-title", x: rightX + 16, y: y + 13.5 }, reg.label),
+      svgEl("text", { class: "topo-pill-sub", x: rightX + 16, y: y + 24.5 }, reg.sub)
+    );
+    nodesLayer.append(g);
+  });
+
+  if (extraRegions > 0) {
+    const y = rightStartY + rIdx * (rightH + rowGap);
+    rIdx += 1;
+    const midY = y + rightH / 2;
+    const extraText = t("topology.more_regions", { count: extraRegions });
+    const pathD = `M ${hubX + hubW} ${hubMidY} C ${hubX + hubW + 18} ${hubMidY}, ${rightX - 18} ${midY}, ${rightX} ${midY}`;
+    edgesLayer.append(svgEl("path", { class: "topo-edge", d: pathD }));
+    const g = svgEl("g", {
+      class: "topo-node-group",
+      "data-topo-tab": "regions",
+      role: "button",
+      tabindex: "0",
+      "aria-label": extraText,
+    });
+    g.append(
+      svgEl("title", {}, extraText),
+      svgEl("rect", { class: "topo-node topo-node-muted", x: rightX, y, width: rightW, height: rightH, rx: 6 }),
+      svgEl("text", { class: "topo-pill-title", x: rightX + rightW / 2, y: midY + 3.5, "text-anchor": "middle" }, extraText)
+    );
+    nodesLayer.append(g);
+  }
+
+  // Sub Service pill
+  {
+    const y = rightStartY + rIdx * (rightH + rowGap);
+    const midY = y + rightH / 2;
+    const pathD = `M ${hubX + hubW} ${hubMidY} C ${hubX + hubW + 18} ${hubMidY}, ${rightX - 18} ${midY}, ${rightX} ${midY}`;
+    edgesLayer.append(svgEl("path", { class: "topo-edge", d: pathD }));
+    const g = svgEl("g", {
+      class: "topo-node-group",
+      "data-topo-tab": "tls",
+      role: "button",
+      tabindex: "0",
+      "aria-label": subPill.full,
+    });
+    g.append(
+      svgEl("title", {}, subPill.full),
+      svgEl("rect", { class: "topo-node", x: rightX, y, width: rightW, height: rightH, rx: 6 }),
+      svgEl("circle", { class: `topo-dot ${subPill.open ? "is-ok" : "is-fail"}`, cx: rightX + 9, cy: midY, r: 2.8 }),
+      svgEl("text", { class: "topo-pill-title", x: rightX + 16, y: y + 13.5 }, subPill.label),
+      svgEl("text", { class: "topo-pill-sub", x: rightX + 16, y: y + 24.5 }, subPill.sub)
+    );
+    nodesLayer.append(g);
+  }
+
+  // Center: Hub (clickable -> #config-dialog)
+  const hubCls = mode === "SETUP" ? "topo-hub is-warn" : mode === "DEGRADED" ? "topo-hub is-danger" : "topo-hub";
+  const hubTitle = t("topology.hub_title");
+  const hubGroup = svgEl("g", {
+    class: "topo-node-group",
+    "data-topo-action": "config",
+    role: "button",
+    tabindex: "0",
+    "aria-label": hubTitle,
+  });
+  hubGroup.append(
+    svgEl("title", {}, hubTitle),
+    svgEl("rect", { id: "topo-hub", class: hubCls, x: hubX, y: hubY, width: hubW, height: hubH, rx: 10 }),
+    svgEl("text", { class: "topo-hub-text", x: hubX + hubW / 2, y: hubY + 21, "text-anchor": "middle" }, "relay-box"),
+    svgEl("text", { id: "topo-hub-state", class: "topo-hub-badge", x: hubX + hubW / 2, y: hubY + 37, "text-anchor": "middle" }, mode),
+    svgEl("text", { class: "topo-hub-metric", x: hubX + hubW / 2, y: hubY + 56, "text-anchor": "middle" }, truncateTopoLabel(`↑${upText} ↓${downText}`, 22)),
+    svgEl("text", { class: "topo-hub-metric", x: hubX + hubW / 2, y: hubY + 72, "text-anchor": "middle" }, connText)
+  );
+  nodesLayer.append(hubGroup);
+
+  // Bottom strip: Federation peer chips (max 6 + "+N peers")
+  if (shownPeers.length) {
+    const stripY = topPad + mainH + 14;
+    edgesLayer.append(svgEl("path", {
+      class: "topo-edge",
+      d: `M ${hubX + hubW / 2} ${hubY + hubH} L ${hubX + hubW / 2} ${stripY}`,
+    }));
+    const fedGroup = svgEl("g", {
+      class: "topo-node-group",
+      "data-topo-tab": "export",
+      role: "button",
+      tabindex: "0",
+      "aria-label": t("topology.fed_label"),
+    });
+    const chips = [...shownPeers];
+    if (extraPeers > 0) {
+      chips.push({ label: t("topology.more_peers", { count: extraPeers }), full: `${extraPeers} more peers`, tone: "neutral" });
+    }
+    const chipW = 54;
+    const chipGap = 5;
+    const totalChipW = chips.length * chipW + Math.max(0, chips.length - 1) * chipGap;
+    let cx = Math.max(10, Math.round((W - totalChipW) / 2));
+    chips.forEach((chip) => {
+      fedGroup.append(
+        svgEl("rect", { class: `topo-node topo-tone-${chip.tone}`, x: cx, y: stripY, width: chipW, height: 22, rx: 5 }),
+        svgEl("text", { class: "topo-peer-text", x: cx + chipW / 2, y: stripY + 14.5, "text-anchor": "middle" }, chip.label)
+      );
+      cx += chipW + chipGap;
+    });
+    fedGroup.append(svgEl("title", {}, `${t("topology.fed_label")}: ${peers.length}`));
+    nodesLayer.append(fedGroup);
+  }
+
+  svg.replaceChildren(frag);
+}
+
 function renderStatus(data) {
   state.lastStatus = data;
   state.setupMode = !!data.setup_mode;
@@ -103,25 +450,7 @@ function renderStatus(data) {
     }
   }
 
-  // Live Relay Topology SVG
-  const hub = $("#topo-hub");
-  const hubState = $("#topo-hub-state");
-  hub.classList.remove("is-warn", "is-danger");
-  if (data.setup_mode) {
-    hub.classList.add("is-warn");
-    hubState.textContent = "SETUP";
-  } else if (data.sing_box_pid && data.sub_server_pid) {
-    hubState.textContent = "ONLINE";
-  } else {
-    hub.classList.add("is-danger");
-    hubState.textContent = "DEGRADED";
-  }
-  const autoPortObj = (data.ports || []).find((p) => p.label === "in-auto");
-  const pubPortObj = (data.ports || []).find((p) => p.label === "in-vless-public");
-  $("#topo-lan-port").textContent = autoPortObj ? `:${autoPortObj.port}+` : ":20810+";
-  $("#topo-pub-port").textContent = pubPortObj ? `:${pubPortObj.port}` : ":20820";
-  $("#topo-regions").textContent = `${data.region_count || 0}`;
-  $("#topo-sub-mode").textContent = data.sub_https ? "HTTPS" : "HTTP";
+  // Live Relay Topology SVG (strictly createElementNS + textContent)
   const tunBadge = $("#topo-tun-badge");
   if (tunBadge) {
     if (data.tun_enabled) {
@@ -132,6 +461,7 @@ function renderStatus(data) {
       tunBadge.hidden = true;
     }
   }
+  renderTopology(data, state.lastTelemetry, state.lastFederation);
   hooks.renderTunCapability?.(data);
 
   // Upstreams table
@@ -237,9 +567,13 @@ function renderTelemetry(data) {
     }
   }
   const nextRegionsJson = JSON.stringify(data.regions || {});
-  if (state.lastStatus && nextRegionsJson !== state.lastTelemetryRegionsJson) {
-    state.lastTelemetryRegionsJson = nextRegionsJson;
-    renderStatus(state.lastStatus);
+  if (state.lastStatus) {
+    if (nextRegionsJson !== state.lastTelemetryRegionsJson) {
+      state.lastTelemetryRegionsJson = nextRegionsJson;
+      renderStatus(state.lastStatus);
+    } else {
+      renderTopology(state.lastStatus, data, state.lastFederation);
+    }
   } else {
     state.lastTelemetryRegionsJson = nextRegionsJson;
   }
@@ -568,7 +902,7 @@ function bindDashboardEvents() {
     const btn = $("#btn-failover-check");
     btn.disabled = true;
     try {
-      await api("/api/failover/check", { method: "POST", body: JSON.stringify({}) });
+      await api("/api/failover/check", { method: "POST", body: {} });
       await loadTelemetry();
     } catch (err) {
       showToast(err.message, "error");
@@ -577,19 +911,28 @@ function bindDashboardEvents() {
     }
   });
 
-  // Interactive topology nodes
+  // Interactive topology nodes (single delegated listener)
   const topoSvg = $(".topology-svg");
   if (topoSvg) {
+    const activateTopoNode = (target) => {
+      const hubNode = target.closest(".topo-node-group[data-topo-action='config']");
+      if (hubNode) {
+        $("#btn-view-config")?.click();
+        return true;
+      }
+      const tabNode = target.closest(".topo-node-group[data-topo-tab]");
+      if (tabNode) {
+        hooks.switchTab(tabNode.dataset.topoTab);
+        return true;
+      }
+      return false;
+    };
     topoSvg.addEventListener("click", (e) => {
-      const node = e.target.closest(".topo-node-group[data-topo-tab]");
-      if (node) hooks.switchTab(node.dataset.topoTab);
+      activateTopoNode(e.target);
     });
     topoSvg.addEventListener("keydown", (e) => {
       if (e.key !== "Enter" && e.key !== " ") return;
-      const node = e.target.closest(".topo-node-group[data-topo-tab]");
-      if (!node) return;
-      e.preventDefault();
-      hooks.switchTab(node.dataset.topoTab);
+      if (activateTopoNode(e.target)) e.preventDefault();
     });
   }
 
@@ -618,6 +961,8 @@ function bindDashboardEvents() {
 }
 
 export {
+  clearTopology,
+  renderTopology,
   renderStatus,
   renderTelemetry,
   renderFailoverPanel,

@@ -432,7 +432,12 @@ class AuthRoutesMixin(_RouteMixinBase):
         self.state.session_secret = new_secret
         self.state.clear_revoked_sessions()
         cookie_val, csrf_token = issue_session(self.state.session_secret, SESSION_TTL_SECONDS)
-        record_audit_event(self.state.data_dir, "login", client_ip, "Web Admin sign-in")
+        record_audit_event(
+            self.state.data_dir,
+            "password_change",
+            self._audit_actor(),
+            "Changed Web Admin password",
+        )
         cookie_header = (
             f"{self._srv().SESSION_COOKIE_NAME}={cookie_val}; HttpOnly; SameSite=Strict; "
             f"Path=/; Max-Age={SESSION_TTL_SECONDS}"
@@ -553,4 +558,10 @@ class AuthRoutesMixin(_RouteMixinBase):
                         )
                     ) from exc
 
+            record_audit_event(
+                self.state.data_dir,
+                "auth_save",
+                self._audit_actor(),
+                f"Updated {len(cleaned)} LAN auth account(s)",
+            )
             self._send_json(200, {"ok": True, "reloaded": reloaded, "users": cleaned})

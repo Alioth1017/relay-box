@@ -1279,7 +1279,7 @@ class TestV20M3TUN(unittest.TestCase):
                 with (
                     mock.patch.dict(os.environ, env, clear=False),
                     mock.patch(
-                        "app.routes.backup.check_tun_environment",
+                        "app.settings.check_tun_environment",
                         return_value={"capable": True, "reason": ""},
                     ),
                 ):

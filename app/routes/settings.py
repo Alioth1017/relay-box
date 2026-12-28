@@ -15,6 +15,7 @@ from app.acme_manager import (
     load_tls_state,
     update_auto_renew_config,
 )
+from app.admin_auth import verify_session_claims
 from app.admin_helpers import detect_sub_format as _detect_sub_format
 from app.admin_helpers import probe_single_region as _probe_single_region
 from app.admin_helpers import redact_config_obj as _redact_config_obj
@@ -44,12 +45,11 @@ from app.settings import (
     DEFAULT_EXCLUDE_REGEX,
     DEFAULT_PROTOCOLS,
     MAX_REGEX_LENGTH,
+    check_tun_activation_allowed,
     check_tun_environment,
     default_settings_template,
-    get_admin_host,
     get_log_file,
     get_state_file,
-    is_public_admin_allowed_in_tun_mode,
     load_settings,
     normalize_protocol_name,
     validate_proxy_url,
@@ -184,10 +184,13 @@ class SettingsRoutesMixin(_RouteMixinBase):
                     cfg = json.loads(config_path.read_text(encoding="utf-8"))
                     remark_map: dict[str, str] = {}
                     port_map: dict[str, int] = {}
+                    detour_map: dict[str, str] = {}
                     if loaded_settings is not None:
                         for r in loaded_settings["regions"]:
-                            remark_map[str(r["tag"])] = str(r["remark"])
-                            port_map[str(r["tag"])] = int(r["lan_port"])
+                            r_tag = str(r["tag"])
+                            remark_map[r_tag] = str(r["remark"])
+                            port_map[r_tag] = int(r["lan_port"])
+                            detour_map[r_tag] = str(r.get("detour_exit") or "")
                     outbounds_list = cfg.get("outbounds", [])
                     outbounds_by_tag = {
                         str(item.get("tag") or ""): item
@@ -224,6 +227,7 @@ class SettingsRoutesMixin(_RouteMixinBase):
                                 "protocol": proto_label,
                                 "server": server,
                                 "server_port": server_port,
+                                "detour_exit": detour_map.get(tag, ""),
                             }
                         )
                     for ep in cfg.get("endpoints", []) or []:
@@ -243,6 +247,7 @@ class SettingsRoutesMixin(_RouteMixinBase):
                                 "protocol": f"{ep_type} (endpoint)",
                                 "server": str(p0.get("address") or ""),
                                 "server_port": p0.get("port"),
+                                "detour_exit": detour_map.get(tag, ""),
                             }
                         )
                     upstreams = parsed_upstreams
@@ -304,6 +309,7 @@ class SettingsRoutesMixin(_RouteMixinBase):
                     "settings": tpl,
                     "builtin_rule_sets": list(BUILTIN_RULE_SETS),
                 },
+                compress=False,
             )
             return
         settings = load_settings(settings_path)
@@ -314,6 +320,7 @@ class SettingsRoutesMixin(_RouteMixinBase):
                 "settings": settings,
                 "builtin_rule_sets": list(BUILTIN_RULE_SETS),
             },
+            compress=False,
         )
 
     def _handle_put_settings(self) -> None:
@@ -321,31 +328,10 @@ class SettingsRoutesMixin(_RouteMixinBase):
         raw_settings = body.get("settings") if isinstance(body.get("settings"), dict) else body
         validated = validate_settings_dict(raw_settings, source_label="settings payload")
 
-        if validated.get("tun_enabled", False):
-            if get_admin_host() == "0.0.0.0" and not is_public_admin_allowed_in_tun_mode():
-                self._send_json(
-                    400,
-                    {
-                        "error": self._msg(
-                            "TUN 模式禁止在 ADMIN_HOST=0.0.0.0 下启用（防止管理端暴露公网）。请设置 ADMIN_BIND_IP=127.0.0.1（推荐）或显式设置 ALLOW_PUBLIC_ADMIN_IN_TUN_MODE=true。",
-                            "Refusing to enable TUN mode with ADMIN_HOST=0.0.0.0 (would expose Web Admin on public interfaces). Set ADMIN_BIND_IP=127.0.0.1 (recommended) or explicitly set ALLOW_PUBLIC_ADMIN_IN_TUN_MODE=true.",
-                        )
-                    },
-                )
-                return
-            tun_env = check_tun_environment()
-            if not tun_env["capable"]:
-                reason = str(tun_env["reason"] or "TUN prerequisites not met")
-                self._send_json(
-                    400,
-                    {
-                        "error": self._msg(
-                            f"当前运行环境不支持 TUN 模式: {reason}",
-                            f"TUN mode is not supported in this runtime environment: {reason}",
-                        )
-                    },
-                )
-                return
+        tun_ok, tun_zh, tun_en = check_tun_activation_allowed(validated)
+        if not tun_ok:
+            self._send_json(400, {"error": self._msg(tun_zh, tun_en)})
+            return
 
         with self.state.mutation_guard():
             settings_path = self.state.data_dir / "settings.json"
@@ -444,6 +430,13 @@ class SettingsRoutesMixin(_RouteMixinBase):
             except Exception:
                 pass
 
+            record_audit_event(
+                self.state.data_dir,
+                "settings_save",
+                self._audit_actor(),
+                f"domain={validated['domain']} regions={len(result.regions)}",
+            )
+
             regions_synced = [
                 {
                     "tag": str(r["tag"]),
@@ -485,6 +478,10 @@ class SettingsRoutesMixin(_RouteMixinBase):
         with self.state.mutation_guard():
             snap = load_settings_snapshot(self.state.data_dir, rev_id)
             validated = validate_settings_dict(snap["settings"], source_label=f"history/{rev_id}")
+            tun_ok, tun_zh, tun_en = check_tun_activation_allowed(validated)
+            if not tun_ok:
+                self._send_json(400, {"error": self._msg(tun_zh, tun_en)})
+                return
             settings_path = self.state.data_dir / "settings.json"
             pub_path = self.state.data_dir / "public_inbound.json"
             had_old = settings_path.is_file()
@@ -1115,6 +1112,7 @@ class SettingsRoutesMixin(_RouteMixinBase):
                 compress=False,
             )
             return
+        cookie_val = self._get_session_cookie_value()
         self.close_connection = True
         try:
             self.send_response(200)
@@ -1131,6 +1129,11 @@ class SettingsRoutesMixin(_RouteMixinBase):
             deadline = time.monotonic() + 300.0
             last_ping = time.monotonic()
             while time.monotonic() < deadline:
+                if cookie_val and (
+                    self.state.is_session_revoked(cookie_val)
+                    or verify_session_claims(self.state.session_secret, cookie_val) is None
+                ):
+                    break
                 sent = False
                 if log_file.is_file():
                     size = log_file.stat().st_size

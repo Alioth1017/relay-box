@@ -422,6 +422,33 @@ def run_hardened_smoke(image: str) -> None:
         assert lc.returncode == 0, f"libcrypto unavailable in hardened container: {lc.stdout}{lc.stderr}"
         print("[hardened] libcrypto EVP available OK")
 
+        # 2b. Verify tg_bot_offset.json is writable with 0600 and /js/wg_import.mjs is served (200)
+        off_proc = subprocess.run(
+            [
+                "docker",
+                "exec",
+                container_name,
+                "python3",
+                "-c",
+                (
+                    "import os, stat; from pathlib import Path; "
+                    "from app.tg_bot import save_tg_bot_offset, load_tg_bot_offset; "
+                    "p = save_tg_bot_offset(Path('/data'), 42); "
+                    "assert p == Path('/data/cache/tg_bot_offset.json'), p; "
+                    "assert load_tg_bot_offset(Path('/data'))['offset'] == 42; "
+                    "print(oct(stat.S_IMODE(os.stat(p).st_mode)))"
+                ),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert off_proc.returncode == 0, f"tg_bot_offset write failed: {off_proc.stdout}{off_proc.stderr}"
+        assert off_proc.stdout.strip() == "0o600", f"expected 0o600, got {off_proc.stdout.strip()}"
+        st_wg, _, _ = _http_req("127.0.0.1", admin_port, "GET", "/js/wg_import.mjs")
+        assert st_wg == 200, f"expected 200 for /js/wg_import.mjs, got {st_wg}"
+        print("[hardened] tg_bot_offset.json (0600) & /js/wg_import.mjs (200) OK")
+
         # 3. Login -> logout -> verify revoked_sessions.json (0600)
         st_login, raw_login, h_login = _http_req(
             "127.0.0.1",
