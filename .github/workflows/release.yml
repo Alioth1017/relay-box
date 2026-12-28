@@ -1,0 +1,470 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  docker:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main') }}
+            type=sha,prefix=sha-
+
+      - name: Build multi-arch image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+          sbom: true
+          provenance: mode=max
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            RELAY_VERSION=${{ github.ref_name }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Scan published image with Trivy (advisory)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        continue-on-error: true
+        env:
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          IMG="ghcr.io/${REPO,,}:${TAG}"
+          {
+            echo "### Trivy Vulnerability Scan (\`${IMG}\`)"
+            echo '```'
+            docker run --rm ghcr.io/aquasecurity/trivy:0.58.1 image \
+              --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 --format table "$IMG"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  desktop-build:
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-arm64
+            os: macos-15
+            target: aarch64-apple-darwin
+            arch_label: darwin-aarch64
+            bundles: dmg
+            extra_config: ""
+          - name: macos-x64
+            os: macos-15
+            target: x86_64-apple-darwin
+            arch_label: darwin-x86_64
+            bundles: dmg
+            extra_config: ""
+          - name: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            arch_label: windows-x86_64
+            bundles: nsis
+            extra_config: tauri.bundle.windows.conf.json
+          - name: linux-x64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            arch_label: linux-x86_64
+            bundles: deb,appimage
+            extra_config: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            libdbus-1-dev \
+            pkg-config \
+            librsvg2-dev \
+            patchelf \
+            libxdo-dev \
+            file \
+            squashfs-tools \
+            libfuse2
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo workspace
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: desktop -> target
+
+      - name: Cache tauri-cli
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-tauri
+            ~/.cargo/bin/cargo-tauri.exe
+          key: tauri-cli-v2-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install tauri-cli
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! cargo tauri --version >/dev/null 2>&1; then
+            cargo install tauri-cli --version "^2" --locked
+          fi
+          cargo tauri --version
+
+      - name: Determine release version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${RUNNER_OS:-}" = "Windows" ]; then PY=python; else PY=python3; fi
+          APP_VER="$("${PY}" - <<'PY'
+          import re
+          from pathlib import Path
+          text = Path("app/__init__.py").read_text(encoding="utf-8")
+          m = re.search(r'__version__\s*=\s*"([^"]+)"', text)
+          if not m:
+              raise SystemExit("Could not find __version__ in app/__init__.py")
+          print(m.group(1).strip())
+          PY
+          )"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            "${PY}" scripts/extract_changelog.py --validate
+            VERSION="${GITHUB_REF_NAME#v}"
+            if [ "${VERSION}" != "${APP_VER}" ]; then
+              echo "ERROR: tag ${GITHUB_REF_NAME} does not match app/__init__.py version ${APP_VER}" >&2
+              exit 1
+            fi
+          else
+            VERSION="${APP_VER}"
+          fi
+          if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: invalid SemVer VERSION='${VERSION}'" >&2
+            exit 1
+          fi
+          echo "VERSION=${VERSION}" >> "${GITHUB_ENV}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved VERSION=${VERSION}"
+
+      - name: Stage upstream dependencies
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          if [ "${RUNNER_OS:-}" = "Windows" ]; then PY=python; else PY=python3; fi
+          "${PY}" desktop/scripts/stage_resources.py --target "${TARGET}"
+
+      - name: Verify embedded Python imports
+        if: matrix.target != 'x86_64-apple-darwin'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${RUNNER_OS:-}" = "Windows" ]; then
+            EMBED_PY="desktop/src-tauri/resources/python/python.exe"
+          else
+            EMBED_PY="desktop/src-tauri/resources/python/bin/python3"
+          fi
+          test -f "${EMBED_PY}"
+          PYTHONPATH="desktop/src-tauri/resources/backend" \
+            "${EMBED_PY}" -c 'import yaml, segno, app.settings; assert app.settings.desktop_settings_template()["lan_auth_enabled"] is False; print("embedded python OK")'
+
+      - name: Capture staged sing-box SHA-256
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          if [ "${RUNNER_OS:-}" = "Windows" ]; then PY=python; else PY=python3; fi
+          SB_SHA="$("${PY}" desktop/scripts/stage_resources.py --target "${TARGET}" --print-singbox-sha256 | tr -d '\r\n')"
+          if [[ ! "${SB_SHA}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "ERROR: unexpected sing-box sha256: '${SB_SHA}'" >&2
+            exit 1
+          fi
+          echo "RELAY_PINNED_SINGBOX_SHA256=${SB_SHA}" >> "${GITHUB_ENV}"
+          echo "RELAY_PINNED_SINGBOX_SHA256=${SB_SHA}"
+
+      - name: Build and stage relay-box-helper
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          if [ "${RUNNER_OS:-}" = "Windows" ]; then PY=python; else PY=python3; fi
+          cargo build --manifest-path desktop/Cargo.toml --release --target "${TARGET}" --bin relay-box-helper
+          if [ "${RUNNER_OS:-}" = "Windows" ]; then
+            HELPER_BIN="desktop/target/${TARGET}/release/relay-box-helper.exe"
+          else
+            HELPER_BIN="desktop/target/${TARGET}/release/relay-box-helper"
+          fi
+          test -f "${HELPER_BIN}"
+          "${PY}" desktop/scripts/stage_resources.py --target "${TARGET}" --helper-bin "${HELPER_BIN}" --stage-helper-only
+          "${PY}" desktop/scripts/stage_resources.py --target "${TARGET}" --check --require-helper
+
+      - name: Build Tauri bundle
+        shell: bash
+        working-directory: desktop/src-tauri
+        env:
+          TARGET: ${{ matrix.target }}
+          MATRIX_BUNDLES: ${{ matrix.bundles }}
+          EXTRA_CONFIG: ${{ matrix.extra_config }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          RELAY_UPDATER_PUBKEY: ${{ secrets.RELAY_UPDATER_PUBKEY }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          TMP_UPDATER_CFG=""
+          cleanup() {
+            if [ -n "${TMP_UPDATER_CFG}" ]; then
+              rm -f "${TMP_UPDATER_CFG}"
+            fi
+          }
+          trap cleanup EXIT
+
+          BUNDLES="${MATRIX_BUNDLES}"
+          ARGS=(--target "${TARGET}" --config tauri.bundle.conf.json)
+          if [ -n "${EXTRA_CONFIG}" ]; then
+            ARGS+=(--config "${EXTRA_CONFIG}")
+          fi
+
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] && [ -n "${RELAY_UPDATER_PUBKEY:-}" ]; then
+            echo "Updater signing enabled"
+            if [ -z "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ]; then
+              unset TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+            fi
+            TMP_UPDATER_CFG=".tauri.updater.conf.json"
+            printf '{"bundle":{"createUpdaterArtifacts":true}}\n' > "${TMP_UPDATER_CFG}"
+            ARGS+=(--config "${TMP_UPDATER_CFG}")
+            if [ "${RUNNER_OS:-}" = "macOS" ]; then
+              BUNDLES="${BUNDLES},app"
+            fi
+          else
+            echo "Updater signing disabled (unsigned build)"
+            unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD RELAY_UPDATER_PUBKEY
+          fi
+
+          if [ -z "${APPLE_CERTIFICATE:-}" ]; then
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
+          fi
+          if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            unset APPLE_SIGNING_IDENTITY
+          fi
+          if [ -z "${APPLE_ID:-}" ] || [ -z "${APPLE_PASSWORD:-}" ] || [ -z "${APPLE_TEAM_ID:-}" ]; then
+            unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          fi
+
+          ARGS+=(--bundles "${BUNDLES}")
+          cargo tauri build "${ARGS[@]}"
+
+      - name: Collect release artifacts
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH_LABEL: ${{ matrix.arch_label }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          BUNDLE_DIR="desktop/target/${TARGET}/release/bundle"
+          rm -rf dist-release
+          mkdir -p dist-release
+
+          copy_first() {
+            local dest_name="$1"
+            shift
+            if [ "$#" -gt 0 ] && [ -f "$1" ]; then
+              cp "$1" "dist-release/${dest_name}"
+              echo "Collected: dist-release/${dest_name} (from $1)"
+            fi
+          }
+
+          case "${ARCH_LABEL}" in
+            darwin-*)
+              copy_first "relay-box_${VERSION}_${ARCH_LABEL}.dmg" "${BUNDLE_DIR}"/dmg/*.dmg
+              copy_first "relay-box_${VERSION}_${ARCH_LABEL}.app.tar.gz" "${BUNDLE_DIR}"/macos/*.app.tar.gz
+              copy_first "relay-box_${VERSION}_${ARCH_LABEL}.app.tar.gz.sig" "${BUNDLE_DIR}"/macos/*.app.tar.gz.sig
+              ;;
+            windows-*)
+              copy_first "relay-box_${VERSION}_${ARCH_LABEL}_setup.exe" "${BUNDLE_DIR}"/nsis/*-setup.exe "${BUNDLE_DIR}"/nsis/*_setup.exe
+              copy_first "relay-box_${VERSION}_${ARCH_LABEL}_setup.exe.sig" "${BUNDLE_DIR}"/nsis/*-setup.exe.sig "${BUNDLE_DIR}"/nsis/*_setup.exe.sig
+              copy_first "relay-box_${VERSION}_${ARCH_LABEL}.nsis.zip" "${BUNDLE_DIR}"/nsis/*.nsis.zip
+              copy_first "relay-box_${VERSION}_${ARCH_LABEL}.nsis.zip.sig" "${BUNDLE_DIR}"/nsis/*.nsis.zip.sig
+              ;;
+            linux-*)
+              copy_first "relay-box_${VERSION}_${ARCH_LABEL}.deb" "${BUNDLE_DIR}"/deb/*.deb
+              copy_first "relay-box_${VERSION}_${ARCH_LABEL}.AppImage" "${BUNDLE_DIR}"/appimage/*.AppImage
+              copy_first "relay-box_${VERSION}_${ARCH_LABEL}.AppImage.sig" "${BUNDLE_DIR}"/appimage/*.AppImage.sig
+              ;;
+            *)
+              echo "ERROR: unsupported ARCH_LABEL=${ARCH_LABEL}" >&2
+              exit 1
+              ;;
+          esac
+
+          if [ -z "$(find dist-release -maxdepth 1 -type f)" ]; then
+            echo "ERROR: no release artifacts collected into dist-release/" >&2
+            find "${BUNDLE_DIR}" -maxdepth 3 || true
+            exit 1
+          fi
+          ls -lh dist-release/
+
+      - name: Upload desktop artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-${{ matrix.arch_label }}
+          path: dist-release/
+          if-no-files-found: error
+
+  publish-release:
+    runs-on: ubuntu-24.04
+    needs: [docker, desktop-build]
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Download desktop artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: desktop-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Resolve release version and notes
+        id: meta
+        run: |
+          set -euo pipefail
+          APP_VER="$(python3 - <<'PY'
+          import re
+          from pathlib import Path
+          text = Path("app/__init__.py").read_text(encoding="utf-8")
+          m = re.search(r'__version__\s*=\s*"([^"]+)"', text)
+          if not m:
+              raise SystemExit("Could not find __version__ in app/__init__.py")
+          print(m.group(1).strip())
+          PY
+          )"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            python3 scripts/extract_changelog.py --validate
+            REL_VER="${GITHUB_REF_NAME}"
+            if [ "${REL_VER#v}" != "${APP_VER}" ]; then
+              echo "ERROR: tag ${REL_VER} does not match app/__init__.py version ${APP_VER}" >&2
+              exit 1
+            fi
+            python3 scripts/extract_changelog.py --version "${REL_VER}" --output /tmp/release_notes.md
+          else
+            REL_VER="v${APP_VER}"
+            if ! python3 scripts/extract_changelog.py --version "${REL_VER}" --output /tmp/release_notes.md; then
+              printf 'Dry-run build for %s.\n' "${REL_VER}" > /tmp/release_notes.md
+            fi
+          fi
+          if [[ ! "${REL_VER}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: invalid SemVer REL_VER='${REL_VER}'" >&2
+            exit 1
+          fi
+          echo "REL_VER=${REL_VER}" >> "${GITHUB_ENV}"
+          echo "rel_ver=${REL_VER}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved REL_VER=${REL_VER}"
+
+      - name: Generate updater manifest (latest.json)
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 desktop/scripts/generate_updater_manifest.py \
+            --version "${REL_VER}" \
+            --assets-dir release-assets \
+            --repo "${GITHUB_REPOSITORY}" \
+            --output release-assets/latest.json \
+            --notes-file /tmp/release_notes.md
+          cat release-assets/latest.json
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          (
+            cd release-assets
+            rm -f SHA256SUMS.txt
+            find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\n' \
+              | LC_ALL=C sort \
+              | xargs -r -d '\n' sha256sum > SHA256SUMS.txt
+          )
+          cat release-assets/SHA256SUMS.txt
+          ls -lh release-assets/
+
+      - name: Upload aggregated release bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-bundle
+          path: release-assets/
+          if-no-files-found: error
+
+      - name: Create GitHub Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          name: "relay-box ${{ github.ref_name }}"
+          body_path: /tmp/release_notes.md
+          files: release-assets/*
+          generate_release_notes: false

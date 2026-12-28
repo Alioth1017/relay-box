@@ -6,10 +6,10 @@
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#0b847a" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#051118" media="(prefers-color-scheme: dark)">
-  <title>relay-box: Multi-region sing-box relay &amp; 6-format subscription hub</title>
-  <meta name="description" content="Self-hosted sing-box relay gateway with 5 public inbounds, Hysteria2 port hopping, WireGuard detour exits, 6-format subscriptions, 8-provider DNS-01 HTTPS, async federation, Telegram Bot ops, and Web Admin.">
-  <meta property="og:title" content="relay-box: Multi-region sing-box relay &amp; 6-format subscription hub">
-  <meta property="og:description" content="Self-hosted sing-box relay gateway with 5 public inbounds, Hysteria2 port hopping, WireGuard detour exits, 6-format subscriptions, 8-provider DNS-01 HTTPS, async federation, Telegram Bot ops, and Web Admin.">
+  <title>relay-box: Multi-region sing-box relay &amp; cross-platform desktop client</title>
+  <meta name="description" content="Self-hosted sing-box relay gateway and Tauri v2 desktop client for Windows, macOS, and Linux with privileged 3-OS TUN, SPKI-pinned remote control, 5 public inbounds, 6-format subscriptions, 8-provider DNS-01 HTTPS, and Telegram Bot ops.">
+  <meta property="og:title" content="relay-box: Multi-region sing-box relay &amp; cross-platform desktop client">
+  <meta property="og:description" content="Self-hosted sing-box relay gateway and Tauri v2 desktop client for Windows, macOS, and Linux with privileged 3-OS TUN, SPKI-pinned remote control, 5 public inbounds, 6-format subscriptions, 8-provider DNS-01 HTTPS, and Telegram Bot ops.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://alioth1017.github.io/relay-box/">
   <meta property="og:image" content="https://alioth1017.github.io/relay-box/assets/icon-512.png">
@@ -113,7 +113,7 @@
       <div class="hero-backdrop" aria-hidden="true"></div>
       <div class="hero-inner">
         <h1 class="hero-title" data-i18n="hero.title">One gateway for every region, protocol, and peer</h1>
-        <p class="hero-subtitle" data-i18n="hero.subtitle">Self-hosted sing-box relay with five public protocols, WireGuard exit chaining, 6-format subscriptions, DNS-01 HTTPS, and Telegram Bot ops.</p>
+        <p class="hero-subtitle" data-i18n="hero.subtitle">Self-hosted sing-box relay gateway and Tauri v2 desktop client with 3-OS TUN, 5 public protocols, 6-format subscriptions, and SPKI-pinned remote control.</p>
         <div class="hero-cta-row">
           <a class="cta-primary" href="#deploy" data-i18n="hero.cta">Quick deploy</a>
         </div>
@@ -284,6 +284,14 @@
           <article class="editorial-item">
             <h3 data-i18n="cap.6_title">Hardened non-root runtime and strict SSO</h3>
             <p data-i18n="cap.6_body">Protect access with TOTP 2FA, fail-closed reverse-proxy SSO, persisted session revocations, dynamic SSRF guards, and an optional non-root read-only Compose file (UID 10001, cap_drop: ALL).</p>
+          </article>
+          <article class="editorial-item">
+            <h3 data-i18n="cap.7_title">Cross-platform desktop client and 3-OS TUN</h3>
+            <p data-i18n="cap.7_body">Run local sing-box on Windows, macOS, and Linux via Tauri v2 with system proxy cleanup, 0ms region and Rule/Global/Direct switching, and relay-box-helper (macOS LaunchDaemon, Windows Wintun, Linux systemd CAP_NET_ADMIN).</p>
+          </article>
+          <article class="editorial-item">
+            <h3 data-i18n="cap.8_title">SPKI remote control and native lifecycle</h3>
+            <p data-i18n="cap.8_body">Manage multiple remote relay-box servers with TLS SPKI pinning and OS Keychain credentials, plus dynamic status tray icons, single-instance locking, launch-at-login, and Ed25519 signed updates.</p>
           </article>
         </div>
       </div>
@@ -461,11 +469,12 @@
     <section class="section reveal" id="deploy">
       <div class="container">
         <h2 class="section-title" data-i18n="deploy.title">Deploy your way with safe defaults</h2>
-        <p class="section-desc" data-i18n="deploy.desc">Choose multi-arch GHCR images, non-root read-only hardening, Linux TUN transparent gateway mode, one-line setup, or cross-platform bare metal.</p>
+        <p class="section-desc" data-i18n="deploy.desc">Install the Tauri v2 desktop app on Windows, macOS, or Linux, or run the server gateway with GHCR images, non-root hardening, Linux TUN, one-line setup, or bare metal.</p>
 
         <div class="tabs-shell" data-tabs-group="deploy">
           <div class="tablist" focusgroup="tablist nomemory" aria-label="Deployment method" data-i18n-aria-label="deploy.tablist_aria">
-            <button type="button" id="d-tab-ghcr" class="tab-btn" aria-selected="true" focusgroupstart data-i18n="deploy.tab_ghcr">Docker (GHCR)</button>
+            <button type="button" id="d-tab-desktop" class="tab-btn" aria-selected="true" focusgroupstart data-i18n="deploy.tab_desktop">Desktop Client</button>
+            <button type="button" id="d-tab-ghcr" class="tab-btn" data-i18n="deploy.tab_ghcr">Docker (GHCR)</button>
             <button type="button" id="d-tab-hardened" class="tab-btn" data-i18n="deploy.tab_hardened">Hardened Non-Root</button>
             <button type="button" id="d-tab-tun" class="tab-btn" data-i18n="deploy.tab_tun">Linux TUN Gateway</button>
             <button type="button" id="d-tab-install" class="tab-btn" data-i18n="deploy.tab_install">One-Line Installer</button>
@@ -473,7 +482,42 @@
           </div>
 
           <div class="tab-panels-stack">
-            <div role="tabpanel" aria-labelledby="d-tab-ghcr" tabindex="0">
+            <div role="tabpanel" aria-labelledby="d-tab-desktop" tabindex="0">
+              <div class="panel-frame code-panel">
+                <div class="code-header">
+                  <span class="code-label mono">Windows · macOS · Linux (SHA256SUMS.txt)</span>
+                  <span class="copy">
+                    <button type="button" class="copy-button" command="--copy" commandfor="code-desktop" aria-label="Copy desktop verification commands" data-i18n-aria-label="copy.desktop">
+                      <svg class="icon-svg icon-copy" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                      </svg>
+                      <svg class="icon-svg icon-check" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M20 6 9 17l-5-5"></path>
+                      </svg>
+                    </button>
+                    <span class="copy-tip" role="status"></span>
+                  </span>
+                </div>
+                <pre class="code-block mono" tabindex="0"><code id="code-desktop"># macOS verify + unsigned first run
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+xattr -cr /Applications/relay-box.app
+
+# Linux verify + AppImage launch
+sha256sum -c SHA256SUMS.txt --ignore-missing
+chmod +x ./relay-box_*.AppImage &amp;&amp; ./relay-box_*.AppImage
+
+# Windows PowerShell checksum check
+Get-FileHash .\relay-box_*.exe -Algorithm SHA256</code></pre>
+                <p class="code-note">
+                  <a class="code-link" href="https://github.com/Alioth1017/relay-box/releases" target="_blank" rel="noopener noreferrer" data-i18n="deploy.releases_link">GitHub Releases</a>
+                  <span aria-hidden="true"> · </span>
+                  <span data-i18n="deploy.note_desktop">Download installers and SHA256SUMS.txt. Unsigned builds: Windows SmartScreen (More info, Run anyway). Privileged TUN helper uses osascript (macOS), pkexec (Linux), or elevated Administrator shell (Windows).</span>
+                </p>
+              </div>
+            </div>
+
+            <div role="tabpanel" aria-labelledby="d-tab-ghcr" hidden>
               <div class="panel-frame code-panel">
                 <div class="code-header">
                   <span class="code-label mono">docker-compose.ghcr.yml</span>
@@ -609,8 +653,8 @@ bash scripts/install.sh --mode baremetal</code></pre>
             <p data-i18n="proto.public_body">VLESS + Reality (20820), optional Hysteria2 (20821 + mport), WS (20822), AnyTLS (20823), TUIC v5 (20824), and Linux TUN.</p>
           </div>
           <div class="protocol-col">
-            <h3 data-i18n="proto.lan_title">LAN inbound and quality gates</h3>
-            <p data-i18n="proto.lan_body">Authenticated mixed (HTTP + SOCKS5) per region, verified by ruff, mypy (37 files), node --test, dual-pass E2E, and Playwright CI.</p>
+            <h3 data-i18n="proto.lan_title">Desktop client, LAN inbound, and quality gates</h3>
+            <p data-i18n="proto.lan_body">Tauri v2 desktop app (Windows, macOS, Linux) with privileged 3-OS TUN plus authenticated LAN mixed ports, verified by ruff, mypy (39 files), node --test, cargo test, dual-pass E2E, and Playwright CI.</p>
           </div>
         </div>
       </div>

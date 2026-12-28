@@ -1079,6 +1079,18 @@ body {
   border-block-start: 1px solid var(--code-border);
 }
 
+.code-link {
+  color: #5eead4;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.22em;
+  transition: color 160ms var(--ease-out);
+}
+
+.code-link:hover {
+  color: #99f6e4;
+}
+
 /* Protocol Summary */
 .protocol-summary {
   display: grid;

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import subprocess
 import sys
@@ -159,6 +160,10 @@ def build_release_notes(
         "```bash",
         "docker compose -f docker-compose.ghcr.yml pull && docker compose -f docker-compose.ghcr.yml up -d",
         "```",
+        "",
+        "### Desktop Client & Checksums",
+        "- Windows/macOS/Linux installers and `SHA256SUMS.txt` are on the GitHub Release page.",
+        "- Unsigned first run: macOS `xattr -cr /Applications/relay-box.app`; Windows SmartScreen **More info -> Run anyway**.",
     ]
     if prev_tag:
         compare_url = f"https://github.com/{repo_slug}/compare/{prev_tag}...{tag}"
@@ -222,11 +227,34 @@ def validate_repo_versions(repo_root: Path) -> list[str]:
             r"release-v([0-9][^\s\"')-]+)-0b847a",
             "README.zh-CN.md release badge",
         ),
+        (
+            repo_root / "desktop" / "Cargo.toml",
+            r'(?ms)^\[workspace\.package\][^\[]*?^version\s*=\s*"([^"]+)"',
+            "desktop/Cargo.toml workspace version",
+        ),
     ]
     for path, pat, label in checks:
         found = _extract_single(path, pat, label, errors)
         if found is not None and found != expected_bare:
             errors.append(f"Version mismatch in {label}: found {found!r}, expected {expected_bare!r}")
+
+    tauri_conf_path = repo_root / "desktop" / "src-tauri" / "tauri.conf.json"
+    if not tauri_conf_path.is_file():
+        errors.append(f"Missing file: {tauri_conf_path}")
+    else:
+        try:
+            tauri_conf = json.loads(tauri_conf_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            errors.append(f"Invalid JSON in {tauri_conf_path}: {exc}")
+        else:
+            found_tauri = tauri_conf.get("version") if isinstance(tauri_conf, dict) else None
+            if not isinstance(found_tauri, str) or not found_tauri.strip():
+                errors.append(f"Could not find desktop/src-tauri/tauri.conf.json version in {tauri_conf_path}")
+            elif found_tauri.strip() != expected_bare:
+                errors.append(
+                    f"Version mismatch in desktop/src-tauri/tauri.conf.json version: "
+                    f"found {found_tauri.strip()!r}, expected {expected_bare!r}"
+                )
 
     changelog_path = repo_root / "CHANGELOG.md"
     if not changelog_path.is_file():

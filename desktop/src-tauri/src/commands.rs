@@ -740,10 +740,10 @@ pub async fn helper_install(
     #[cfg(target_os = "windows")]
     {
         let _ = &state;
-        return Err(format!(
+        Err(format!(
             "Run an elevated Administrator shell to install {} as the relay-box helper service.",
             helper_src.display()
-        ));
+        ))
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -799,10 +799,10 @@ pub async fn helper_uninstall(
     #[cfg(target_os = "windows")]
     {
         let _ = &state;
-        return Err(
+        Err(
             "Run an elevated Administrator shell to stop and remove relay-box-helper.exe."
                 .to_string(),
-        );
+        )
     }
 
     #[cfg(not(target_os = "windows"))]

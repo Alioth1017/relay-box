@@ -6,15 +6,16 @@
 
 <p align="center"><a href="README.md">English</a> | <strong>简体中文</strong> | <a href="https://alioth1017.github.io/relay-box/">项目主页</a> | <a href="CHANGELOG.md">更新日志</a></p>
 
-<p align="center">基于 <code>sing-box</code> 的多地区中转与 6 格式订阅汇聚网关：支持多协议公网入站（VLESS + Reality、Hysteria2 端口跳跃、WS、AnyTLS、TUIC）、WireGuard 与静态出口链式代理、8 家 DNS-01 自动 HTTPS、异步多机联邦、Telegram Bot 双向运维及独立 Web 控制台。支持 <strong>Docker</strong>（标准 / 非 root 只读加固 / Linux 透明网关 TUN）与 <strong>跨平台裸金属</strong>（Linux <code>systemd</code> / macOS <code>launchd</code>）部署。</p>
+<p align="center">基于 <code>sing-box</code> 的多地区中转、6 格式订阅汇聚网关与 <strong>跨平台桌面客户端（Tauri v2）</strong>。服务端支持多协议公网入站（VLESS + Reality、Hysteria2 端口跳跃、WS、AnyTLS、TUIC）、WireGuard 与静态出口链式代理、8 家 DNS-01 自动 HTTPS、异步多机联邦、Telegram Bot 双向运维及独立 Web 控制台；桌面端覆盖 <strong>Windows / macOS / Linux</strong>，提供本地 <code>sing-box</code>、系统代理、三平台特权 TUN、0ms 地区切换与 SPKI 证书锁定远程纳管。</p>
 
 <p align="center">
   <a href="https://github.com/Alioth1017/relay-box/actions/workflows/ci.yml"><img src="https://github.com/Alioth1017/relay-box/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="https://github.com/Alioth1017/relay-box/actions/workflows/docker-publish.yml"><img src="https://github.com/Alioth1017/relay-box/actions/workflows/docker-publish.yml/badge.svg" alt="Publish Docker Image" /></a>
+  <a href="https://github.com/Alioth1017/relay-box/actions/workflows/desktop-ci.yml"><img src="https://github.com/Alioth1017/relay-box/actions/workflows/desktop-ci.yml/badge.svg" alt="Desktop CI" /></a>
+  <a href="https://github.com/Alioth1017/relay-box/actions/workflows/release.yml"><img src="https://github.com/Alioth1017/relay-box/actions/workflows/release.yml/badge.svg" alt="Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
   <img src="https://img.shields.io/badge/release-v2.2.0-0b847a" alt="Release" />
   <img src="https://img.shields.io/badge/sing--box-v1.14.9-2ea44f" alt="sing-box" />
-  <img src="https://img.shields.io/badge/platform-linux%2Famd64%20%7C%20linux%2Farm64%20%7C%20macOS-informational" alt="Platform" />
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-informational" alt="Platform" />
 </p>
 
 ---
@@ -24,6 +25,8 @@
 将任意联网主机（**Linux / macOS Intel `x86_64` / Apple Silicon `arm64` / NAS**）部署为无人值守的多地区代理中转网关，零 `docker.sock` 与外部数据库依赖：
 
 ```text
+[桌面客户端]     ──(Tauri v2 / 系统代理 / TUN)───────▶ [relay-box-helper (三平台 TUN)] ──▶ [本地 sing-box | 0ms 地区与模式切换]
+                                                  └──▶ [SPKI 锁定远端节点控制器]       ──▶ [系统钥匙串 | 动态托盘 | 自动更新]
 [局域网 / TUN]   ──(mixed 认证 / rb-tun0)─────────▶ [relay-box :20810-2081N / tun] ──▶ [上游地区 (+ WG / socks / http / uri 出口)]
 [公网客户端]     ──(Reality / Hy2+mport / WS /    ▶ [relay-box :20820-:20824]      ──▶ [独立凭据分流 + 公网 direct DNS 护栏]
                     AnyTLS / TUIC v5)
@@ -32,6 +35,7 @@
 ```
 
 **典型场景**：
+- 在 Windows、macOS 或 Linux 上直接使用 **Tauri v2 桌面客户端**：一键开启系统代理或特权 TUN、实时切换规则/全局/直连模式与 0ms 切换地区，并通过 SPKI 证书锁定远程纳管多台自建节点。
 - 家庭软路由 / NAS / Mac 作为统一出口网关，提供带账密认证的分地区 HTTP/SOCKS5 代理，并支持 Linux 透明网关（`docker-compose.tun.yml`）与精细域名分流（`route_rules` + `.srs` 规则集）。
 - 对外开放 VLESS + Reality（`20820/tcp`）及可选 Hysteria2（`20821/udp` 支持 `mport` 端口跳跃）、VLESS + WS（`20822/tcp`）、AnyTLS（`20823/tcp`）、TUIC v5（`20824/udp`），按订阅强隔离凭据、有效期与月度流量配额。
 - 零手写 JSON 将任意地区串联至静态 `socks`、`http`、`uri` 或 **WireGuard** 落地出口（支持浏览器纯前端一键粘贴 `.conf` 导入）。
@@ -40,6 +44,13 @@
 ---
 
 ## 核心特性
+
+### 跨平台桌面客户端（Tauri v2）
+- **本地 `sing-box` 与系统代理**：零构建桌面 UI 搭配 Rust/Tauri v2 壳，内嵌精简 Python 运行时与 `sing-box`，原生切换 OS 系统代理并在退出时自动清理恢复。
+- **三平台特权 TUN（`relay-box-helper`）**：独立最小权限守护进程——macOS `utun` `LaunchDaemon`、Windows Wintun Service 与 Linux `systemd`（`CAP_NET_ADMIN`）——具备 IPC 对端鉴权、长度前缀帧协议、AST 配置净化与 DNS 崩溃恢复。
+- **0ms 地区切换与模式控制**：通过 `clash_api` 免重启即时切换出口地区与 `规则 / 全局 / 直连`（`Rule` / `Global` / `Direct`）模式。
+- **多节点远程控制器**：通过 TLS **SPKI 公钥指纹锁定**与 **OS 钥匙串（Keychain）**安全保存凭据，在同一桌面窗口远程纳管多台 `relay-box` 节点。
+- **原生桌面生命周期**：动态托盘图标（空闲/系统代理/TUN 三态）、单实例锁、开机自启、中英文双语界面以及 **Ed25519 签名自动更新**（随构建注入 `RELAY_UPDATER_PUBKEY` 启用）。
 
 ### 多协议中转、链式出口与智能路由
 - **单容器开箱即用**：内置 `sing-box v1.14.9`、`acme.sh v3.1.0`、`PyYAML`、`segno` 与轻量 Python `supervisor`，观测/配额/审计直接基于内置 `sqlite3` WAL。
@@ -93,7 +104,52 @@
 
 ---
 
-## 方式一：Docker 容器部署（推荐）
+## 方式一：桌面客户端（Windows / macOS / Linux）
+
+前往 [GitHub Releases](https://github.com/Alioth1017/relay-box/releases) 下载对应平台安装包及 `SHA256SUMS.txt` 校验文件。
+
+### 1. 下载与 `SHA256SUMS.txt` 完整性校验
+
+```bash
+# macOS
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+
+# Linux
+sha256sum -c SHA256SUMS.txt --ignore-missing
+```
+
+```powershell
+# Windows (PowerShell)
+Get-FileHash .\relay-box_*.exe -Algorithm SHA256
+Get-Content .\SHA256SUMS.txt
+```
+
+### 2. 未签名构建首次启动说明
+
+若当前下载的安装包尚未进行平台商业代码签名：
+- **macOS（`.dmg`）**：将 `relay-box.app` 拖入 `/Applications` 后，执行以下命令清除隔离属性再启动：
+  ```bash
+  xattr -cr /Applications/relay-box.app
+  ```
+- **Windows（`.exe`）**：若出现 Microsoft Defender SmartScreen 提示，点击 **「更多信息」->「仍要运行」**。
+- **Linux（`.deb` / `.AppImage`）**：`.deb` 可执行 `sudo apt install ./relay-box_*.deb`；`.AppImage` 需先赋予执行权限：
+  ```bash
+  chmod +x ./relay-box_*.AppImage
+  ./relay-box_*.AppImage
+  ```
+
+### 3. （可选）安装三平台特权 TUN 助手
+
+系统代理模式无需提权即可使用；如需开启全局 **TUN 模式**，可在桌面端按提示安装 `relay-box-helper`：
+- **macOS**：通过 `osascript` 弹窗授权安装 `io.github.alioth1017.relay-box-helper` `LaunchDaemon`。
+- **Linux**：通过 `pkexec` 提权安装 `systemd` service/socket（`CAP_NET_ADMIN`）。
+- **Windows**：在**管理员（Administrator）**终端执行 Wintun helper 服务安装。
+
+> 应用内一键静默更新仅在注入 `RELAY_UPDATER_PUBKEY` 的正式签名构建中启用；未签名版本检测到新版本后将引导跳转至 GitHub Releases 下载。
+
+---
+
+## 方式二：Docker 容器部署（服务端网关，推荐）
 
 ### 1. 标准启动（GHCR 预构建 / 本地构建）
 
@@ -158,7 +214,7 @@ docker compose -f docker-compose.tun.yml up -d
 
 ---
 
-## 方式二：跨平台裸金属部署（Linux / macOS，无需 Docker）
+## 方式三：跨平台裸金属部署（Linux / macOS，无需 Docker）
 
 通过 [scripts/baremetal.sh](scripts/baremetal.sh) 直接运行同一套引擎与控制台：
 
@@ -217,11 +273,12 @@ docker compose -f docker-compose.tun.yml up -d
 ## 测试与 CI
 
 ```bash
-# 静态检查、类型校验与 JS 单测
+# 静态检查、类型校验、JS 单测与桌面端 Rust 工作区测试
 uvx ruff check app scripts tests
 uvx --with types-PyYAML mypy
 node --test tests/wg_import.test.mjs
 python3 scripts/extract_changelog.py --validate
+cargo test --manifest-path desktop/Cargo.toml --workspace
 
 # 容器内全量单元测试（真实 sing-box v1.14.9、PyYAML、segno）
 docker run --rm --entrypoint python3 -v "$PWD:/app" -w /app relay-box:local -W default -m unittest discover -s tests -v
@@ -230,8 +287,9 @@ docker run --rm --entrypoint python3 -v "$PWD:/app" -w /app relay-box:local -W d
 python3 tests/e2e_smoke.py --image relay-box:local
 ```
 
-- **CI**（[.github/workflows/ci.yml](.github/workflows/ci.yml)）：自动运行 `ruff`、`mypy`（37 个核心源文件）、`py_compile`、JS 语法与 `node --test tests/wg_import.test.mjs`、全部 4 份 Compose 校验、容器内单测，以及基于**锁定版本 Playwright Chromium** 的无头浏览器回归门禁（`tests/ui_smoke.py`）。
-- **自动发布**（[.github/workflows/docker-publish.yml](.github/workflows/docker-publish.yml)）：推送 `v*` 标签自动构建推送 `linux/amd64` + `linux/arm64` 镜像至 `ghcr.io/<owner>/relay-box` 并创建 GitHub Release。
+- **CI**（[.github/workflows/ci.yml](.github/workflows/ci.yml)）：自动运行 `ruff`、`mypy`（39 个核心源文件）、`py_compile`、更新日志与版本一致性校验、JS 语法与 `node --test tests/wg_import.test.mjs`、Compose 校验、容器内单测、基于**锁定版本 Playwright Chromium** 的无头浏览器回归门禁（`tests/ui_smoke.py`），以及 **`python-windows-test`**（`windows-latest` 上的 Python 3.12 全量单测）。
+- **桌面端 CI**（[.github/workflows/desktop-ci.yml](.github/workflows/desktop-ci.yml)）：自动检查桌面 UI 语法、`en`/`zh-CN` i18n 键一致性、零 `innerHTML` 安全门禁，并在 `ubuntu-22.04`、`macos-15`、`windows-latest` 三平台矩阵执行 `cargo fmt`、`cargo clippy -D warnings` 与 `cargo test --manifest-path desktop/Cargo.toml --workspace`。
+- **统一发布**（[.github/workflows/release.yml](.github/workflows/release.yml)）：推送 `v*` 标签自动构建推送 `linux/amd64` + `linux/arm64` GHCR 镜像、打包三平台 Tauri v2 桌面安装包、生成 `SHA256SUMS.txt` 与可选 Ed25519 更新清单（`latest.json`），并创建 GitHub Release。
 
 ---
 

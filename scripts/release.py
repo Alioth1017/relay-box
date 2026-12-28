@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare a relay-box release: archive [Unreleased] in CHANGELOG.md and bump all 5 version refs."""
+"""Prepare a relay-box release: archive [Unreleased] in CHANGELOG.md and bump all version refs."""
 
 from __future__ import annotations
 
@@ -23,12 +23,28 @@ from extract_changelog import (  # noqa: E402
     validate_repo_versions,
 )
 
+LOCAL_CARGO_PACKAGES = (
+    "relay-box-desktop",
+    "relay-box-helper",
+    "relay-box-ipc",
+    "relay-box-sysproxy",
+)
+
 
 def _replace_required(text: str, pattern: str, replacement: str, label: str) -> str:
     new_text, count = re.subn(pattern, replacement, text, count=1)
     if count != 1:
         raise RuntimeError(f"Failed to update {label} (expected 1 match, got {count})")
     return new_text
+
+
+def _update_cargo_lock_workspace_versions(text: str, bare: str) -> str:
+    """Update `version = "..."` only for the 4 local workspace crates in Cargo.lock."""
+    updated = text
+    for pkg in LOCAL_CARGO_PACKAGES:
+        pat = rf'(?ms)(^\[\[package\]\]\r?\nname\s*=\s*"{re.escape(pkg)}"\r?\nversion\s*=\s*")[^"]+("(?!\r?\nsource\s*=))'
+        updated = _replace_required(updated, pat, rf"\g<1>{bare}\g<2>", f"desktop/Cargo.lock ({pkg})")
+    return updated
 
 
 def _update_changelog_text(
@@ -98,7 +114,7 @@ def bump_release(
     dry_run: bool = False,
     allow_empty: bool = False,
 ) -> dict[str, Any]:
-    """Archive [Unreleased] into `version` and synchronize all 5 version references."""
+    """Archive [Unreleased] into `version` and synchronize all version references."""
     tag = normalize_version(version)
     bare = tag[1:]
     date_str = release_date or dt.date.today().isoformat()
@@ -147,6 +163,18 @@ def bump_release(
             rf"\g<1>{tag}\g<2>",
             "README.zh-CN.md",
         ),
+        (
+            repo_root / "desktop" / "Cargo.toml",
+            r'(?ms)(^\[workspace\.package\][^\[]*?^version\s*=\s*")[^"]+(")',
+            rf"\g<1>{bare}\g<2>",
+            "desktop/Cargo.toml",
+        ),
+        (
+            repo_root / "desktop" / "src-tauri" / "tauri.conf.json",
+            r'("version"\s*:\s*")[^"]+(")',
+            rf"\g<1>{bare}\g<2>",
+            "desktop/src-tauri/tauri.conf.json",
+        ),
     ]
 
     staged_writes: list[tuple[Path, str]] = [(changelog_path, new_changelog)]
@@ -155,6 +183,11 @@ def bump_release(
             raise FileNotFoundError(f"Missing version file: {path}")
         updated = _replace_required(path.read_text(encoding="utf-8"), pat, repl, label)
         staged_writes.append((path, updated))
+
+    cargo_lock_path = repo_root / "desktop" / "Cargo.lock"
+    if cargo_lock_path.is_file():
+        updated_lock = _update_cargo_lock_workspace_versions(cargo_lock_path.read_text(encoding="utf-8"), bare)
+        staged_writes.append((cargo_lock_path, updated_lock))
 
     if not dry_run:
         for path, content in staged_writes:

@@ -1,0 +1,16 @@
+{
+  "bundle": {
+    "targets": [
+      "nsis"
+    ],
+    "externalBin": [
+      "binaries/sing-box",
+      "binaries/relay-box-helper"
+    ],
+    "resources": {
+      "resources/python": "resources/python",
+      "resources/backend": "resources/backend",
+      "resources/wintun.dll": "wintun.dll"
+    }
+  }
+}

@@ -77,6 +77,30 @@ jobs:
           }
           console.log(`i18n parity OK (${zh.length}/${en.length})`);
           JS
+          node - <<'JS'
+          const fs = require("fs");
+          const vm = require("vm");
+          const src = fs.readFileSync("docs/main.js", "utf8");
+          const start = src.indexOf("const I18N = {");
+          const end = src.indexOf("\nfunction writeStorage(", start);
+          if (start === -1 || end === -1) {
+            console.error("Could not locate I18N object in docs/main.js");
+            process.exit(1);
+          }
+          const ctx = {};
+          vm.createContext(ctx);
+          vm.runInContext(src.slice(start, end) + "\nthis.__I18N = I18N;", ctx);
+          const i18n = ctx.__I18N || {};
+          const zh = Object.keys(i18n["zh-CN"] || {}).sort();
+          const en = Object.keys(i18n["en"] || {}).sort();
+          const missEn = zh.filter((k) => !en.includes(k));
+          const missZh = en.filter((k) => !zh.includes(k));
+          if (missEn.length || missZh.length || !zh.length) {
+            console.error({ zh: zh.length, en: en.length, missEn, missZh });
+            process.exit(1);
+          }
+          console.log(`docs i18n parity OK (${zh.length}/${en.length})`);
+          JS
 
       - name: Validate Compose files
         run: |
@@ -98,6 +122,9 @@ jobs:
             -v "${GITHUB_WORKSPACE}/scripts:/opt/relay-box/scripts:ro" \
             -v "${GITHUB_WORKSPACE}/tests:/opt/relay-box/tests:ro" \
             -v "${GITHUB_WORKSPACE}/desktop/scripts:/opt/relay-box/desktop/scripts:ro" \
+            -v "${GITHUB_WORKSPACE}/desktop/Cargo.toml:/opt/relay-box/desktop/Cargo.toml:ro" \
+            -v "${GITHUB_WORKSPACE}/desktop/Cargo.lock:/opt/relay-box/desktop/Cargo.lock:ro" \
+            -v "${GITHUB_WORKSPACE}/desktop/src-tauri/tauri.conf.json:/opt/relay-box/desktop/src-tauri/tauri.conf.json:ro" \
             -v "${GITHUB_WORKSPACE}/docs:/opt/relay-box/docs:ro" \
             -v "${GITHUB_WORKSPACE}/deploy:/opt/relay-box/deploy:ro" \
             -v "${GITHUB_WORKSPACE}/CHANGELOG.md:/opt/relay-box/CHANGELOG.md:ro" \

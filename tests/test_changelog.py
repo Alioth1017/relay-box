@@ -136,11 +136,37 @@ class TestChangelogAndRelease(unittest.TestCase):
             "app/__init__.py",
             "app/web/index.html",
             "docs/index.html",
+            "desktop/Cargo.toml",
+            "desktop/src-tauri/tauri.conf.json",
         ]
         for rel_path in files:
             target = dest / rel_path
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(REPO_ROOT / rel_path, target)
+        cargo_lock = REPO_ROOT / "desktop" / "Cargo.lock"
+        if cargo_lock.is_file():
+            target = dest / "desktop" / "Cargo.lock"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(cargo_lock, target)
+
+    def test_validate_repo_versions_catches_desktop_mismatches(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._copy_release_fixture(root)
+            self.assertEqual(ec.validate_repo_versions(root), [])
+
+            cargo_toml = root / "desktop" / "Cargo.toml"
+            orig_cargo = cargo_toml.read_text(encoding="utf-8")
+            cargo_toml.write_text(orig_cargo.replace('version = "2.2.0"', 'version = "9.9.9"', 1), encoding="utf-8")
+            errors = ec.validate_repo_versions(root)
+            self.assertTrue(any("desktop/Cargo.toml workspace version" in e for e in errors), errors)
+            cargo_toml.write_text(orig_cargo, encoding="utf-8")
+
+            tauri_conf = root / "desktop" / "src-tauri" / "tauri.conf.json"
+            orig_tauri = tauri_conf.read_text(encoding="utf-8")
+            tauri_conf.write_text(orig_tauri.replace('"version": "2.2.0"', '"version": "8.8.8"', 1), encoding="utf-8")
+            errors = ec.validate_repo_versions(root)
+            self.assertTrue(any("desktop/src-tauri/tauri.conf.json version" in e for e in errors), errors)
 
     def test_release_script_dry_run_and_actual_bump(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -178,10 +204,20 @@ class TestChangelogAndRelease(unittest.TestCase):
             self.assertIn(f'__version__ = "{cur_ver}"', (root / "app" / "__init__.py").read_text(encoding="utf-8"))
             self.assertIn("Automated changelog verification.", dry_res["release_notes"])
 
-            # Actual bump updates all 6 files and passes validate_repo_versions
+            # Actual bump updates all version files (including desktop Cargo/Tauri/Cargo.lock) and validates
             res = rel.bump_release("99.0.0", repo_root=root, release_date="2026-12-26", dry_run=False)
             self.assertEqual(res["tag"], "v99.0.0")
             self.assertEqual(ec.validate_repo_versions(root), [])
+            self.assertIn('version = "99.0.0"', (root / "desktop" / "Cargo.toml").read_text(encoding="utf-8"))
+            self.assertIn('"version": "99.0.0"', (root / "desktop" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
+            lock_path = root / "desktop" / "Cargo.lock"
+            if lock_path.is_file():
+                lock_text = lock_path.read_text(encoding="utf-8")
+                for pkg in rel.LOCAL_CARGO_PACKAGES:
+                    self.assertRegex(
+                        lock_text,
+                        rf'(?ms)^\[\[package\]\]\r?\nname\s*=\s*"{pkg}"\r?\nversion\s*=\s*"99\.0\.0"',
+                    )
             updated_cl = cl.read_text(encoding="utf-8")
             self.assertIn("## [v99.0.0] - 2026-12-26", updated_cl)
             self.assertIn("[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v99.0.0...HEAD", updated_cl)

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Cross-Platform Compatibility Layer & Desktop Runtime (`app/platform_compat.py`, `app/supervisor_control.py`, `app/supervisor.py`)**: Added stdlib-only POSIX/Windows OS abstractions (DACL/mode hardening, file locks, process inspection, `CREATE_NO_WINDOW`), `ExternalSingBoxRunner` for externally managed desktop `sing-box` cores, `clash_mode` routing rules (`Rule`/`Global`/`Direct`), dual-stack TUN defaults, and desktop control IPC.
+- **Tauri v2 Desktop Client & Zero-Build UI (`desktop/src-tauri/`, `desktop/ui/`, `desktop/crates/sysproxy/`)**: Added cross-platform desktop app for Windows, macOS, and Linux bundling a local `sing-box` core and Python runtime, native OS system proxy toggling with exit cleanup, 0ms region and routing-mode switching, multi-node remote gateway controller with TLS **SPKI certificate pinning**, and a bilingual zero-build UI with strict zero-`innerHTML` CSP.
+- **Privileged 3-OS TUN Helper (`desktop/helper/`, `desktop/crates/ipc/`)**: Added `relay-box-helper` daemon with OS-native service manifests (macOS `utun` `LaunchDaemon`, Windows Wintun Service, Linux `systemd` unit with `CAP_NET_ADMIN` / `ProtectSystem=strict`), length-prefixed IPC framing, AST-level TUN config sanitization, and automatic DNS backup/crash recovery.
+- **Native Desktop Lifecycle & Signed Auto-Updater (`desktop/src-tauri/src/tray.rs`, `keychain.rs`, `updater.rs`)**: Added dynamic three-state tray icons (`idle`/`proxy`/`tun`), OS Keychain credential storage, single-instance locking, launch-at-login (`autostart`), and Ed25519-verified Tauri v2 auto-updater (gated on compile-time `RELAY_UPDATER_PUBKEY`).
+- **Unified Release, Pinned Staging & Desktop CI (`.github/workflows/desktop-ci.yml`, `.github/workflows/release.yml`, `desktop/scripts/stage_resources.py`)**: Added SHA-256-verified, ZipSlip-safe resource staging for `sing-box`, `python-build-standalone`, and `wintun`; cross-OS Rust matrix CI (`ubuntu-22.04`, `macos-15`, `windows-latest`) with `desktop/ui/` XSS/i18n gates; `python-windows-test` in `ci.yml`; and unified `release.yml` publishing GHCR images, desktop installers, `SHA256SUMS.txt`, and updater manifests.
+
+### Security
+- **3-Gate Fail-Closed Desktop Auth & IPC Peer Auth (`app/admin_auth.py`, `desktop/crates/ipc/src/peer_auth.rs`)**: Restricted desktop bootstrap token auth (`load_desktop_auth_token`) and single-use exchange codes behind loopback/fail-closed gates, and enforced OS peer-credential verification on privileged helper IPC sockets/named pipes before accepting TUN commands.
+
+### Changed
+- **Documentation, Homepage & Static Analysis (`README.md`, `README.zh-CN.md`, `docs/`, `pyproject.toml`)**: Updated bilingual READMEs and GitHub Pages homepage to highlight the Tauri v2 Desktop Client alongside the server gateway (checksum verification, unsigned first-run steps, helper elevation notes), switched release badges to `release.yml` with a new `Desktop CI` badge, and expanded `mypy` coverage to 39 modules (including `app/platform_compat.py` and `app/supervisor_control.py`).
+
+### Fixed
+- **Cross-Platform CI & Updater Stability (`app/builder.py`, `app/fetcher.py`, `desktop/src-tauri/src/updater.rs`, `tests/`)**: Fixed Windows path/socket/test compatibility across the Python backend and test suite, resolved signed-updater startup panics and shutdown races, added missing tray icon assets, and pinned `ubuntu-24.04` for Playwright CI runs.
+
 ## [v2.2.0] - 2026-12-28
 
 ### Added

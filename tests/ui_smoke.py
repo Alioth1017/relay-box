@@ -194,8 +194,11 @@ def run_ui_smoke(image: str) -> None:
             expect(page.locator("#wg-import-dialog")).to_be_hidden()
             expect(page.locator('#exit-nodes-list input[value="198.51.100.77"]')).to_be_visible()
 
-            # 5. Export tab & format switch
+            # 5. Export tab & format switch (discard unsaved WG import changes from Step 4)
             page.click('[data-tab="export"]')
+            expect(page.locator("#confirm-dialog")).to_be_visible()
+            expect(page.locator("#confirm-dialog-ok")).to_have_text("放弃更改")
+            page.click("#confirm-dialog-ok")
             expect(page.locator("#tab-export")).to_be_visible()
             page.click('[data-export-format="clash"]')
             page.click('[data-export-format="singbox"]')

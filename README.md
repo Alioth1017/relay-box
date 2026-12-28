@@ -6,15 +6,16 @@
 
 <p align="center"><strong>English</strong> | <a href="README.zh-CN.md">简体中文</a> | <a href="https://alioth1017.github.io/relay-box/">Project Homepage</a> | <a href="CHANGELOG.md">Changelog</a></p>
 
-<p align="center">Self-hosted multi-region <code>sing-box</code> relay &amp; 6-format subscription hub with multi-protocol public inbounds (VLESS + Reality, Hysteria2 + port hopping, WS, AnyTLS, TUIC), WireGuard / static exit chaining, 8-provider DNS-01 HTTPS, async multi-node federation, Telegram Bot two-way ops, and a standalone Web Admin console. Supports <strong>Docker</strong> (default, hardened non-root read-only, or Linux TUN) and <strong>bare-metal</strong> (Linux <code>systemd</code> / macOS <code>launchd</code>).</p>
+<p align="center">Self-hosted multi-region <code>sing-box</code> relay, 6-format subscription hub, and <strong>Cross-Platform Desktop Client (Tauri v2)</strong>. Server gateway includes multi-protocol public inbounds (VLESS + Reality, Hysteria2 + port hopping, WS, AnyTLS, TUIC), WireGuard / static exit chaining, 8-provider DNS-01 HTTPS, async multi-node federation, Telegram Bot two-way ops, and a standalone Web Admin console. Desktop app brings local <code>sing-box</code>, OS system proxy, privileged 3-OS TUN, 0ms region switching, and SPKI-pinned remote node control to <strong>Windows, macOS, and Linux</strong>.</p>
 
 <p align="center">
   <a href="https://github.com/Alioth1017/relay-box/actions/workflows/ci.yml"><img src="https://github.com/Alioth1017/relay-box/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="https://github.com/Alioth1017/relay-box/actions/workflows/docker-publish.yml"><img src="https://github.com/Alioth1017/relay-box/actions/workflows/docker-publish.yml/badge.svg" alt="Publish Docker Image" /></a>
+  <a href="https://github.com/Alioth1017/relay-box/actions/workflows/desktop-ci.yml"><img src="https://github.com/Alioth1017/relay-box/actions/workflows/desktop-ci.yml/badge.svg" alt="Desktop CI" /></a>
+  <a href="https://github.com/Alioth1017/relay-box/actions/workflows/release.yml"><img src="https://github.com/Alioth1017/relay-box/actions/workflows/release.yml/badge.svg" alt="Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
   <img src="https://img.shields.io/badge/release-v2.2.0-0b847a" alt="Release" />
   <img src="https://img.shields.io/badge/sing--box-v1.14.9-2ea44f" alt="sing-box" />
-  <img src="https://img.shields.io/badge/platform-linux%2Famd64%20%7C%20linux%2Farm64%20%7C%20macOS-informational" alt="Platform" />
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-informational" alt="Platform" />
 </p>
 
 ---
@@ -24,6 +25,8 @@
 Turn any networked host (**Linux / macOS Intel `x86_64` / Apple Silicon `arm64` / NAS**) into an unattended multi-region proxy gateway with zero `docker.sock` access or external database dependencies:
 
 ```text
+[Desktop Client]   ──(Tauri v2 / Sysproxy / TUN)────▶ [relay-box-helper (3-OS TUN)] ──▶ [Local sing-box | 0ms Region / Mode]
+                                                  └──▶ [SPKI-pinned Remote Nodes]    ──▶ [OS Keychain | Dynamic Tray | Updater]
 [LAN / Linux TUN]  ──(mixed auth / rb-tun0)─────────▶ [relay-box :20810-2081N / tun] ──▶ [Regions (+ WG / socks / http / uri exits)]
 [Public clients]   ──(Reality / Hy2+mport / WS /    ▶ [relay-box :20820-:20824]      ──▶ [Per-sub creds + scoped direct DNS guard]
                       AnyTLS / TUIC v5)
@@ -32,6 +35,7 @@ Turn any networked host (**Linux / macOS Intel `x86_64` / Apple Silicon `arm64` 
 ```
 
 **Typical use cases**:
+- Use the **Tauri v2 Desktop Client** on Windows, macOS, or Linux for one-click system proxy or privileged TUN routing, instant Rule/Global/Direct mode switching, 0ms region changes, and SPKI-pinned remote control of self-hosted `relay-box` gateways.
 - Run a unified LAN or Linux transparent gateway (`docker-compose.tun.yml`) offering authenticated per-region HTTP/SOCKS5 ports with scoped domain routing (`route_rules` + `.srs` rule-sets).
 - Expose VLESS + Reality (`20820/tcp`) alongside optional Hysteria2 (`20821/udp` with `mport` port hopping), VLESS + WS (`20822/tcp`), AnyTLS (`20823/tcp`), and TUIC v5 (`20824/udp`), with isolated per-subscription credentials, expiry dates, and monthly traffic quotas.
 - Chain any region through static `socks`, `http`, single-node `uri`, or **WireGuard** exits (with one-click client-side `.conf` paste import) without hand-editing JSON.
@@ -40,6 +44,13 @@ Turn any networked host (**Linux / macOS Intel `x86_64` / Apple Silicon `arm64` 
 ---
 
 ## Key Features
+
+### Cross-Platform Desktop Client (Tauri v2)
+- **Local `sing-box` & OS system proxy**: Zero-build desktop UI paired with a Rust/Tauri v2 shell, bundled Python runtime and `sing-box`, and native OS system proxy toggling with automatic cleanup on exit.
+- **Privileged 3-OS TUN (`relay-box-helper`)**: Dedicated helper daemon running with minimal OS privileges — macOS `utun` `LaunchDaemon`, Windows Wintun Service, and Linux `systemd` unit (`CAP_NET_ADMIN`) — protected by IPC peer authentication, length-prefixed framing, AST config sanitization, and DNS crash recovery.
+- **0ms region switching & routing modes**: Switch regions and `Rule` / `Global` / `Direct` modes instantly through `clash_api` without restarting `sing-box`.
+- **Multi-node remote controller**: Manage remote `relay-box` gateways directly from the desktop app using TLS **SPKI certificate pinning** and **OS Keychain** credential storage.
+- **Native desktop lifecycle**: Dynamic status tray icons (`idle` / `proxy` / `tun`), single-instance lock, launch-at-login (`autostart`), bilingual UI (`en` / `zh-CN`), and **Ed25519 signed auto-updater** (enabled on signed releases carrying `RELAY_UPDATER_PUBKEY`).
 
 ### Multi-Protocol Relay, Chaining & Smart Routing
 - **Single-container, zero external DB**: Bundles `sing-box v1.14.9`, `acme.sh v3.1.0`, `PyYAML`, `segno`, and a lightweight Python `supervisor` (`sqlite3` WAL for telemetry, quotas, and audit history).
@@ -93,7 +104,52 @@ Turn any networked host (**Linux / macOS Intel `x86_64` / Apple Silicon `arm64` 
 
 ---
 
-## Option 1: Docker Compose (Recommended)
+## Option 1: Desktop Client (Windows / macOS / Linux)
+
+Download the prebuilt installer for your platform from [GitHub Releases](https://github.com/Alioth1017/relay-box/releases) along with `SHA256SUMS.txt`.
+
+### 1. Download & Verify Checksums (`SHA256SUMS.txt`)
+
+```bash
+# macOS
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+
+# Linux
+sha256sum -c SHA256SUMS.txt --ignore-missing
+```
+
+```powershell
+# Windows (PowerShell)
+Get-FileHash .\relay-box_*.exe -Algorithm SHA256
+Get-Content .\SHA256SUMS.txt
+```
+
+### 2. Unsigned First-Run Guidance
+
+If your downloaded build is not yet code-signed by a platform certificate authority:
+- **macOS (`.dmg`)**: Drag `relay-box.app` to `/Applications`, then clear the Gatekeeper quarantine attribute before first launch:
+  ```bash
+  xattr -cr /Applications/relay-box.app
+  ```
+- **Windows (`.exe`)**: If Microsoft Defender SmartScreen displays a prompt, click **More info** -> **Run anyway**.
+- **Linux (`.deb` / `.AppImage`)**: Install `.deb` with `sudo apt install ./relay-box_*.deb`, or make the AppImage executable:
+  ```bash
+  chmod +x ./relay-box_*.AppImage
+  ./relay-box_*.AppImage
+  ```
+
+### 3. Optional: Privileged TUN Helper Installation
+
+System proxy mode works without elevated permissions. To enable full-device **TUN mode**, install `relay-box-helper` from the desktop app (or follow the platform elevation prompt):
+- **macOS**: Installs the `io.github.alioth1017.relay-box-helper` `LaunchDaemon` via `osascript` administrator prompt.
+- **Linux**: Installs the `systemd` service/socket (`CAP_NET_ADMIN`) via `pkexec`.
+- **Windows**: Install/register the Wintun helper service from an elevated **Administrator** shell.
+
+> In-app auto-install updates require a signed release build configured with `RELAY_UPDATER_PUBKEY`; unsigned builds check for new versions and link directly to GitHub Releases.
+
+---
+
+## Option 2: Docker Compose (Server Gateway, Recommended)
 
 ### 1. Standard Start (GHCR or Local Build)
 
@@ -158,7 +214,7 @@ Switch `dns_mode` to `custom` before enabling TUN in **Global & Auth**. Leave `t
 
 ---
 
-## Option 2: Cross-Platform Bare-Metal (Linux / macOS, No Docker)
+## Option 3: Cross-Platform Bare-Metal (Linux / macOS, No Docker)
 
 Runs the exact same engine, Web Admin console, and `supervisor` directly via [scripts/baremetal.sh](scripts/baremetal.sh):
 
@@ -217,11 +273,12 @@ Bare-metal defaults bind Web Admin to `127.0.0.1:20890` and store runtime PID/st
 ## Testing & CI
 
 ```bash
-# Static quality & type checks
+# Static quality, type checks & desktop workspace tests
 uvx ruff check app scripts tests
 uvx --with types-PyYAML mypy
 node --test tests/wg_import.test.mjs
 python3 scripts/extract_changelog.py --validate
+cargo test --manifest-path desktop/Cargo.toml --workspace
 
 # Full containerized unit tests (real sing-box v1.14.9, PyYAML, segno)
 docker run --rm --entrypoint python3 -v "$PWD:/app" -w /app relay-box:local -W default -m unittest discover -s tests -v
@@ -230,8 +287,9 @@ docker run --rm --entrypoint python3 -v "$PWD:/app" -w /app relay-box:local -W d
 python3 tests/e2e_smoke.py --image relay-box:local
 ```
 
-- **CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)): Runs `ruff`, `mypy` (37 source files), `py_compile`, JS syntax & `node --test tests/wg_import.test.mjs`, all 4 Compose validations, containerized unit tests, and a **pinned Playwright headless Chromium UI smoke test** (`tests/ui_smoke.py`) against an isolated `relay-box:ci` container.
-- **Image publish** ([.github/workflows/docker-publish.yml](.github/workflows/docker-publish.yml)): Builds and pushes `linux/amd64` + `linux/arm64` images to `ghcr.io/<owner>/relay-box` on `v*` tags and automatically creates the GitHub Release.
+- **CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)): Runs `ruff`, `mypy` (39 source files), `py_compile`, changelog/version validation, JS syntax & `node --test tests/wg_import.test.mjs`, Compose validations, containerized unit tests, a **pinned Playwright headless Chromium UI smoke test** (`tests/ui_smoke.py`), and **`python-windows-test`** (Python 3.12 unit test suite on `windows-latest`).
+- **Desktop CI** ([.github/workflows/desktop-ci.yml](.github/workflows/desktop-ci.yml)): Runs desktop UI syntax checks, `en`/`zh-CN` i18n parity, zero-`innerHTML` enforcement, plus `cargo fmt`, `cargo clippy -D warnings`, and `cargo test --manifest-path desktop/Cargo.toml --workspace` across `ubuntu-22.04`, `macos-15`, and `windows-latest`.
+- **Unified Release** ([.github/workflows/release.yml](.github/workflows/release.yml)): Triggered on `v*` tags to build and publish multi-arch Docker images (`linux/amd64`, `linux/arm64` on GHCR), cross-platform Tauri v2 desktop installers (Windows, macOS, Linux), `SHA256SUMS.txt`, optional Ed25519 updater manifest (`latest.json`), and the GitHub Release.
 
 ---
 

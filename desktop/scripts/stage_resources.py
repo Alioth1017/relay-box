@@ -26,9 +26,10 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 SING_BOX_VERSION = "1.14.9"
 WINTUN_VERSION = "0.14.1"
 # Astral `python-build-standalone` release tag format (YYYYMMDD).
-# Populate per-target SHA-256 digests before enabling strict CI downloads.
-PYTHON_STANDALONE_TAG = "20260325"
-PYTHON_VERSION = "3.12.9"
+PYTHON_STANDALONE_TAG = "20261215"
+PYTHON_VERSION = "3.12.16"
+SEGNO_WHEEL_URL = "https://files.pythonhosted.org/packages/27/7c/abc460494640767edfce9c920da3e03df22327fc5e3d51c7857f50fd89c4/segno-1.6.1-py3-none-any.whl"
+SEGNO_WHEEL_SHA256 = "e90c6ff82c633f757a96d4b1fb06cc932589b5237f33be653f52252544ac64df"
 
 TRIM_STDLIB_DIRS: tuple[str, ...] = (
     "test",
@@ -60,6 +61,8 @@ class TargetSpec:
     sing_box_sha256: str = ""
     python_sha256: str = ""
     wintun_sha256: str = ""
+    pyyaml_wheel_url: str = ""
+    pyyaml_wheel_sha256: str = ""
 
     @property
     def sing_box_url(self) -> str:
@@ -69,7 +72,7 @@ class TargetSpec:
     @property
     def python_url(self) -> str:
         name = (
-            f"cpython-{PYTHON_VERSION}+{PYTHON_STANDALONE_TAG}"
+            f"cpython-{PYTHON_VERSION}%2B{PYTHON_STANDALONE_TAG}"
             f"-{self.python_triple}-install_only_stripped.{self.python_archive_ext}"
         )
         return (
@@ -90,6 +93,10 @@ TARGET_MAP: dict[str, TargetSpec] = {
         sing_box_exe="sing-box",
         python_triple="aarch64-apple-darwin",
         python_archive_ext="tar.gz",
+        sing_box_sha256="eabde74438348b7e4566515eb76a7b575578fd38578189ecbd98586e50c462b5",
+        python_sha256="608715a9847420a9928bdf8d2fb8138b85fdd688880a5f957c25513160597255",
+        pyyaml_wheel_url="https://files.pythonhosted.org/packages/a8/0c/38374f5bb272c051e2a69281d71cba6fdb983413e6758b84482905e29a5d/PyYAML-6.0.2-cp312-cp312-macosx_11_0_arm64.whl",
+        pyyaml_wheel_sha256="ce826d6ef20b1bc864f0a68340c8b3287705cae2f8b4b1d932177dcc76721725",
     ),
     "x86_64-apple-darwin": TargetSpec(
         triple="x86_64-apple-darwin",
@@ -98,6 +105,10 @@ TARGET_MAP: dict[str, TargetSpec] = {
         sing_box_exe="sing-box",
         python_triple="x86_64-apple-darwin",
         python_archive_ext="tar.gz",
+        sing_box_sha256="fd04b6a862e146e63d0669d2f94d390e128023a6a0290f25a16f243457d1a4c6",
+        python_sha256="c6383b7e07bfda82bde259e716b1a66b57e794601bc883c4a60a14d5685fa995",
+        pyyaml_wheel_url="https://files.pythonhosted.org/packages/86/0c/c581167fc46d6d6d7ddcfb8c843a4de25bdd27e4466938109ca68492292c/PyYAML-6.0.2-cp312-cp312-macosx_10_9_x86_64.whl",
+        pyyaml_wheel_sha256="c70c95198c015b85feafc136515252a261a84561b7b1d51e3384e0655ddf25ab",
     ),
     "x86_64-pc-windows-msvc": TargetSpec(
         triple="x86_64-pc-windows-msvc",
@@ -107,6 +118,11 @@ TARGET_MAP: dict[str, TargetSpec] = {
         python_triple="x86_64-pc-windows-msvc",
         python_archive_ext="tar.gz",
         needs_wintun=True,
+        sing_box_sha256="51fe912f6b357aca1863a747e9e521603c922fdc1557eecbef5f1271186c76f1",
+        python_sha256="51ce1061f62891598a63d3adefd55d4e6381ac82f2d2dbc7fe352511789831da",
+        wintun_sha256="07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51",
+        pyyaml_wheel_url="https://files.pythonhosted.org/packages/0c/e8/4f648c598b17c3d06e8753d7d13d57542b30d56e6c2dedf9c331ae56312e/PyYAML-6.0.2-cp312-cp312-win_amd64.whl",
+        pyyaml_wheel_sha256="7e7401d0de89a9a855c839bc697c079a4af81cf878373abd7dc625847d25cbd8",
     ),
     "x86_64-unknown-linux-gnu": TargetSpec(
         triple="x86_64-unknown-linux-gnu",
@@ -115,6 +131,10 @@ TARGET_MAP: dict[str, TargetSpec] = {
         sing_box_exe="sing-box",
         python_triple="x86_64-unknown-linux-gnu",
         python_archive_ext="tar.gz",
+        sing_box_sha256="24cadd90f6907ea0c5786a7dd61a3bfc1aa6b6fd0c4455fcf8737b57f6018f33",
+        python_sha256="482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d760796474609aad",
+        pyyaml_wheel_url="https://files.pythonhosted.org/packages/b9/2b/614b4752f2e127db5cc206abc23a8c19678e92b23c3db30fc86ab731d3bd/PyYAML-6.0.2-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+        pyyaml_wheel_sha256="80bab7bfc629882493af4aa31a4cfa43a4c57c83813253626916b8c7ada83476",
     ),
 }
 
@@ -354,6 +374,33 @@ def _staged_singbox_path(binaries_dir: Path, target: TargetSpec) -> Path:
     return binaries_dir / f"sing-box-{target.triple}{suffix}"
 
 
+def _staged_helper_path(binaries_dir: Path, target: TargetSpec) -> Path:
+    suffix = ".exe" if target.sing_box_exe.endswith(".exe") else ""
+    return binaries_dir / f"relay-box-helper-{target.triple}{suffix}"
+
+
+def install_wheel_to_site_packages(wheel_path: Path, python_dir: Path, *, is_windows: bool) -> Path:
+    """Extract a Python wheel into `site-packages` without executing target Python or pip."""
+    if not wheel_path.is_file():
+        raise FileNotFoundError(f"Wheel file not found: {wheel_path}")
+    if is_windows:
+        site_packages = python_dir / "Lib" / "site-packages"
+    else:
+        lib_dir = python_dir / "lib"
+        py_subdir: Path | None = None
+        if lib_dir.is_dir():
+            for child in sorted(lib_dir.iterdir()):
+                if child.is_dir() and re.match(r"^python3\.\d+$", child.name):
+                    py_subdir = child
+                    break
+        if py_subdir is None:
+            py_subdir = lib_dir / "python3.12"
+        site_packages = py_subdir / "site-packages"
+    site_packages.mkdir(parents=True, exist_ok=True)
+    safe_extract_zip(wheel_path, site_packages)
+    return site_packages
+
+
 def stage_dev_singbox(dev_singbox: Path, binaries_dir: Path, target: TargetSpec) -> Path:
     """Copy a local development `sing-box` binary into the Tauri sidecar slot."""
     if not dev_singbox.is_file():
@@ -361,6 +408,18 @@ def stage_dev_singbox(dev_singbox: Path, binaries_dir: Path, target: TargetSpec)
     binaries_dir.mkdir(parents=True, exist_ok=True)
     dst = _staged_singbox_path(binaries_dir, target)
     shutil.copy2(dev_singbox, dst)
+    if os.name != "nt":
+        os.chmod(dst, 0o755)
+    return dst
+
+
+def stage_helper_bin(helper_bin: Path, binaries_dir: Path, target: TargetSpec) -> Path:
+    """Copy a compiled `relay-box-helper` binary into the Tauri sidecar slot."""
+    if not helper_bin.is_file():
+        raise FileNotFoundError(f"Helper binary not found: {helper_bin}")
+    binaries_dir.mkdir(parents=True, exist_ok=True)
+    dst = _staged_helper_path(binaries_dir, target)
+    shutil.copy2(helper_bin, dst)
     if os.name != "nt":
         os.chmod(dst, 0o755)
     return dst
@@ -383,7 +442,7 @@ def _find_extracted_file(root: Path, filename: str) -> Path:
     raise FileNotFoundError(f"Could not find {filename!r} inside {root}")
 
 
-def check_staged_resources(out_dir: Path, target: TargetSpec) -> list[str]:
+def check_staged_resources(out_dir: Path, target: TargetSpec, *, require_helper: bool = False) -> list[str]:
     """Return missing staged resource paths relative to `out_dir`."""
     missing: list[str] = []
     binaries_dir = out_dir / "binaries"
@@ -394,6 +453,8 @@ def check_staged_resources(out_dir: Path, target: TargetSpec) -> list[str]:
         resources_dir / "backend" / "requirements.txt",
         resources_dir / "python",
     ]
+    if require_helper:
+        expected.append(_staged_helper_path(binaries_dir, target))
     if target.needs_wintun:
         expected.append(resources_dir / "wintun.dll")
     for path in expected:
@@ -447,6 +508,25 @@ def _stage_downloaded_resources(
         shutil.copytree(py_root, py_dest)
         trim_python_tree(py_dest)
 
+        is_windows = target.triple == "x86_64-pc-windows-msvc"
+        if not target.pyyaml_wheel_url:
+            raise ValueError(f"Missing PyYAML wheel URL for {target.triple}")
+        if not target.pyyaml_wheel_sha256 and not allow_unpinned:
+            raise ValueError(
+                f"Missing pinned SHA-256 for PyYAML wheel ({target.triple}); pass --allow-unpinned to override"
+            )
+        pyyaml_wheel = tmp_dir / "pyyaml.whl"
+        download_file(target.pyyaml_wheel_url, pyyaml_wheel)
+        verify_sha256(pyyaml_wheel, target.pyyaml_wheel_sha256, allow_unpinned=allow_unpinned)
+        install_wheel_to_site_packages(pyyaml_wheel, py_dest, is_windows=is_windows)
+
+        if not SEGNO_WHEEL_SHA256 and not allow_unpinned:
+            raise ValueError("Missing pinned SHA-256 for segno wheel; pass --allow-unpinned to override")
+        segno_wheel = tmp_dir / "segno.whl"
+        download_file(SEGNO_WHEEL_URL, segno_wheel)
+        verify_sha256(segno_wheel, SEGNO_WHEEL_SHA256, allow_unpinned=allow_unpinned)
+        install_wheel_to_site_packages(segno_wheel, py_dest, is_windows=is_windows)
+
         if target.needs_wintun:
             if not target.wintun_sha256 and not allow_unpinned:
                 raise ValueError(
@@ -491,6 +571,27 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Use a local sing-box binary instead of downloading.",
     )
     parser.add_argument(
+        "--helper-bin",
+        type=Path,
+        default=None,
+        help="Stage a compiled relay-box-helper binary into binaries/.",
+    )
+    parser.add_argument(
+        "--stage-helper-only",
+        action="store_true",
+        help="Only stage --helper-bin into binaries/ and exit.",
+    )
+    parser.add_argument(
+        "--require-helper",
+        action="store_true",
+        help="Require staged relay-box-helper sidecar when running --check.",
+    )
+    parser.add_argument(
+        "--print-singbox-sha256",
+        action="store_true",
+        help="Print lowercase hex SHA-256 of the staged sing-box sidecar and exit.",
+    )
+    parser.add_argument(
         "--check",
         action="store_true",
         help="Verify staged resources exist without modifying disk.",
@@ -515,8 +616,24 @@ def main(argv: list[str] | None = None) -> int:
     repo_root: Path = args.repo_root.resolve()
     out_dir: Path = args.out_dir.resolve()
 
+    if args.print_singbox_sha256:
+        sb_path = _staged_singbox_path(out_dir / "binaries", target)
+        if not sb_path.is_file():
+            print(f"MISSING: {sb_path}", file=sys.stderr)
+            return 1
+        print(compute_sha256(sb_path))
+        return 0
+
+    if args.stage_helper_only:
+        if args.helper_bin is None:
+            print("ERROR: --stage-helper-only requires --helper-bin", file=sys.stderr)
+            return 2
+        dst = stage_helper_bin(args.helper_bin.resolve(), out_dir / "binaries", target)
+        print(f"Staged helper binary for {target.triple}: {dst}")
+        return 0
+
     if args.check:
-        missing = check_staged_resources(out_dir, target)
+        missing = check_staged_resources(out_dir, target, require_helper=args.require_helper)
         if missing:
             for item in missing:
                 print(f"MISSING: {item}", file=sys.stderr)
@@ -533,6 +650,10 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"sing-box: {target.sing_box_url} (sha256={target.sing_box_sha256 or 'UNPINNED'})")
         print(f"python: {target.python_url} (sha256={target.python_sha256 or 'UNPINNED'})")
+        print(f"pyyaml: {target.pyyaml_wheel_url} (sha256={target.pyyaml_wheel_sha256 or 'UNPINNED'})")
+        print(f"segno: {SEGNO_WHEEL_URL} (sha256={SEGNO_WHEEL_SHA256 or 'UNPINNED'})")
+        if args.helper_bin is not None:
+            print(f"helper: local {args.helper_bin} -> {_staged_helper_path(out_dir / 'binaries', target)}")
         if target.needs_wintun:
             print(f"wintun: {target.wintun_url} (sha256={target.wintun_sha256 or 'UNPINNED'})")
         print(f"backend: {repo_root / 'app'} -> {out_dir / 'resources' / 'backend'}")
@@ -541,6 +662,8 @@ def main(argv: list[str] | None = None) -> int:
     stage_app_sources(repo_root, out_dir / "resources" / "backend")
     if args.dev_singbox is not None:
         stage_dev_singbox(args.dev_singbox, out_dir / "binaries", target)
+    if args.helper_bin is not None:
+        stage_helper_bin(args.helper_bin.resolve(), out_dir / "binaries", target)
     _stage_downloaded_resources(
         out_dir,
         target,
