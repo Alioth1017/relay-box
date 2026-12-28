@@ -27,6 +27,7 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut socket_path = defaults.socket_path;
     let mut runtime_dir = defaults.runtime_dir;
     let mut sing_box_bin = defaults.sing_box_bin;
+    #[cfg_attr(not(debug_assertions), allow(unused_mut))]
     let mut dev_allow_any_peer = false;
     let mut run_daemon = false;
     let mut print_manifest = false;

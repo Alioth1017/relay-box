@@ -339,7 +339,13 @@ async fn run_windows_pipe_server(
             }
             conn_res = current.connect() => {
                 if let Err(err) = conn_res {
-                    return Err(format!("named pipe connect failed: {err}"));
+                    eprintln!("[helper] named pipe connect error (retrying): {err}");
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    match create_secured_pipe(&pipe_name, &sddl, false) {
+                        Ok(replacement) => current = replacement,
+                        Err(e) => break Err(e),
+                    }
+                    continue;
                 }
                 let next = create_secured_pipe(&pipe_name, &sddl, false)?;
                 let mut connected = std::mem::replace(&mut current, next);

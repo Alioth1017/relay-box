@@ -236,6 +236,7 @@ struct CoreManagerInner {
     helper_socket_path: StdMutex<PathBuf>,
     token: String,
     port: u16,
+    transition_lock: Mutex<()>,
     state: Mutex<ManagedCore>,
     logs: Arc<StdMutex<VecDeque<String>>>,
     app_handle: StdMutex<Option<AppHandle>>,
@@ -258,6 +259,7 @@ impl CoreManager {
             helper_socket_path: StdMutex::new(default_helper_socket_path()),
             token,
             port,
+            transition_lock: Mutex::new(()),
             state: Mutex::new(ManagedCore::default()),
             logs: Arc::new(StdMutex::new(VecDeque::with_capacity(MAX_LOG_LINES))),
             app_handle: StdMutex::new(None),
@@ -490,6 +492,11 @@ impl CoreManager {
     }
 
     pub async fn start_singbox(&self) -> Result<CoreStatusPayload, (u16, String)> {
+        let _transition = self.inner.transition_lock.lock().await;
+        self.start_singbox_locked().await
+    }
+
+    async fn start_singbox_locked(&self) -> Result<CoreStatusPayload, (u16, String)> {
         let config_path = self.inner.data_dir.join("config.json");
         let raw_cfg = if config_path.is_file() {
             match fs::read_to_string(&config_path) {
@@ -519,6 +526,7 @@ impl CoreManager {
                         self.push_log("[desktop] stopped user-mode sing-box for TUN handoff");
                     }
                     st.pid = None;
+                    st.mode = CoreMode::Stopped;
                     #[cfg(windows)]
                     {
                         st._job = None;
@@ -576,9 +584,23 @@ impl CoreManager {
         let need_stop_helper = self.inner.state.lock().await.mode == CoreMode::HelperTun;
         if need_stop_helper {
             let socket_path = self.helper_socket_path();
-            let _ =
-                send_helper_request(&socket_path, &HelperRequest::StopTun, HELPER_ACTION_TIMEOUT)
-                    .await;
+            match send_helper_request(&socket_path, &HelperRequest::StopTun, HELPER_ACTION_TIMEOUT)
+                .await
+            {
+                Ok(HelperResponse::Ok { .. }) => {}
+                Ok(HelperResponse::Error { message, .. }) => {
+                    let msg = format!(
+                        "failed to stop helper TUN before switching to user mode: {message}"
+                    );
+                    self.inner.state.lock().await.last_error = Some(msg.clone());
+                    return Err((503, msg));
+                }
+                Err(err) => {
+                    let msg = format!("failed to reach helper to stop TUN: {err}");
+                    self.inner.state.lock().await.last_error = Some(msg.clone());
+                    return Err((503, msg));
+                }
+            }
             let mut st = self.inner.state.lock().await;
             st.mode = CoreMode::Stopped;
             st.pid = None;
@@ -689,6 +711,11 @@ impl CoreManager {
     }
 
     pub async fn stop_singbox(&self) -> CoreStatusPayload {
+        let _transition = self.inner.transition_lock.lock().await;
+        self.stop_singbox_locked().await
+    }
+
+    async fn stop_singbox_locked(&self) -> CoreStatusPayload {
         let mode = self.inner.state.lock().await.mode;
         if mode == CoreMode::HelperTun {
             let socket_path = self.helper_socket_path();
@@ -725,8 +752,9 @@ impl CoreManager {
     }
 
     pub async fn restart_singbox(&self) -> Result<CoreStatusPayload, (u16, String)> {
-        let _ = self.stop_singbox().await;
-        self.start_singbox().await
+        let _transition = self.inner.transition_lock.lock().await;
+        let _ = self.stop_singbox_locked().await;
+        self.start_singbox_locked().await
     }
 
     pub async fn shutdown(&self) {

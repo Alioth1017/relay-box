@@ -74,7 +74,7 @@ const ALLOWED_SS_PLUGINS: &[&str] = &["obfs-local", "obfs"];
 
 const ALLOWED_TUN_STACKS: &[&str] = &["system", "gvisor", "mixed"];
 
-const ALLOWED_INBOUND_TYPES: &[&str] = &["tun", "mixed", "socks", "http", "hysteria2"];
+const ALLOWED_INBOUND_TYPES: &[&str] = &["tun", "mixed", "socks", "http"];
 
 const ALLOWED_EXPERIMENTAL_KEYS: &[&str] = &["clash_api", "cache_file"];
 
@@ -221,6 +221,12 @@ impl<'de> Visitor<'de> for StrictJsonVisitor {
         let mut obj = Map::new();
         let mut seen_lower = HashSet::new();
         while let Some(key) = map.next_key::<String>()? {
+            if !key.is_ascii() {
+                return Err(de::Error::custom(format!(
+                    "NON_ASCII_KEY:{}:{}",
+                    self.path, key
+                )));
+            }
             let lower = key.to_ascii_lowercase();
             if !seen_lower.insert(lower) {
                 return Err(de::Error::custom(format!(
@@ -709,16 +715,6 @@ fn validate_inbounds(val: &Value, platform: TargetPlatform) -> Result<bool, Sani
             "mixed" | "socks" | "http" => {
                 validate_proxy_inbound(obj, &path)?;
             }
-            "hysteria2" => {
-                if let Some((masq_key, masq_val)) = find_key_ci(obj, "masquerade") {
-                    if masq_val.is_object() {
-                        return Err(SanitizeError::InvalidField {
-                            path: format!("{path}.{masq_key}"),
-                            reason: "object-form hysteria2 masquerade is forbidden".to_string(),
-                        });
-                    }
-                }
-            }
             _ => unreachable!("checked against ALLOWED_INBOUND_TYPES"),
         }
     }
@@ -963,6 +959,7 @@ fn validate_remote_ruleset_url(raw: &str, path: &str) -> Result<(), SanitizeErro
     let host_lower = host_str
         .trim_start_matches('[')
         .trim_end_matches(']')
+        .trim_end_matches('.')
         .to_ascii_lowercase();
     if host_lower == "localhost"
         || host_lower.ends_with(".localhost")
@@ -988,7 +985,9 @@ fn is_forbidden_remote_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let oct = v4.octets();
+            let is_this_net = oct[0] == 0;
             let is_cgnat = oct[0] == 100 && (64..=127).contains(&oct[1]);
+            let is_benchmark = oct[0] == 198 && (18..=19).contains(&oct[1]);
             let is_metadata = oct == [169, 254, 169, 254];
             v4.is_loopback()
                 || v4.is_private()
@@ -996,17 +995,27 @@ fn is_forbidden_remote_ip(ip: IpAddr) -> bool {
                 || v4.is_unspecified()
                 || v4.is_multicast()
                 || v4.is_broadcast()
+                || is_this_net
                 || is_cgnat
+                || is_benchmark
                 || is_metadata
         }
         IpAddr::V6(v6) => {
             if let Some(mapped) = v6.to_ipv4_mapped() {
                 return is_forbidden_remote_ip(IpAddr::V4(mapped));
             }
-            let seg0 = v6.segments()[0];
-            let is_ula = (seg0 & 0xfe00) == 0xfc00;
-            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
-            v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() || is_ula || is_link_local
+            let segs = v6.segments();
+            let is_nat64 = segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2..6] == [0, 0, 0, 0];
+            let is_v4_compat = segs[0..6] == [0, 0, 0, 0, 0, 0];
+            let is_ula = (segs[0] & 0xfe00) == 0xfc00;
+            let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || is_ula
+                || is_link_local
+                || is_nat64
+                || is_v4_compat
         }
     }
 }

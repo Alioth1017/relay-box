@@ -188,7 +188,17 @@ pub fn build_pipe_sddl(user_sid: Option<&str>) -> Result<String, PeerAuthError> 
 }
 
 fn validate_windows_sid(sid: &str) -> Result<(), PeerAuthError> {
+    const FORBIDDEN_BROAD_SIDS: &[&str] = &[
+        "S-1-1-0",      // Everyone
+        "S-1-5-7",      // Anonymous Logon
+        "S-1-5-11",     // Authenticated Users
+        "S-1-5-32-545", // Builtin Users
+        "S-1-5-32-546", // Guests
+    ];
     if sid.len() > MAX_SID_LEN {
+        return Err(PeerAuthError::InvalidSid(sid.to_string()));
+    }
+    if FORBIDDEN_BROAD_SIDS.contains(&sid) {
         return Err(PeerAuthError::InvalidSid(sid.to_string()));
     }
     let Some(rest) = sid.strip_prefix("S-1-") else {
@@ -394,60 +404,67 @@ pub fn extract_named_pipe_peer(pipe_handle: isize) -> Result<PeerIdentity, PeerA
     let mut token_raw: HANDLE = std::ptr::null_mut();
     // SAFETY: valid process handle and out-pointer.
     let t_ok = unsafe { OpenProcessToken(proc_raw, TOKEN_QUERY, &mut token_raw) };
-    let integrity_rid = if t_ok != 0 && !token_raw.is_null() {
-        let _token_guard = HandleGuard(token_raw);
-        let mut needed: u32 = 0;
-        // SAFETY: probe required buffer size with null buffer.
-        unsafe {
-            GetTokenInformation(
-                token_raw,
-                TokenIntegrityLevel,
-                std::ptr::null_mut(),
-                0,
-                &mut needed,
-            );
+    if t_ok == 0 || token_raw.is_null() {
+        return Err(PeerAuthError::ExtractionFailed(
+            "OpenProcessToken failed for named pipe peer".to_string(),
+        ));
+    }
+    let _token_guard = HandleGuard(token_raw);
+    let mut needed: u32 = 0;
+    // SAFETY: probe required buffer size with null buffer.
+    unsafe {
+        GetTokenInformation(
+            token_raw,
+            TokenIntegrityLevel,
+            std::ptr::null_mut(),
+            0,
+            &mut needed,
+        );
+    }
+    if (needed as usize) < std::mem::size_of::<TOKEN_MANDATORY_LABEL>() {
+        return Err(PeerAuthError::ExtractionFailed(
+            "TokenIntegrityLevel buffer size unavailable".to_string(),
+        ));
+    }
+    let mut info_buf = vec![0u64; (needed as usize).div_ceil(8)];
+    let buf_bytes = info_buf.len() * 8;
+    // SAFETY: `info_buf` is 8-byte aligned with at least `needed` bytes capacity.
+    let got = unsafe {
+        GetTokenInformation(
+            token_raw,
+            TokenIntegrityLevel,
+            info_buf.as_mut_ptr().cast(),
+            buf_bytes as u32,
+            &mut needed,
+        )
+    };
+    if got == 0 {
+        return Err(PeerAuthError::ExtractionFailed(
+            "GetTokenInformation(TokenIntegrityLevel) failed".to_string(),
+        ));
+    }
+    // SAFETY: buffer contains valid, properly aligned TOKEN_MANDATORY_LABEL returned by Windows.
+    let integrity_rid = unsafe {
+        let tml = &*(info_buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>());
+        let sid = tml.Label.Sid;
+        if sid.is_null() {
+            return Err(PeerAuthError::ExtractionFailed(
+                "TokenIntegrityLevel returned null SID".to_string(),
+            ));
         }
-        if needed > 0 {
-            let mut info_buf = vec![0u8; needed as usize];
-            // SAFETY: `info_buf` has `needed` bytes capacity.
-            let got = unsafe {
-                GetTokenInformation(
-                    token_raw,
-                    TokenIntegrityLevel,
-                    info_buf.as_mut_ptr().cast(),
-                    needed,
-                    &mut needed,
-                )
-            };
-            if got != 0 && info_buf.len() >= std::mem::size_of::<TOKEN_MANDATORY_LABEL>() {
-                // SAFETY: buffer contains valid TOKEN_MANDATORY_LABEL returned by Windows.
-                unsafe {
-                    let tml = &*(info_buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>());
-                    let sid = tml.Label.Sid;
-                    if !sid.is_null() {
-                        let count_ptr = GetSidSubAuthorityCount(sid);
-                        if !count_ptr.is_null() && *count_ptr > 0 {
-                            let rid_ptr = GetSidSubAuthority(sid, u32::from(*count_ptr - 1));
-                            if !rid_ptr.is_null() {
-                                Some(*rid_ptr)
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                }
-            } else {
-                None
-            }
-        } else {
-            None
+        let count_ptr = GetSidSubAuthorityCount(sid);
+        if count_ptr.is_null() || *count_ptr == 0 {
+            return Err(PeerAuthError::ExtractionFailed(
+                "GetSidSubAuthorityCount returned empty SID".to_string(),
+            ));
         }
-    } else {
-        None
+        let rid_ptr = GetSidSubAuthority(sid, u32::from(*count_ptr - 1));
+        if rid_ptr.is_null() {
+            return Err(PeerAuthError::ExtractionFailed(
+                "GetSidSubAuthority returned null".to_string(),
+            ));
+        }
+        Some(*rid_ptr)
     };
 
     Ok(PeerIdentity {

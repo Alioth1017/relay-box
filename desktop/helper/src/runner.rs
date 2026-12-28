@@ -610,27 +610,102 @@ async fn run_singbox_check(
     staged_cfg: &Path,
     drop_priv_to_nobody: bool,
 ) -> Result<(), String> {
+    #[cfg(unix)]
+    let mut check_copy: Option<(PathBuf, PathBuf)> = None;
+    let mut effective_cfg = staged_cfg.to_path_buf();
+
     let mut cmd = Command::new(sing_box_bin);
-    cmd.arg("check")
-        .arg("-c")
-        .arg(staged_cfg)
-        .env_clear()
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
 
     #[cfg(unix)]
     if drop_priv_to_nobody {
         // SAFETY: geteuid has no preconditions.
         if unsafe { libc::geteuid() } == 0 {
-            if let Some((uid, gid)) = lookup_nobody_ids() {
-                cmd.uid(uid).gid(gid);
+            use std::ffi::CString;
+            use std::os::unix::ffi::OsStrExt;
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+            let (uid, gid) = lookup_nobody_ids().ok_or_else(|| {
+                "cannot locate 'nobody' user for unprivileged sing-box check".to_string()
+            })?;
+
+            // Create a dedicated directory owned by root:nobody (0750) and a 0640 copy so
+            // `nobody` can read only this single config without weakening `staged/` (0700).
+            let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+            let parent = staged_cfg.parent().unwrap_or_else(|| Path::new("/tmp"));
+            let check_dir = parent.parent().unwrap_or(parent).join(format!(
+                "check-{}-{}",
+                std::process::id(),
+                seq
+            ));
+            fs::create_dir_all(&check_dir)
+                .map_err(|e| format!("failed to create check dir: {e}"))?;
+            let dir_c = CString::new(check_dir.as_os_str().as_bytes())
+                .map_err(|_| "check dir path contains NUL byte".to_string())?;
+            // SAFETY: valid NUL-terminated path created above.
+            if unsafe { libc::chown(dir_c.as_ptr(), 0, gid) } != 0 {
+                let _ = fs::remove_dir_all(&check_dir);
+                return Err("failed to chown check dir for unprivileged check".to_string());
             }
+            fs::set_permissions(&check_dir, fs::Permissions::from_mode(0o750))
+                .map_err(|e| format!("failed to chmod check dir: {e}"))?;
+
+            let cfg_bytes = fs::read(staged_cfg)
+                .map_err(|e| format!("failed to read staged config for check: {e}"))?;
+            let copy_path = check_dir.join("config.json");
+            let mut f = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o640)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&copy_path)
+                .map_err(|e| format!("failed to create check config copy: {e}"))?;
+            if let Err(e) = f.write_all(&cfg_bytes) {
+                drop(f);
+                let _ = fs::remove_dir_all(&check_dir);
+                return Err(format!("failed to write check config copy: {e}"));
+            }
+            drop(f);
+            let file_c = CString::new(copy_path.as_os_str().as_bytes())
+                .map_err(|_| "check config path contains NUL byte".to_string())?;
+            // SAFETY: valid NUL-terminated path created above.
+            if unsafe { libc::chown(file_c.as_ptr(), 0, gid) } != 0 {
+                let _ = fs::remove_dir_all(&check_dir);
+                return Err("failed to chown check config for unprivileged check".to_string());
+            }
+
+            effective_cfg = copy_path.clone();
+            check_copy = Some((check_dir, copy_path));
+
+            // Clear supplementary groups before dropping to nobody.
+            // SAFETY: setgroups(0, NULL) is async-signal-safe on Linux/macOS.
+            unsafe {
+                cmd.pre_exec(|| {
+                    #[cfg(target_os = "linux")]
+                    let rc = libc::setgroups(0, std::ptr::null());
+                    #[cfg(target_os = "macos")]
+                    let rc = libc::setgroups(0, std::ptr::null());
+                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                    let rc = 0;
+                    if rc != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            cmd.uid(uid).gid(gid);
         }
     }
     #[cfg(not(unix))]
     let _ = drop_priv_to_nobody;
+
+    cmd.arg("check")
+        .arg("-c")
+        .arg(&effective_cfg)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
 
     #[cfg(windows)]
     {
@@ -638,8 +713,13 @@ async fn run_singbox_check(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let out = tokio::time::timeout(CHECK_TIMEOUT, cmd.output())
-        .await
+    let check_result = tokio::time::timeout(CHECK_TIMEOUT, cmd.output()).await;
+    #[cfg(unix)]
+    if let Some((check_dir, copy_path)) = check_copy {
+        let _ = fs::remove_file(copy_path);
+        let _ = fs::remove_dir_all(check_dir);
+    }
+    let out = check_result
         .map_err(|_| "sing-box check timed out".to_string())?
         .map_err(|e| format!("failed to execute sing-box check: {e}"))?;
 
