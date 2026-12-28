@@ -82,28 +82,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: macos-arm64
+          - name: macos
             os: macos-latest
-            target: aarch64-apple-darwin
-            arch_label: darwin-aarch64
-            bundles: dmg
-            extra_config: ""
-          - name: macos-x64
-            os: macos-latest
-            target: x86_64-apple-darwin
-            arch_label: darwin-x86_64
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+            artifact_name: desktop-macos
             bundles: dmg
             extra_config: ""
           - name: windows-x64
             os: windows-latest
-            target: x86_64-pc-windows-msvc
-            arch_label: windows-x86_64
+            targets: x86_64-pc-windows-msvc
+            artifact_name: desktop-windows-x86_64
             bundles: nsis
             extra_config: tauri.bundle.windows.conf.json
           - name: linux-x64
             os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            arch_label: linux-x86_64
+            targets: x86_64-unknown-linux-gnu
+            artifact_name: desktop-linux-x86_64
             bundles: deb,appimage
             extra_config: ""
     runs-on: ${{ matrix.os }}
@@ -136,7 +130,7 @@ jobs:
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
 
       - name: Cache Cargo workspace
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -194,66 +188,10 @@ jobs:
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
           echo "Resolved VERSION=${VERSION}"
 
-      - name: Stage upstream dependencies
+      - name: Build and collect targets
         shell: bash
         env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          if [ "${RUNNER_OS:-}" = "Windows" ]; then PY=python; else PY=python3; fi
-          "${PY}" desktop/scripts/stage_resources.py --target "${TARGET}"
-
-      - name: Verify embedded Python imports
-        if: matrix.target != 'x86_64-apple-darwin'
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ "${RUNNER_OS:-}" = "Windows" ]; then
-            EMBED_PY="desktop/src-tauri/resources/python/python.exe"
-          else
-            EMBED_PY="desktop/src-tauri/resources/python/bin/python3"
-          fi
-          test -f "${EMBED_PY}"
-          PYTHONPATH="desktop/src-tauri/resources/backend" \
-            "${EMBED_PY}" -c 'import yaml, segno, app.settings; assert app.settings.desktop_settings_template()["lan_auth_enabled"] is False; print("embedded python OK")'
-
-      - name: Capture staged sing-box SHA-256
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          if [ "${RUNNER_OS:-}" = "Windows" ]; then PY=python; else PY=python3; fi
-          SB_SHA="$("${PY}" desktop/scripts/stage_resources.py --target "${TARGET}" --print-singbox-sha256 | tr -d '\r\n')"
-          if [[ ! "${SB_SHA}" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "ERROR: unexpected sing-box sha256: '${SB_SHA}'" >&2
-            exit 1
-          fi
-          echo "RELAY_PINNED_SINGBOX_SHA256=${SB_SHA}" >> "${GITHUB_ENV}"
-          echo "RELAY_PINNED_SINGBOX_SHA256=${SB_SHA}"
-
-      - name: Build and stage relay-box-helper
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          if [ "${RUNNER_OS:-}" = "Windows" ]; then PY=python; else PY=python3; fi
-          cargo build --manifest-path desktop/Cargo.toml --release --target "${TARGET}" --bin relay-box-helper
-          if [ "${RUNNER_OS:-}" = "Windows" ]; then
-            HELPER_BIN="desktop/target/${TARGET}/release/relay-box-helper.exe"
-          else
-            HELPER_BIN="desktop/target/${TARGET}/release/relay-box-helper"
-          fi
-          test -f "${HELPER_BIN}"
-          "${PY}" desktop/scripts/stage_resources.py --target "${TARGET}" --helper-bin "${HELPER_BIN}" --stage-helper-only
-          "${PY}" desktop/scripts/stage_resources.py --target "${TARGET}" --check --require-helper
-
-      - name: Build Tauri bundle
-        shell: bash
-        working-directory: desktop/src-tauri
-        env:
-          TARGET: ${{ matrix.target }}
+          MATRIX_TARGETS: ${{ matrix.targets }}
           MATRIX_BUNDLES: ${{ matrix.bundles }}
           EXTRA_CONFIG: ${{ matrix.extra_config }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -267,6 +205,10 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
+          shopt -s nullglob
+
+          if [ "${RUNNER_OS:-}" = "Windows" ]; then PY=python; else PY=python3; fi
+
           TMP_UPDATER_CFG=""
           cleanup() {
             if [ -n "${TMP_UPDATER_CFG}" ]; then
@@ -274,28 +216,6 @@ jobs:
             fi
           }
           trap cleanup EXIT
-
-          BUNDLES="${MATRIX_BUNDLES}"
-          ARGS=(--target "${TARGET}" --config tauri.bundle.conf.json)
-          if [ -n "${EXTRA_CONFIG}" ]; then
-            ARGS+=(--config "${EXTRA_CONFIG}")
-          fi
-
-          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] && [ -n "${RELAY_UPDATER_PUBKEY:-}" ]; then
-            echo "Updater signing enabled"
-            if [ -z "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ]; then
-              unset TAURI_SIGNING_PRIVATE_KEY_PASSWORD
-            fi
-            TMP_UPDATER_CFG=".tauri.updater.conf.json"
-            printf '{"bundle":{"createUpdaterArtifacts":true}}\n' > "${TMP_UPDATER_CFG}"
-            ARGS+=(--config "${TMP_UPDATER_CFG}")
-            if [ "${RUNNER_OS:-}" = "macOS" ]; then
-              BUNDLES="${BUNDLES},app"
-            fi
-          else
-            echo "Updater signing disabled (unsigned build)"
-            unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD RELAY_UPDATER_PUBKEY
-          fi
 
           if [ -z "${APPLE_CERTIFICATE:-}" ]; then
             unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
@@ -307,20 +227,17 @@ jobs:
             unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
           fi
 
-          ARGS+=(--bundles "${BUNDLES}")
-          cargo tauri build "${ARGS[@]}"
-
-      - name: Collect release artifacts
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-          ARCH_LABEL: ${{ matrix.arch_label }}
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          BUNDLE_DIR="desktop/target/${TARGET}/release/bundle"
-          rm -rf dist-release
-          mkdir -p dist-release
+          SIGNING_ENABLED=0
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] && [ -n "${RELAY_UPDATER_PUBKEY:-}" ]; then
+            echo "Updater signing enabled"
+            SIGNING_ENABLED=1
+            if [ -z "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ]; then
+              unset TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+            fi
+          else
+            echo "Updater signing disabled (unsigned build)"
+            unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD RELAY_UPDATER_PUBKEY
+          fi
 
           copy_first() {
             local dest_name="$1"
@@ -331,40 +248,116 @@ jobs:
             fi
           }
 
-          case "${ARCH_LABEL}" in
-            darwin-*)
-              copy_first "relay-box_${VERSION}_${ARCH_LABEL}.dmg" "${BUNDLE_DIR}"/dmg/*.dmg
-              copy_first "relay-box_${VERSION}_${ARCH_LABEL}.app.tar.gz" "${BUNDLE_DIR}"/macos/*.app.tar.gz
-              copy_first "relay-box_${VERSION}_${ARCH_LABEL}.app.tar.gz.sig" "${BUNDLE_DIR}"/macos/*.app.tar.gz.sig
-              ;;
-            windows-*)
-              copy_first "relay-box_${VERSION}_${ARCH_LABEL}_setup.exe" "${BUNDLE_DIR}"/nsis/*-setup.exe "${BUNDLE_DIR}"/nsis/*_setup.exe
-              copy_first "relay-box_${VERSION}_${ARCH_LABEL}_setup.exe.sig" "${BUNDLE_DIR}"/nsis/*-setup.exe.sig "${BUNDLE_DIR}"/nsis/*_setup.exe.sig
-              copy_first "relay-box_${VERSION}_${ARCH_LABEL}.nsis.zip" "${BUNDLE_DIR}"/nsis/*.nsis.zip
-              copy_first "relay-box_${VERSION}_${ARCH_LABEL}.nsis.zip.sig" "${BUNDLE_DIR}"/nsis/*.nsis.zip.sig
-              ;;
-            linux-*)
-              copy_first "relay-box_${VERSION}_${ARCH_LABEL}.deb" "${BUNDLE_DIR}"/deb/*.deb
-              copy_first "relay-box_${VERSION}_${ARCH_LABEL}.AppImage" "${BUNDLE_DIR}"/appimage/*.AppImage
-              copy_first "relay-box_${VERSION}_${ARCH_LABEL}.AppImage.sig" "${BUNDLE_DIR}"/appimage/*.AppImage.sig
-              ;;
-            *)
-              echo "ERROR: unsupported ARCH_LABEL=${ARCH_LABEL}" >&2
-              exit 1
-              ;;
-          esac
+          rm -rf dist-release
+          mkdir -p dist-release
 
-          if [ -z "$(find dist-release -maxdepth 1 -type f)" ]; then
-            echo "ERROR: no release artifacts collected into dist-release/" >&2
-            find "${BUNDLE_DIR}" -maxdepth 3 || true
-            exit 1
-          fi
+          IFS=',' read -ra TARGET_LIST <<< "${MATRIX_TARGETS}"
+          for TARGET in "${TARGET_LIST[@]}"; do
+            case "${TARGET}" in
+              aarch64-apple-darwin) ARCH_LABEL="darwin-aarch64" ;;
+              x86_64-apple-darwin) ARCH_LABEL="darwin-x86_64" ;;
+              x86_64-pc-windows-msvc) ARCH_LABEL="windows-x86_64" ;;
+              x86_64-unknown-linux-gnu) ARCH_LABEL="linux-x86_64" ;;
+              *)
+                echo "ERROR: unsupported TARGET=${TARGET}" >&2
+                exit 1
+                ;;
+            esac
+
+            echo "=== Building ${TARGET} (${ARCH_LABEL}) ==="
+            rm -rf desktop/src-tauri/binaries desktop/src-tauri/resources
+
+            # 1. Stage upstream dependencies (strict SHA-256)
+            "${PY}" desktop/scripts/stage_resources.py --target "${TARGET}"
+
+            # 2. Verify embedded Python imports on native architectures
+            if [ "${TARGET}" != "x86_64-apple-darwin" ]; then
+              if [ "${RUNNER_OS:-}" = "Windows" ]; then
+                EMBED_PY="desktop/src-tauri/resources/python/python.exe"
+              else
+                EMBED_PY="desktop/src-tauri/resources/python/bin/python3"
+              fi
+              test -f "${EMBED_PY}"
+              PYTHONPATH="desktop/src-tauri/resources/backend" \
+                "${EMBED_PY}" -c 'import yaml, segno, app.settings; assert app.settings.desktop_settings_template()["lan_auth_enabled"] is False; print("embedded python OK")'
+            fi
+
+            # 3. Capture per-target staged sing-box SHA-256
+            SB_SHA="$("${PY}" desktop/scripts/stage_resources.py --target "${TARGET}" --print-singbox-sha256 | tr -d '\r\n')"
+            if [[ ! "${SB_SHA}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "ERROR: unexpected sing-box sha256 for ${TARGET}: '${SB_SHA}'" >&2
+              exit 1
+            fi
+            echo "RELAY_PINNED_SINGBOX_SHA256=${SB_SHA}"
+
+            # 4. Build and stage relay-box-helper with its own target sing-box pin
+            RELAY_PINNED_SINGBOX_SHA256="${SB_SHA}" \
+              cargo build --manifest-path desktop/Cargo.toml --release --target "${TARGET}" --bin relay-box-helper
+            if [ "${RUNNER_OS:-}" = "Windows" ]; then
+              HELPER_BIN="desktop/target/${TARGET}/release/relay-box-helper.exe"
+            else
+              HELPER_BIN="desktop/target/${TARGET}/release/relay-box-helper"
+            fi
+            test -f "${HELPER_BIN}"
+            "${PY}" desktop/scripts/stage_resources.py --target "${TARGET}" --helper-bin "${HELPER_BIN}" --stage-helper-only
+            "${PY}" desktop/scripts/stage_resources.py --target "${TARGET}" --check --require-helper
+
+            # 5. Build Tauri bundle
+            BUNDLES="${MATRIX_BUNDLES}"
+            ARGS=(--target "${TARGET}" --config tauri.bundle.conf.json)
+            if [ -n "${EXTRA_CONFIG}" ]; then
+              ARGS+=(--config "${EXTRA_CONFIG}")
+            fi
+            if [ "${SIGNING_ENABLED}" -eq 1 ]; then
+              TMP_UPDATER_CFG="desktop/src-tauri/.tauri.updater.conf.json"
+              printf '{"bundle":{"createUpdaterArtifacts":true}}\n' > "${TMP_UPDATER_CFG}"
+              ARGS+=(--config ".tauri.updater.conf.json")
+              if [ "${RUNNER_OS:-}" = "macOS" ]; then
+                BUNDLES="${BUNDLES},app"
+              fi
+            fi
+            ARGS+=(--bundles "${BUNDLES}")
+            (cd desktop/src-tauri && cargo tauri build "${ARGS[@]}")
+            if [ -n "${TMP_UPDATER_CFG}" ]; then
+              rm -f "${TMP_UPDATER_CFG}"
+              TMP_UPDATER_CFG=""
+            fi
+
+            # 6. Collect release artifacts for this target
+            BUNDLE_DIR="desktop/target/${TARGET}/release/bundle"
+            case "${ARCH_LABEL}" in
+              darwin-*)
+                copy_first "relay-box_${VERSION}_${ARCH_LABEL}.dmg" "${BUNDLE_DIR}"/dmg/*.dmg
+                copy_first "relay-box_${VERSION}_${ARCH_LABEL}.app.tar.gz" "${BUNDLE_DIR}"/macos/*.app.tar.gz
+                copy_first "relay-box_${VERSION}_${ARCH_LABEL}.app.tar.gz.sig" "${BUNDLE_DIR}"/macos/*.app.tar.gz.sig
+                ;;
+              windows-*)
+                copy_first "relay-box_${VERSION}_${ARCH_LABEL}_setup.exe" "${BUNDLE_DIR}"/nsis/*-setup.exe "${BUNDLE_DIR}"/nsis/*_setup.exe
+                copy_first "relay-box_${VERSION}_${ARCH_LABEL}_setup.exe.sig" "${BUNDLE_DIR}"/nsis/*-setup.exe.sig "${BUNDLE_DIR}"/nsis/*_setup.exe.sig
+                copy_first "relay-box_${VERSION}_${ARCH_LABEL}.nsis.zip" "${BUNDLE_DIR}"/nsis/*.nsis.zip
+                copy_first "relay-box_${VERSION}_${ARCH_LABEL}.nsis.zip.sig" "${BUNDLE_DIR}"/nsis/*.nsis.zip.sig
+                ;;
+              linux-*)
+                copy_first "relay-box_${VERSION}_${ARCH_LABEL}.deb" "${BUNDLE_DIR}"/deb/*.deb
+                copy_first "relay-box_${VERSION}_${ARCH_LABEL}.AppImage" "${BUNDLE_DIR}"/appimage/*.AppImage
+                copy_first "relay-box_${VERSION}_${ARCH_LABEL}.AppImage.sig" "${BUNDLE_DIR}"/appimage/*.AppImage.sig
+                ;;
+            esac
+
+            MATCHED=("dist-release/relay-box_${VERSION}_${ARCH_LABEL}"*)
+            if [ "${#MATCHED[@]}" -eq 0 ] || [ ! -f "${MATCHED[0]}" ]; then
+              echo "ERROR: no release artifacts collected for ${ARCH_LABEL}" >&2
+              find "${BUNDLE_DIR}" -maxdepth 3 || true
+              exit 1
+            fi
+          done
+
           ls -lh dist-release/
 
       - name: Upload desktop artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: desktop-${{ matrix.arch_label }}
+          name: ${{ matrix.artifact_name }}
           path: dist-release/
           if-no-files-found: error
 
