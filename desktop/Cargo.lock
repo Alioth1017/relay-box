@@ -2668,8 +2668,13 @@ dependencies = [
 name = "relay-box-ipc"
 version = "3.0.0"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
+ "url",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

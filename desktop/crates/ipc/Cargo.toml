@@ -3,8 +3,26 @@ name = "relay-box-ipc"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "IPC protocol types for relay-box desktop and privileged TUN helper"
+description = "IPC protocol types, framing, peer auth, and TUN config sanitizer for relay-box desktop and privileged helper"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+thiserror = "1"
+tokio = { version = "1", features = ["io-util"] }
+url = "2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+tokio = { version = "1", features = ["io-util", "net"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt"] }

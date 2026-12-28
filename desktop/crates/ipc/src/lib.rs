@@ -1,5 +1,10 @@
-//! Shared IPC protocol types between the relay-box desktop app and the
-//! privileged TUN helper daemon.
+//! Shared IPC protocol types, framing, peer authentication, and TUN config
+//! sanitization between the relay-box desktop app and the privileged TUN helper
+//! daemon.
+
+pub mod framing;
+pub mod peer_auth;
+pub mod sanitizer;
 
 use serde::{Deserialize, Serialize};
 
