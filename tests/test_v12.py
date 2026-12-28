@@ -73,6 +73,8 @@ class TestV12Core(unittest.TestCase):
 
     def test_custom_dns_anytls_tuic_server_and_client_pass_singbox_check(self) -> None:
         sb_bin = Path("/usr/local/bin/sing-box")
+        if not sb_bin.exists():
+            self.skipTest("sing-box binary not found")
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             cert_dir = d / "certs"

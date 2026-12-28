@@ -351,6 +351,8 @@ class TestV21RoutingAndTelemetry(unittest.TestCase):
         )
 
     def test_03_public_direct_rule_dns_guard_and_opt_in_global_resolve(self) -> None:
+        if not SING_BOX_BIN.exists():
+            self.skipTest("sing-box binary not found")
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)
             # A) Direct rule -> scoped resolve + private/link-local/CGNAT reject before direct
@@ -425,6 +427,8 @@ class TestV21RoutingAndTelemetry(unittest.TestCase):
                     self.assertEqual(pr.returncode, 0, msg=f"{label}: {pr.stdout}{pr.stderr}")
 
     def test_04_per_subscription_route_rule_ids_and_backup_preserve(self) -> None:
+        if not SING_BOX_BIN.exists():
+            self.skipTest("sing-box binary not found")
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)
             settings = _make_sample_settings()

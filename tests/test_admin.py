@@ -636,6 +636,7 @@ class TestAdminServer(unittest.TestCase):
 
             self.assertEqual(m_fetch.call_count, 2)
 
+    @unittest.skipIf(os.name == "nt", "acme.sh shell runner is POSIX-only")
     def test_tls_issue_and_auto_renew_api(self) -> None:
         import time
 

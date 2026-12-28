@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   lint-and-test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -97,6 +97,7 @@ jobs:
             -v "${GITHUB_WORKSPACE}/app:/opt/relay-box/app:ro" \
             -v "${GITHUB_WORKSPACE}/scripts:/opt/relay-box/scripts:ro" \
             -v "${GITHUB_WORKSPACE}/tests:/opt/relay-box/tests:ro" \
+            -v "${GITHUB_WORKSPACE}/desktop/scripts:/opt/relay-box/desktop/scripts:ro" \
             -v "${GITHUB_WORKSPACE}/docs:/opt/relay-box/docs:ro" \
             -v "${GITHUB_WORKSPACE}/deploy:/opt/relay-box/deploy:ro" \
             -v "${GITHUB_WORKSPACE}/CHANGELOG.md:/opt/relay-box/CHANGELOG.md:ro" \

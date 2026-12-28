@@ -756,6 +756,7 @@ class TestAcmeManager(unittest.TestCase):
         self.assertEqual(acme_mod.compute_wildcard_domain("relay.mydomain.org"), "*.mydomain.org")
         self.assertEqual(acme_mod.compute_wildcard_domain("mydomain.org"), "*.mydomain.org")
 
+    @unittest.skipIf(os.name == "nt", "acme.sh shell runner is POSIX-only")
     def test_placeholder_acme_email_fallback(self) -> None:
         for placeholder in ("", "admin@example.com", "foo@sub.example.org", "a@example.net", "a@localhost"):
             self.assertTrue(acme_mod.is_placeholder_acme_email(placeholder), msg=placeholder)
@@ -819,6 +820,7 @@ class TestAcmeManager(unittest.TestCase):
         self.assertNotIn("OTHER", cleaned)
         self.assertIn("<redacted>", cleaned)
 
+    @unittest.skipIf(os.name == "nt", "acme.sh shell runner is POSIX-only")
     def test_run_acme_job_letsencrypt_and_zerossl_mock(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -958,6 +960,7 @@ class TestAcmeManager(unittest.TestCase):
                     res_cool = acme_mod.maybe_auto_renew_certificate(data_dir)
                 self.assertEqual(res_cool["reason"], "error_cooldown")
 
+    @unittest.skipIf(os.name == "nt", "acme.sh shell runner is POSIX-only")
     def test_failed_acme_job_preserves_tail_logs_and_alidns_diagnosis(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1609,13 +1612,12 @@ proxies:
                 dump_path = ""
                 for line in cfg_text.splitlines():
                     if line.startswith('dump-header = "'):
-                        dump_path = line.split('"', 2)[1]
+                        dump_path = line.split('"', 2)[1].replace("\\\\", "\\").replace('\\"', '"')
                 if dump_path:
-                    Path(dump_path).write_text(
-                        "HTTP/1.1 302 Found\r\n"
-                        "Location: http://169.254.169.254/latest/meta-data/\r\n"
-                        "\r\n",
-                        encoding="latin-1",
+                    Path(dump_path).write_bytes(
+                        b"HTTP/1.1 302 Found\r\n"
+                        b"Location: http://169.254.169.254/latest/meta-data/\r\n"
+                        b"\r\n"
                     )
 
             def wait(self, timeout=None) -> int:
@@ -2047,9 +2049,9 @@ class TestV06Features(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)
-            (data_dir / "sub.txt").write_text("dmxlc3M6Ly90ZXN0\n", encoding="utf-8")
-            (data_dir / "sub_clash.yaml").write_text("proxies: []\n", encoding="utf-8")
-            (data_dir / "sub_singbox.json").write_text('{"outbounds":[]}\n', encoding="utf-8")
+            (data_dir / "sub.txt").write_text("dmxlc3M6Ly90ZXN0\n", encoding="utf-8", newline="\n")
+            (data_dir / "sub_clash.yaml").write_text("proxies: []\n", encoding="utf-8", newline="\n")
+            (data_dir / "sub_singbox.json").write_text('{"outbounds":[]}\n', encoding="utf-8", newline="\n")
             pub_path = data_dir / "public_inbound.json"
             pub_path.write_text(
                 json.dumps({"sub_port": 20880, "sub_token": "tok123456", "subscriptions": []}),
@@ -2904,6 +2906,79 @@ class TestSecurityAndPerfPhase23(unittest.TestCase):
         a_nodes = parse_clash_yaml(anchored_yaml)
         self.assertEqual(len(a_nodes), 1)
         self.assertEqual(a_nodes[0].remark, "Anchored-US")
+
+    def test_windows_file_uri_parsing_and_security_guards(self) -> None:
+        from pathlib import PureWindowsPath
+
+        from app.fetcher import _parse_file_uri_to_path_str, _validate_windows_local_path_str
+
+        self.assertEqual(
+            _parse_file_uri_to_path_str(
+                "file:///C:/Users/runneradmin/AppData/Local/Temp/t/up.txt", is_windows=True
+            ),
+            r"C:\Users\runneradmin\AppData\Local\Temp\t\up.txt",
+        )
+        self.assertEqual(
+            _parse_file_uri_to_path_str(
+                "file:///c%3A/Users/foo%20bar/up.txt", is_windows=True
+            ),
+            r"c:\Users\foo bar\up.txt",
+        )
+        self.assertEqual(
+            _parse_file_uri_to_path_str(
+                "file://localhost/C:/Users/runneradmin/up.txt", is_windows=True
+            ),
+            r"C:\Users\runneradmin\up.txt",
+        )
+        self.assertEqual(
+            _parse_file_uri_to_path_str(
+                "file://C:/Users/runneradmin/up.txt", is_windows=True
+            ),
+            r"C:\Users\runneradmin\up.txt",
+        )
+        self.assertEqual(
+            _parse_file_uri_to_path_str(
+                r"file://C:\Users\runneradmin\AppData\Local\Temp\t\up.txt", is_windows=True
+            ),
+            r"C:\Users\runneradmin\AppData\Local\Temp\t\up.txt",
+        )
+
+        win_root = PureWindowsPath(r"C:\Users\runneradmin\AppData\Local\Temp\data")
+        parsed_win = PureWindowsPath(
+            _parse_file_uri_to_path_str(
+                "file:///C:/Users/runneradmin/AppData/Local/Temp/data/up.txt", is_windows=True
+            )
+        )
+        self.assertTrue(parsed_win.is_relative_to(win_root))
+
+        for bad_uri in (
+            "file://server/share/secret.txt",
+            "file:////server/share/secret.txt",
+            r"file:///\\server\share\secret.txt",
+            r"file://\\server\share\secret.txt",
+            "file:///C:/data/up.txt:secret",
+            "file:///C:/data/up.txt::$DATA",
+            "file:///C:relative.txt",
+            "file:///C:/data/up.txt%00.txt",
+        ):
+            with self.assertRaises(ValueError, msg=f"Should reject Windows URI {bad_uri!r}"):
+                _parse_file_uri_to_path_str(bad_uri, is_windows=True)
+
+        for bad_local in (
+            r"\\server\share\secret.txt",
+            r"\\.\C:\Windows\System32\config\SAM",
+            r"C:\data\up.txt:stream",
+            "C:\\data\\up.txt\x00.txt",
+        ):
+            with self.assertRaises(ValueError, msg=f"Should reject Windows path {bad_local!r}"):
+                _validate_windows_local_path_str(bad_local)
+
+        self.assertEqual(_parse_file_uri_to_path_str("file:///tmp/up.txt", is_windows=False), "/tmp/up.txt")
+        self.assertEqual(
+            _parse_file_uri_to_path_str("file://localhost/tmp/up.txt", is_windows=False), "/tmp/up.txt"
+        )
+        with self.assertRaises(ValueError):
+            _parse_file_uri_to_path_str("file://evil-host/etc/passwd", is_windows=False)
 
     def test_write_if_changed_cert_cache_and_log_tee(self) -> None:
         import subprocess

@@ -6,6 +6,7 @@ import ipaddress
 import json
 import math
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -177,7 +178,64 @@ def _write_secure_json(path: Path, payload: object) -> None:
         raise
 
 
+_WIN_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:[\\/]")
+_WIN_DRIVE_NETLOC_RE = re.compile(r"^[A-Za-z]:$")
+_WIN_SLASH_DRIVE_RE = re.compile(r"^/[A-Za-z]:(?:[\\/]|$)")
+_WIN_SLASH_DRIVE_ANY_RE = re.compile(r"^/[A-Za-z]:")
+
+
+def _validate_windows_local_path_str(raw: str) -> None:
+    """Reject NUL bytes, UNC/device paths, and NTFS alternate data streams on Windows."""
+    if "\x00" in raw:
+        raise ValueError("Invalid local subscription path: NUL byte is not allowed")
+    if raw.startswith(("\\\\", "//")):
+        raise ValueError(f"UNC/device paths are not allowed for local subscriptions: {raw!r}")
+    rest = raw[2:] if _WIN_DRIVE_PREFIX_RE.match(raw) else raw
+    if ":" in rest:
+        raise ValueError(f"NTFS alternate data streams are not allowed: {raw!r}")
+
+
+def _parse_file_uri_to_path_str(url: str, *, is_windows: bool | None = None) -> str:
+    """Parse a file:// URI into a local filesystem path string with strict UNC/ADS guards."""
+    win = (os.name == "nt") if is_windows is None else is_windows
+    parsed = urlsplit(url)
+    netloc = unquote(parsed.netloc)
+    raw_path = unquote(parsed.path)
+    if "\x00" in netloc or "\x00" in raw_path:
+        raise ValueError("Invalid file:// URI: NUL byte is not allowed")
+
+    if not win:
+        if netloc and netloc.lower() != "localhost":
+            raise ValueError(f"Unsupported file:// host: {netloc!r}")
+        return raw_path
+
+    if netloc.startswith(("\\\\", "//")):
+        raise ValueError(f"UNC/device paths are not allowed in file:// URI: {url!r}")
+    if (_WIN_DRIVE_NETLOC_RE.match(netloc) and raw_path.startswith("/")) or _WIN_DRIVE_PREFIX_RE.match(netloc):
+        candidate = netloc + raw_path
+    elif not netloc or netloc.lower() == "localhost":
+        norm_slashes = raw_path.replace("\\", "/")
+        if norm_slashes.startswith("//") or raw_path.startswith(("/\\\\", "\\\\")):
+            raise ValueError(f"UNC paths are not allowed in file:// URI: {url!r}")
+        if _WIN_SLASH_DRIVE_RE.match(raw_path):
+            candidate = raw_path[1:]
+        elif _WIN_SLASH_DRIVE_ANY_RE.match(raw_path):
+            raise ValueError(f"Drive-relative file:// URI is not allowed: {url!r}")
+        elif raw_path.startswith("/"):
+            candidate = raw_path
+        else:
+            raise ValueError(f"Invalid Windows file:// URI path: {url!r}")
+    else:
+        raise ValueError(f"Unsupported file:// host or UNC path: {netloc!r}")
+
+    candidate = candidate.replace("/", "\\")
+    _validate_windows_local_path_str(candidate)
+    return candidate
+
+
 def _read_local_sub_file(file_path: Path, *, allowed_file_root: Path | None) -> str:
+    if os.name == "nt":
+        _validate_windows_local_path_str(str(file_path))
     resolved = file_path.expanduser().resolve()
     if allowed_file_root is not None:
         root_resolved = allowed_file_root.resolve()
@@ -282,10 +340,12 @@ def fetch_text(
         raise ValueError("Invalid user_agent: CR/LF characters are not allowed")
 
     if url.lower().startswith("file://"):
-        parsed = urlsplit(url)
-        return _read_local_sub_file(Path(unquote(parsed.path)), allowed_file_root=allowed_file_root)
+        local_path_str = _parse_file_uri_to_path_str(url)
+        return _read_local_sub_file(Path(local_path_str), allowed_file_root=allowed_file_root)
 
     if not url.lower().startswith(("http://", "https://")):
+        if os.name == "nt":
+            _validate_windows_local_path_str(url)
         return _read_local_sub_file(Path(url), allowed_file_root=allowed_file_root)
 
     proxy_clean = validate_proxy_url(proxy_url, "proxy_url")
@@ -326,10 +386,10 @@ def fetch_text(
                 status = 0
                 location = ""
                 if headers_path.is_file():
-                    raw_hdrs = headers_path.read_text(encoding="latin-1", errors="replace")
+                    raw_hdrs = headers_path.read_bytes().decode("latin-1", errors="replace")
                     blocks = [
                         b.strip()
-                        for b in raw_hdrs.replace("\r\n", "\n").split("\n\n")
+                        for b in raw_hdrs.replace("\r\r\n", "\n").replace("\r\n", "\n").replace("\r", "\n").split("\n\n")
                         if b.strip() and "HTTP/" in b
                     ]
                     if blocks:

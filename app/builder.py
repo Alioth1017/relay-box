@@ -299,7 +299,7 @@ def write_secure_file(path: Path, data: str) -> None:
     tmp_path = Path(tmp_name)
     try:
         secure_chmod_fd(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(data)
         reject_reparse_point(path)
         atomic_replace_retry(tmp_path, path)

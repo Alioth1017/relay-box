@@ -1301,6 +1301,8 @@ class TestV20M3TUN(unittest.TestCase):
                 server.server_close()
 
     def test_17_generated_tun_configs_pass_singbox_check_and_scope(self) -> None:
+        if not SING_BOX_BIN.exists():
+            self.skipTest("sing-box binary not found")
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             node = ParsedNode(
