@@ -6,8 +6,8 @@ import argparse
 import contextlib
 import hmac
 import json
-import os
 import re
+import signal
 import socket
 import ssl
 import sys
@@ -30,6 +30,7 @@ from app.admin_auth import (
     MAX_REVOKED_SESSIONS,
     SESSION_TTL_SECONDS,
     SSO_LOGGED_OUT_COOKIE_NAME,
+    DesktopExchangeStore,
     LoginRateLimiter,
     clear_revoked_sessions_file,
     ensure_admin_credentials,
@@ -37,7 +38,9 @@ from app.admin_auth import (
     get_password_source,
     hash_session_token,
     is_ip_trusted,
+    is_strict_loopback_host,
     issue_session,
+    load_desktop_auth_token,
     load_revoked_sessions,
     load_sso_config,
     normalize_ip_str,
@@ -68,6 +71,7 @@ from app.cli import run_doctor_checks
 from app.federation import BearerFailureRateLimiter
 from app.health_guard import HealthGuard
 from app.http_utils import PooledHTTPServer, set_tcp_nodelay
+from app.platform_compat import is_pid_alive
 from app.quota_store import TrafficCollector
 from app.routes import (
     AuthRoutesMixin,
@@ -83,10 +87,12 @@ from app.settings import (
     get_admin_port,
     get_data_dir,
     get_pid_file,
+    get_runtime_dir,
     get_sing_box_bin,
     redact_sensitive_text,
 )
 from app.sub_server import CertReloader
+from app.supervisor_control import notify_supervisor
 from app.totp import get_totp_status
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -132,27 +138,49 @@ def _redact(text: str) -> str:
     return redact_sensitive_text(text)
 
 
+_DESKTOP_FORBIDDEN_PROXY_HEADERS = (
+    "X-Forwarded-For",
+    "Forwarded",
+    "X-Real-IP",
+    "X-Forwarded-Host",
+    "X-Forwarded-Proto",
+)
+
+_SIGNUM_TO_ACTION: dict[int, str] = {}
+for _sig_name, _act in (
+    ("SIGUSR1", "reload_singbox"),
+    ("SIGUSR2", "full_reload"),
+    ("SIGHUP", "resync"),
+    ("SIGTERM", "shutdown"),
+):
+    _sig_obj = getattr(signal, _sig_name, None)
+    if _sig_obj is not None:
+        _SIGNUM_TO_ACTION[int(_sig_obj)] = _act
+
+
 def _read_supervisor_pid() -> int | None:
     pid_file = get_pid_file()
     if not pid_file.is_file():
         return None
     try:
         pid = int(pid_file.read_text(encoding="utf-8").strip())
-        os.kill(pid, 0)
-        return pid
     except (ValueError, OSError):
         return None
+    return pid if is_pid_alive(pid) else None
 
 
-def _signal_supervisor(signum: int) -> bool:
-    pid = _read_supervisor_pid()
-    if pid is None:
-        return False
-    try:
-        os.kill(pid, signum)
-        return True
-    except OSError:
-        return False
+def _signal_supervisor(action_or_signum: str | int) -> bool:
+    if isinstance(action_or_signum, str):
+        action = action_or_signum
+    else:
+        action = _SIGNUM_TO_ACTION.get(int(action_or_signum), "")
+        if not action:
+            return False
+    return notify_supervisor(
+        action,
+        runtime_dir=get_runtime_dir(),
+        pid_file=get_pid_file(),
+    )
 
 
 def _parse_cert_info(data_dir: Path) -> dict[str, Any]:
@@ -208,12 +236,15 @@ class _ProxyContext:
 
 
 class AdminState:
-    def __init__(self, data_dir: Path, sing_box_bin: Path) -> None:
+    def __init__(self, data_dir: Path, sing_box_bin: Path, admin_host: str = "") -> None:
         self.data_dir = data_dir
         self.sing_box_bin = sing_box_bin
+        self.admin_host = admin_host
         creds = ensure_admin_credentials(data_dir)
         self.session_secret = str(creds["session_secret"])
         self.sso_config = load_sso_config(log_warnings=True)
+        self.desktop_auth_token = load_desktop_auth_token(admin_host)
+        self.desktop_exchange_store = DesktopExchangeStore()
         self.rate_limiter = LoginRateLimiter(state_path=data_dir / ADMIN_LOCKOUT_FILE)
         self.metrics_rate_limiter = BearerFailureRateLimiter()
         self.mutation_lock = threading.Lock()
@@ -785,6 +816,10 @@ def make_admin_handler(state: AdminState):
                 self._serve_static(path)
                 return
 
+            if path == "/api/desktop/exchange":
+                self._handle_desktop_exchange(parse_qs(parsed.query))
+                return
+
             if path == "/api/me":
                 raw_cookie = self._get_session_cookie_value()
                 claims = self._get_session_claims()
@@ -819,6 +854,8 @@ def make_admin_handler(state: AdminState):
                     if claims["auth"] == "sso":
                         resp["auth_mode"] = "sso"
                         resp["sso_user"] = str(claims["sub"])
+                    elif claims["auth"] == "desktop":
+                        resp["auth_mode"] = "desktop"
                     if eff_https and raw_cookie:
                         extra_headers = [
                             (
@@ -937,6 +974,9 @@ def make_admin_handler(state: AdminState):
             if not self._check_host_and_origin(is_mutation=True):
                 return
             path = urlsplit(self.path).path
+            if path == "/api/desktop/bootstrap":
+                self._handle_desktop_bootstrap()
+                return
             if path == "/api/login":
                 self._handle_login()
                 return
@@ -1093,6 +1133,110 @@ def make_admin_handler(state: AdminState):
                 self._send_json(400, {"error": _redact(str(exc))})
             except Exception as exc:
                 self._send_json(500, {"error": _redact(str(exc))})
+
+        def _has_desktop_proxy_headers(self) -> bool:
+            return any(bool(self.headers.get_all(h)) for h in _DESKTOP_FORBIDDEN_PROXY_HEADERS)
+
+        def _verify_desktop_gates(self, *, require_token: bool) -> bool:
+            # Gate 1: desktop auth token configured (>=32 chars) AND server bound strictly to loopback IP
+            expected = self.state.desktop_auth_token
+            if not expected:
+                self._send_json(403, {"error": "Desktop auth disabled"}, compress=False)
+                return False
+            # Gate 2: direct loopback peer IP AND no reverse-proxy forwarding headers
+            peer_ip = self.client_address[0] if self.client_address else ""
+            if not is_strict_loopback_host(peer_ip) or self._has_desktop_proxy_headers():
+                self._send_json(403, {"error": "Desktop auth denied"}, compress=False)
+                return False
+            # Gate 3: constant-time token header check (bootstrap endpoint; reject duplicate headers)
+            if require_token:
+                all_tokens = self.headers.get_all("X-Relay-Desktop-Token") or []
+                if len(all_tokens) != 1:
+                    self._send_json(403, {"error": "Desktop auth denied"}, compress=False)
+                    return False
+                presented = str(all_tokens[0] or "").strip()
+                if not presented or not hmac.compare_digest(presented, expected):
+                    self._send_json(403, {"error": "Desktop auth denied"}, compress=False)
+                    return False
+            return True
+
+        def _build_desktop_session_cookie(self, cookie_val: str) -> str:
+            hdr = (
+                f"{SESSION_COOKIE_NAME}={cookie_val}; HttpOnly; SameSite=Strict; "
+                f"Path=/; Max-Age={SESSION_TTL_SECONDS}"
+            )
+            if self._is_effective_https():
+                hdr += "; Secure"
+            return hdr
+
+        def _handle_desktop_bootstrap(self) -> None:
+            if not self._verify_desktop_gates(require_token=True):
+                return
+            try:
+                body = self._read_json_body()
+            except Exception as exc:
+                self._send_json(400, {"error": _redact(str(exc))}, compress=False)
+                return
+            if body.get("mode") == "session":
+                cookie_val, csrf_token = issue_session(
+                    self.state.session_secret,
+                    SESSION_TTL_SECONDS,
+                    auth_method="desktop",
+                )
+                record_audit_event(
+                    self.state.data_dir,
+                    "login",
+                    f"desktop@{self._effective_client_ip()}",
+                    "Web Admin desktop session bootstrap",
+                )
+                self._send_json(
+                    200,
+                    {"ok": True, "auth_mode": "desktop", "csrf_token": csrf_token},
+                    extra_headers=[("Set-Cookie", self._build_desktop_session_cookie(cookie_val))],
+                    compress=False,
+                )
+                return
+            code = self.state.desktop_exchange_store.issue_code()
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "exchange_code": code,
+                    "expires_in": self.state.desktop_exchange_store.ttl_seconds,
+                },
+                compress=False,
+            )
+
+        def _handle_desktop_exchange(self, qs: dict[str, list[str]]) -> None:
+            if not self._verify_desktop_gates(require_token=False):
+                return
+            codes = qs.get("code") or []
+            code = str(codes[0]) if len(codes) == 1 else ""
+            if not self.state.desktop_exchange_store.consume_code(code):
+                self._send_json(
+                    403,
+                    {"error": "Invalid or expired exchange code"},
+                    compress=False,
+                )
+                return
+            cookie_val, _csrf_token = issue_session(
+                self.state.session_secret,
+                SESSION_TTL_SECONDS,
+                auth_method="desktop",
+            )
+            record_audit_event(
+                self.state.data_dir,
+                "login",
+                f"desktop@{self._effective_client_ip()}",
+                "Web Admin desktop exchange sign-in",
+            )
+            self.send_response(303)
+            self._security_headers()
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Location", "/")
+            self.send_header("Set-Cookie", self._build_desktop_session_cookie(cookie_val))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
         def log_message(self, fmt: str, *args: object) -> None:
             raw_path = urlsplit(getattr(self, "path", "")).path
@@ -1256,7 +1400,7 @@ def create_server(
     port: int = 20890,
 ) -> ReusableThreadingHTTPServer:
     resolved_host = host if host is not None else get_admin_host()
-    admin_state = AdminState(data_dir, sing_box_bin)
+    admin_state = AdminState(data_dir, sing_box_bin, admin_host=resolved_host)
     return ReusableThreadingHTTPServer(
         (resolved_host, port),
         make_admin_handler(admin_state),

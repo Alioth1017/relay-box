@@ -6,7 +6,6 @@ import copy
 import difflib
 import hashlib
 import json
-import os
 import re
 import secrets
 from datetime import UTC, datetime
@@ -14,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from app.builder import write_secure_file
+from app.platform_compat import secure_chmod_path
 from app.settings import redact_sensitive_text
 
 HISTORY_DIRNAME = "history"
@@ -100,7 +100,7 @@ def record_settings_snapshot(
     hdir = _history_dir(data_dir)
     hdir.mkdir(parents=True, exist_ok=True)
     try:
-        os.chmod(hdir, 0o700)
+        secure_chmod_path(hdir, 0o700, is_dir=True)
     except OSError:
         pass
 

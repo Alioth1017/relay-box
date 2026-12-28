@@ -559,6 +559,11 @@ function bindTlsAndOpsEvents() {
       typeof res.admin_https_active === "boolean" &&
       res.admin_https_active !== (window.location.protocol === "https:")
     ) {
+      if (state.authMode === "desktop") {
+        showToast(t("tls.desktop_scheme_redirect_skipped"), "warn");
+        await Promise.all([hooks.loadSettings(), hooks.loadAuthUsers(), loadStatus(), loadExport(), loadTls()]);
+        return;
+      }
       stopLogPolling();
       stopTlsJobPolling();
       const targetUrl = `${res.admin_https_active ? "https:" : "http:"}//${window.location.host}${window.location.pathname}${window.location.search}${window.location.hash}`;
@@ -910,6 +915,11 @@ function bindTlsAndOpsEvents() {
         method: "PUT",
         body: { admin_https: enable },
       });
+      if (state.authMode === "desktop") {
+        showToast(t("tls.desktop_scheme_redirect_skipped"), "warn");
+        await Promise.all([loadTls(), loadStatus()]);
+        return;
+      }
       stopLogPolling();
       stopTlsJobPolling();
       showToast(

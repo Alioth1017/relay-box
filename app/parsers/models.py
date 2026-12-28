@@ -7,7 +7,7 @@ import binascii
 import ipaddress
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from app.settings import normalize_protocol_name
 
@@ -20,6 +20,19 @@ _METADATA_IPS = frozenset(
     }
 )
 _UNSAFE_PLUGIN_OPTS_CHARS = frozenset("`$|&<>")
+ALLOWED_SS_PLUGIN_OPT_KEYS = frozenset(
+    {
+        "obfs",
+        "obfs-host",
+        "obfs-uri",
+        "mode",
+        "host",
+        "path",
+        "tls",
+        "mux",
+        "fast-open",
+    }
+)
 
 SUPPORTED_PROTOCOLS = {
     "anytls",
@@ -65,13 +78,41 @@ def validate_outbound_server(server: str) -> str:
 
 
 def sanitize_ss_plugin_opts(opts: str) -> str:
-    """Strip control characters and reject shell metacharacters in Shadowsocks plugin_opts."""
+    """Validate Shadowsocks plugin_opts against an explicit key allowlist and reject unsafe inputs."""
     cleaned = strip_ctrl_chars(str(opts or "")).strip()
     if any(ch in _UNSAFE_PLUGIN_OPTS_CHARS for ch in cleaned):
         raise ValueError("Shadowsocks plugin_opts contains unsafe characters")
     if len(cleaned) > 512:
         raise ValueError("Shadowsocks plugin_opts exceeds 512 characters")
-    return cleaned
+    if not cleaned:
+        return ""
+    normalized_parts: list[str] = []
+    for raw_part in cleaned.split(";"):
+        part = raw_part.strip()
+        if not part:
+            continue
+        if "=" in part:
+            key, val = part.split("=", 1)
+            key_clean = key.strip().lower()
+            val_clean = val.strip()
+            if key_clean not in ALLOWED_SS_PLUGIN_OPT_KEYS:
+                raise ValueError(f"Unsupported Shadowsocks plugin_opts key: {key_clean!r}")
+            if key_clean in {"path", "obfs-uri"}:
+                decoded_val = val_clean
+                for _ in range(3):
+                    nxt = unquote(decoded_val)
+                    if nxt == decoded_val:
+                        break
+                    decoded_val = nxt
+                if ".." in val_clean or "\\" in val_clean or ".." in decoded_val or "\\" in decoded_val:
+                    raise ValueError(f"Unsafe Shadowsocks plugin_opts value for {key_clean!r}")
+            normalized_parts.append(f"{key_clean}={val_clean}")
+        else:
+            flag_clean = part.lower()
+            if flag_clean not in ALLOWED_SS_PLUGIN_OPT_KEYS:
+                raise ValueError(f"Unsupported Shadowsocks plugin_opts flag: {flag_clean!r}")
+            normalized_parts.append(flag_clean)
+    return ";".join(normalized_parts)
 
 
 @dataclass

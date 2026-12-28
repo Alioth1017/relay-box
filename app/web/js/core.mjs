@@ -106,20 +106,39 @@ function escapeRegexLiteral(str) {
 function applyPasswordSourceUi() {
   const envLocked = state.passwordSource === "env";
   const isSsoSession = state.authMode === "sso";
+  const isDesktopSession = state.authMode === "desktop";
   const pwDisabledBySso = isSsoSession || (state.ssoEnabled && !state.passwordLoginEnabled);
-  const locked = envLocked || pwDisabledBySso;
+  const locked = envLocked || pwDisabledBySso || isDesktopSession;
 
   const envNotice = $("#pw-env-notice");
   const ssoNotice = $("#pw-sso-notice");
+  let desktopNotice = $("#pw-desktop-notice");
   const fields = $("#pw-form-fields");
   const btn = $("#btn-save-pw");
-  if (ssoNotice) ssoNotice.hidden = !pwDisabledBySso;
-  if (envNotice) envNotice.hidden = !envLocked || pwDisabledBySso;
+  const logoutBtn = $("#btn-logout");
+
+  if (isDesktopSession && !desktopNotice && ssoNotice?.parentNode) {
+    desktopNotice = document.createElement("div");
+    desktopNotice.id = "pw-desktop-notice";
+    desktopNotice.className = "callout callout-info";
+    desktopNotice.dataset.i18n = "desktop.pw_locked_notice";
+    ssoNotice.parentNode.insertBefore(desktopNotice, ssoNotice);
+  }
+  if (desktopNotice) {
+    desktopNotice.hidden = !isDesktopSession;
+    if (isDesktopSession) desktopNotice.textContent = t("desktop.pw_locked_notice");
+  }
+  if (ssoNotice) ssoNotice.hidden = isDesktopSession || !pwDisabledBySso;
+  if (envNotice) envNotice.hidden = isDesktopSession || !envLocked || pwDisabledBySso;
   if (fields) {
     fields.hidden = locked;
     $$("input", fields).forEach((inp) => { inp.disabled = locked; });
   }
-  if (btn) btn.disabled = locked;
+  if (btn) {
+    btn.disabled = locked;
+    btn.hidden = isDesktopSession;
+  }
+  if (logoutBtn) logoutBtn.hidden = isDesktopSession;
 
   const totpSsoNotice = $("#totp-sso-notice");
   if (totpSsoNotice) totpSsoNotice.hidden = !isSsoSession;

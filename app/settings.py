@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import http.client
 import ipaddress
 import json
 import os
@@ -11,6 +12,7 @@ import shutil
 import socket
 import stat
 import sys
+import tempfile
 import threading
 from pathlib import Path
 from typing import Any
@@ -63,6 +65,18 @@ DEFAULT_TUN_EXCLUDE_ADDRESSES = (
     "192.168.0.0/16",
     "169.254.0.0/16",
     "100.64.0.0/10",
+)
+DEFAULT_DESKTOP_TUN_EXCLUDE_ADDRESSES = tuple(
+    dict.fromkeys(
+        (
+            *DEFAULT_TUN_EXCLUDE_ADDRESSES,
+            "::1/128",
+            "fe80::/10",
+            "fc00::/7",
+            "224.0.0.0/4",
+            "ff00::/8",
+        )
+    )
 )
 FORBIDDEN_TUN_IFACE_PREFIXES = (
     "eth",
@@ -239,9 +253,10 @@ def get_data_dir(cli_override: Path | None = None) -> Path:
     env_dir = os.environ.get("RELAY_DATA_DIR", "").strip()
     if env_dir:
         return Path(env_dir).expanduser().resolve()
-    docker_default = Path("/data")
-    if docker_default.exists():
-        return docker_default
+    if sys.platform != "win32":
+        docker_default = Path("/data")
+        if docker_default.exists():
+            return docker_default
     return (REPO_ROOT / "data").resolve()
 
 
@@ -250,13 +265,15 @@ def get_sing_box_bin() -> Path:
     env_bin = os.environ.get("SING_BOX_BIN", "").strip()
     if env_bin:
         return Path(env_bin).expanduser()
-    found = shutil.which("sing-box")
+    bin_name = "sing-box.exe" if sys.platform == "win32" else "sing-box"
+    found = shutil.which(bin_name)
     if found:
         return Path(found)
-    usr_local = Path("/usr/local/bin/sing-box")
-    if usr_local.exists():
-        return usr_local
-    return REPO_ROOT / "bin" / "sing-box"
+    if sys.platform != "win32":
+        usr_local = Path("/usr/local/bin/sing-box")
+        if usr_local.exists():
+            return usr_local
+    return REPO_ROOT / "bin" / bin_name
 
 
 def get_admin_enabled() -> bool:
@@ -284,13 +301,90 @@ def is_public_admin_allowed_in_tun_mode() -> bool:
 
 
 def check_tun_environment() -> dict[str, Any]:
-    """Check Linux TUN runtime prerequisites (3-gate check).
+    """Check TUN runtime prerequisites (external desktop helper or Linux 3-gate check).
 
-    Requires:
+    When both RELAY_EXTERNAL_SINGBOX_URL and RELAY_EXTERNAL_SINGBOX_TOKEN are set,
+    strictly validates a loopback http:// URL and queries GET /tun/capability.
+    Otherwise requires:
       1. sys.platform == "linux"
       2. /dev/net/tun exists, is a character device, and can be opened O_RDWR
       3. /proc/self/status CapEff hex mask has bit 12 (CAP_NET_ADMIN) set
     """
+    ext_url = os.environ.get("RELAY_EXTERNAL_SINGBOX_URL", "").strip()
+    ext_token = os.environ.get("RELAY_EXTERNAL_SINGBOX_TOKEN", "").strip()
+    if ext_url or ext_token:
+        def _ext_fail(reason: str, *, helper_installed: bool = False) -> dict[str, Any]:
+            return {
+                "capable": False,
+                "platform_ok": False,
+                "dev_tun_ok": False,
+                "cap_net_admin_ok": False,
+                "reason": reason,
+                "helper_installed": helper_installed,
+            }
+
+        if not (ext_url and ext_token):
+            return _ext_fail(
+                "Both RELAY_EXTERNAL_SINGBOX_URL and RELAY_EXTERNAL_SINGBOX_TOKEN must be set together"
+            )
+        if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in ext_url):
+            return _ext_fail("RELAY_EXTERNAL_SINGBOX_URL contains invalid whitespace or control characters")
+        if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in ext_token):
+            return _ext_fail("RELAY_EXTERNAL_SINGBOX_TOKEN contains invalid whitespace or control characters")
+        parsed = urlsplit(ext_url)
+        if parsed.scheme.lower() != "http":
+            return _ext_fail("RELAY_EXTERNAL_SINGBOX_URL must use http:// loopback URL")
+        if parsed.username is not None or parsed.password is not None:
+            return _ext_fail("RELAY_EXTERNAL_SINGBOX_URL must not contain userinfo credentials")
+        if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+            return _ext_fail("RELAY_EXTERNAL_SINGBOX_URL must not include path, query, or fragment")
+        host = (parsed.hostname or "").strip()
+        if host not in {"127.0.0.1", "::1"}:
+            return _ext_fail("RELAY_EXTERNAL_SINGBOX_URL must target loopback 127.0.0.1 or [::1]")
+        try:
+            port = parsed.port
+        except ValueError:
+            return _ext_fail("RELAY_EXTERNAL_SINGBOX_URL has an invalid port")
+        if port is None or not (1 <= port <= 65535):
+            return _ext_fail("RELAY_EXTERNAL_SINGBOX_URL must specify a valid port (1..65535)")
+
+        conn: http.client.HTTPConnection | None = None
+        try:
+            conn = http.client.HTTPConnection(host, port, timeout=1.5)
+            conn.request(
+                "GET",
+                "/tun/capability",
+                headers={"Authorization": f"Bearer {ext_token}"},
+            )
+            resp = conn.getresponse()
+            body = resp.read(65536)
+        except (OSError, http.client.HTTPException) as exc:
+            return _ext_fail(f"External TUN capability check failed: {exc}")
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+
+        if resp.status != 200:
+            return _ext_fail(f"External TUN capability endpoint returned HTTP {resp.status}")
+        try:
+            payload = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            return _ext_fail(f"External TUN capability endpoint returned invalid JSON: {exc}")
+        if not isinstance(payload, dict):
+            return _ext_fail("External TUN capability endpoint returned non-object JSON")
+        capable = bool(payload.get("capable", False))
+        return {
+            "capable": capable,
+            "platform_ok": bool(payload.get("platform_ok", capable)),
+            "dev_tun_ok": bool(payload.get("dev_tun_ok", capable)),
+            "cap_net_admin_ok": bool(payload.get("cap_net_admin_ok", capable)),
+            "reason": "" if capable else str(payload.get("reason") or "TUN capability unavailable"),
+            "helper_installed": bool(payload.get("helper_installed", False)),
+        }
+
     dev_path = "/dev/net/tun"
     proc_status = Path("/proc/self/status")
 
@@ -386,6 +480,9 @@ def get_runtime_dir() -> Path:
     env_dir = os.environ.get("RELAY_RUNTIME_DIR", "").strip()
     if env_dir:
         return Path(env_dir).expanduser().resolve()
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()
+        return Path(base) / "relay-box" / "run"
     return Path("/tmp")
 
 
@@ -498,13 +595,17 @@ def default_settings_template() -> dict[str, Any]:
     """Return a clean starter settings dict for Web Setup Mode."""
     return {
         "schema_version": SETTINGS_SCHEMA_VERSION,
+        "desktop_client_mode": False,
         "domain": "relay.example.com",
         "sni": "www.apple.com",
+        "public_vless_enabled": True,
         "public_vless_port": 20820,
+        "sub_server_enabled": True,
         "sub_port": 20880,
         "lan_auto_port": 20810,
         "lan_auto_remark": "relay-自动测速",
         "lan_listen": "0.0.0.0",
+        "lan_auth_enabled": True,
         "acme_email": "admin@example.com",
         "sync_interval_minutes": 60,
         "fetch_timeout_seconds": 15,
@@ -550,6 +651,7 @@ def default_settings_template() -> dict[str, Any]:
         "tun_enabled": False,
         "tun_interface_name": "rb-tun0",
         "tun_address": "198.18.0.1/30",
+        "tun_address_v6": "",
         "tun_mtu": 1500,
         "tun_stack": "mixed",
         "tun_auto_route": False,
@@ -578,6 +680,67 @@ def default_settings_template() -> dict[str, Any]:
     }
 
 
+def desktop_settings_template() -> dict[str, Any]:
+    """Return a clean desktop client starter settings dict (loopback-only, CN Direct, dual-stack TUN)."""
+    from app.rulesets import BUILTIN_RULE_SETS_MAP
+
+    tpl = default_settings_template()
+    tpl.update(
+        {
+            "desktop_client_mode": True,
+            "domain": "127.0.0.1",
+            "lan_listen": "127.0.0.1",
+            "lan_auth_enabled": False,
+            "public_vless_enabled": False,
+            "sub_server_enabled": False,
+            "lan_auto_port": 21810,
+            "clash_api_port": 21891,
+            "sub_port": 21880,
+            "dns_mode": "custom",
+            "dns_remote": "https://1.1.1.1/dns-query",
+            "dns_direct": "udp://223.5.5.5:53",
+            "dns_strategy": "prefer_ipv4",
+            "tun_interface_name": "auto",
+            "tun_address": "172.19.0.1/30",
+            "tun_address_v6": "fdfe:dcba:9876::1/126",
+            "tun_stack": "gvisor" if sys.platform == "win32" else "mixed",
+            "tun_auto_route": True,
+            "tun_strict_route": True,
+            "tun_route_exclude_address": list(DEFAULT_DESKTOP_TUN_EXCLUDE_ADDRESSES),
+            "rule_sets": [
+                {
+                    "id": "cn-geosite",
+                    "name": "China Domains (CN)",
+                    "url": BUILTIN_RULE_SETS_MAP["geosite-cn"]["url"],
+                    "format": "binary",
+                    "update_interval": "24h",
+                    "download_detour": "auto",
+                },
+                {
+                    "id": "cn-geoip",
+                    "name": "China IPs (CN)",
+                    "url": BUILTIN_RULE_SETS_MAP["geoip-cn"]["url"],
+                    "format": "binary",
+                    "update_interval": "24h",
+                    "download_detour": "auto",
+                },
+            ],
+            "route_rules": [
+                {
+                    "id": "cn-direct",
+                    "name": "CN Direct",
+                    "enabled": True,
+                    "domains": [],
+                    "rule_sets": ["cn-geosite", "cn-geoip"],
+                    "outbound": "direct",
+                }
+            ],
+        }
+    )
+    tpl["regions"][0]["lan_port"] = 21811
+    return tpl
+
+
 def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dict[str, Any]:
     """Validate and normalize a settings dictionary."""
     if not isinstance(raw, dict):
@@ -600,6 +763,19 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         val = str(raw.get(key) or "").strip()
         if not val:
             raise ValueError(f"{source_label} missing required non-empty field: {key}")
+
+    desktop_client_mode = raw.get("desktop_client_mode", False)
+    if not isinstance(desktop_client_mode, bool):
+        raise ValueError("desktop_client_mode must be a boolean")
+    lan_auth_enabled = raw.get("lan_auth_enabled", True)
+    if not isinstance(lan_auth_enabled, bool):
+        raise ValueError("lan_auth_enabled must be a boolean")
+    public_vless_enabled = raw.get("public_vless_enabled", True)
+    if not isinstance(public_vless_enabled, bool):
+        raise ValueError("public_vless_enabled must be a boolean")
+    sub_server_enabled = raw.get("sub_server_enabled", True)
+    if not isinstance(sub_server_enabled, bool):
+        raise ValueError("sub_server_enabled must be a boolean")
 
     public_vless_port = _parse_port(raw.get("public_vless_port"), "public_vless_port")
     sub_port = _parse_port(raw.get("sub_port"), "sub_port")
@@ -768,17 +944,20 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
     if not isinstance(tun_enabled, bool):
         raise ValueError("tun_enabled must be a boolean")
     tun_interface_name = str(raw.get("tun_interface_name") or "rb-tun0").strip()
-    if not TUN_IFACE_RE.match(tun_interface_name):
-        raise ValueError(
-            f"tun_interface_name must match {TUN_IFACE_RE.pattern!r}, got {tun_interface_name!r}"
-        )
-    tun_iface_lower = tun_interface_name.lower()
-    if tun_iface_lower in FORBIDDEN_TUN_IFACES or any(
-        tun_iface_lower.startswith(prefix) for prefix in FORBIDDEN_TUN_IFACE_PREFIXES
-    ):
-        raise ValueError(
-            f"tun_interface_name {tun_interface_name!r} uses a forbidden system or VPN interface name"
-        )
+    if tun_interface_name.lower() == "auto":
+        tun_interface_name = "auto"
+    else:
+        if not TUN_IFACE_RE.match(tun_interface_name):
+            raise ValueError(
+                f"tun_interface_name must match {TUN_IFACE_RE.pattern!r}, got {tun_interface_name!r}"
+            )
+        tun_iface_lower = tun_interface_name.lower()
+        if tun_iface_lower in FORBIDDEN_TUN_IFACES or any(
+            tun_iface_lower.startswith(prefix) for prefix in FORBIDDEN_TUN_IFACE_PREFIXES
+        ):
+            raise ValueError(
+                f"tun_interface_name {tun_interface_name!r} uses a forbidden system or VPN interface name"
+            )
     tun_address = str(raw.get("tun_address") or "198.18.0.1/30").strip()
     if "/" not in tun_address:
         raise ValueError(f"tun_address must be a valid CIDR (e.g. '198.18.0.1/30'), got {tun_address!r}")
@@ -796,6 +975,29 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         or tun_net.network_address.is_multicast
     ):
         raise ValueError(f"tun_address must not use an unspecified or multicast address, got {tun_address!r}")
+    tun_address_v6 = str(raw.get("tun_address_v6") or "").strip()
+    if tun_address_v6:
+        if "/" not in tun_address_v6:
+            raise ValueError(
+                f"tun_address_v6 must be a valid IPv6 CIDR (e.g. 'fdfe:dcba:9876::1/126'), got {tun_address_v6!r}"
+            )
+        try:
+            tun_v6_iface = ipaddress.IPv6Interface(tun_address_v6)
+        except ValueError as exc:
+            raise ValueError(
+                f"tun_address_v6 must be a valid IPv6 CIDR, got {tun_address_v6!r}"
+            ) from exc
+        if tun_v6_iface.network.prefixlen == 0:
+            raise ValueError(f"tun_address_v6 must not be a /0 catch-all prefix, got {tun_address_v6!r}")
+        if (
+            tun_v6_iface.ip.is_unspecified
+            or tun_v6_iface.ip.is_multicast
+            or tun_v6_iface.network.network_address.is_unspecified
+            or tun_v6_iface.network.network_address.is_multicast
+        ):
+            raise ValueError(
+                f"tun_address_v6 must not use an unspecified or multicast address, got {tun_address_v6!r}"
+            )
     raw_tun_mtu = raw.get("tun_mtu", 1500)
     tun_mtu = _parse_int(1500 if raw_tun_mtu is None or raw_tun_mtu == "" else raw_tun_mtu, "tun_mtu")
     if not (1280 <= tun_mtu <= 9000):
@@ -901,11 +1103,13 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
     used_ports: dict[int, str] = {}
     if get_admin_enabled():
         used_ports[get_admin_port()] = "ADMIN_PORT"
-    for p, name in (
-        (public_vless_port, "public_vless_port"),
-        (sub_port, "sub_port"),
-        (lan_auto_port, "lan_auto_port"),
-    ):
+    active_port_checks: list[tuple[int, str]] = []
+    if public_vless_enabled:
+        active_port_checks.append((public_vless_port, "public_vless_port"))
+    if sub_server_enabled:
+        active_port_checks.append((sub_port, "sub_port"))
+    active_port_checks.append((lan_auto_port, "lan_auto_port"))
+    for p, name in active_port_checks:
         if p in used_ports:
             raise ValueError(f"Port conflict: {name} ({p}) already used by {used_ports[p]}")
         used_ports[p] = name
@@ -968,7 +1172,7 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         used_ports[lan_port] = f"regions[{idx}]({tag})"
 
         sub_url = str(item.get("sub_url") or "").strip() or default_sub_url
-        if not sub_url:
+        if not sub_url and not desktop_client_mode:
             raise ValueError(
                 f"regions[{idx}]({tag}) requires 'sub_url' (or set top-level 'default_sub_url')"
             )
@@ -1040,14 +1244,20 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
     if public_hy2_mport_enabled:
         reserved_ports: list[tuple[int, str]] = [
             (get_admin_port(), "ADMIN_PORT"),
-            (public_vless_port, "public_vless_port"),
-            (sub_port, "sub_port"),
             (lan_auto_port, "lan_auto_port"),
-            (public_hy2_port, "public_hy2_port"),
-            (public_ws_port, "public_ws_port"),
-            (public_anytls_port, "public_anytls_port"),
-            (public_tuic_port, "public_tuic_port"),
         ]
+        if public_vless_enabled:
+            reserved_ports.append((public_vless_port, "public_vless_port"))
+        if sub_server_enabled:
+            reserved_ports.append((sub_port, "sub_port"))
+        if public_hy2_enabled:
+            reserved_ports.append((public_hy2_port, "public_hy2_port"))
+        if public_ws_enabled:
+            reserved_ports.append((public_ws_port, "public_ws_port"))
+        if public_anytls_enabled:
+            reserved_ports.append((public_anytls_port, "public_anytls_port"))
+        if public_tuic_enabled:
+            reserved_ports.append((public_tuic_port, "public_tuic_port"))
         if clash_api_port > 0:
             reserved_ports.append((clash_api_port, "clash_api_port"))
         for r in regions:
@@ -1081,11 +1291,26 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         raise ValueError("fetch_timeout_seconds must be between 1 and 120")
     fetch_proxy = validate_proxy_url(str(raw.get("fetch_proxy") or "").strip(), "fetch_proxy")
 
-    domain = _validate_hostname(str(raw["domain"]), "domain")
+    all_public_disabled = not any(
+        (
+            public_vless_enabled,
+            public_hy2_enabled,
+            public_ws_enabled,
+            public_anytls_enabled,
+            public_tuic_enabled,
+        )
+    )
+    raw_domain = str(raw["domain"]).strip()
+    if all_public_disabled and raw_domain.lower() in {"127.0.0.1", "localhost"}:
+        domain = raw_domain.lower()
+    else:
+        domain = _validate_hostname(raw_domain, "domain")
     sni = _validate_hostname(str(raw["sni"]), "sni")
     raw_acme_email = str(raw.get("acme_email") or "").strip()
     if raw_acme_email:
         acme_email = _validate_email(raw_acme_email, "acme_email")
+    elif all_public_disabled and domain == "localhost":
+        acme_email = "admin@example.com"
     else:
         try:
             ipaddress.ip_address(domain)
@@ -1097,9 +1322,16 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         raise ValueError("fetch_user_agent must not contain CR/LF characters")
     lan_listen = str(raw.get("lan_listen") or "0.0.0.0").strip() or "0.0.0.0"
     try:
-        ipaddress.ip_address(lan_listen)
+        parsed_lan_listen = ipaddress.ip_address(lan_listen)
     except ValueError as exc:
         raise ValueError(f"lan_listen must be a valid IP address, got {lan_listen!r}") from exc
+    if not lan_auth_enabled and parsed_lan_listen not in {
+        ipaddress.IPv4Address("127.0.0.1"),
+        ipaddress.IPv6Address("::1"),
+    }:
+        raise ValueError(
+            f"lan_auth_enabled=False requires loopback lan_listen ('127.0.0.1' or '::1'), got {lan_listen!r}"
+        )
 
     raw_tpl = str(raw.get("sub_rule_template") or "minimal").strip().lower()
     if raw_tpl not in SUB_RULE_TEMPLATES:
@@ -1550,13 +1782,17 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
 
     return {
         "schema_version": schema_version,
+        "desktop_client_mode": desktop_client_mode,
         "domain": domain,
         "sni": sni,
+        "public_vless_enabled": public_vless_enabled,
         "public_vless_port": public_vless_port,
+        "sub_server_enabled": sub_server_enabled,
         "sub_port": sub_port,
         "lan_auto_port": lan_auto_port,
         "lan_auto_remark": str(raw["lan_auto_remark"]).strip(),
         "lan_listen": lan_listen,
+        "lan_auth_enabled": lan_auth_enabled,
         "acme_email": acme_email,
         "sync_interval_minutes": sync_interval,
         "fetch_timeout_seconds": fetch_timeout,
@@ -1602,6 +1838,7 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         "tun_enabled": tun_enabled,
         "tun_interface_name": tun_interface_name,
         "tun_address": tun_address,
+        "tun_address_v6": tun_address_v6,
         "tun_mtu": tun_mtu,
         "tun_stack": tun_stack,
         "tun_auto_route": tun_auto_route,

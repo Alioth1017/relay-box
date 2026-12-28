@@ -30,6 +30,8 @@ ignore = [
 [tool.mypy]
 python_version = "3.12"
 files = [
+    "app/platform_compat.py",
+    "app/supervisor_control.py",
     "app/sub_exporter.py",
     "app/backup_sync.py",
     "app/federation.py",

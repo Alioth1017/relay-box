@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import http.client
+import ipaddress
 import json
 import os
 import signal
@@ -12,7 +14,8 @@ import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 from app.acme_manager import AUTO_RENEW_CHECK_INTERVAL_SECONDS, maybe_auto_renew_certificate, parse_cert_info
 from app.admin_auth import ensure_admin_credentials
@@ -26,6 +29,15 @@ from app.clash_client import get_connections as clash_get_connections
 from app.clash_client import summarize_subscription_ips
 from app.health_guard import HealthGuard
 from app.notifier import dispatch_event_async
+from app.platform_compat import (
+    atomic_replace_retry,
+    open_nofollow_flags,
+    reject_reparse_point,
+    secure_chmod_fd,
+    secure_chmod_path,
+    subprocess_kwargs,
+    terminate_process_gracefully,
+)
 from app.quota_store import TrafficCollector, enforce_subscription_governance
 from app.settings import (
     get_admin_enabled,
@@ -34,10 +46,12 @@ from app.settings import (
     get_data_dir,
     get_log_file,
     get_pid_file,
+    get_runtime_dir,
     get_sing_box_bin,
     get_state_file,
     redact_sensitive_text,
 )
+from app.supervisor_control import SupervisorControlServer
 
 LOG_MAX_BYTES = 512 * 1024
 LOG_KEEP_LINES = 1000
@@ -68,10 +82,11 @@ class LogTee:
     def _ensure_open_unlocked(self) -> None:
         if self._fh is not None:
             return
-        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+        reject_reparse_point(self.log_path)
+        flags = open_nofollow_flags(os.O_WRONLY | os.O_CREAT | os.O_APPEND)
         fd = os.open(self.log_path, flags, 0o600)
         try:
-            os.fchmod(fd, 0o600)
+            secure_chmod_fd(fd, 0o600)
             self._size = os.fstat(fd).st_size
             self._fh = os.fdopen(fd, "ab", buffering=0)
         except BaseException:
@@ -136,10 +151,16 @@ class LogTee:
             fd, tmp_name = tempfile.mkstemp(prefix=".relay.log.", dir=str(self.log_path.parent))
             tmp_path = Path(tmp_name)
             try:
-                os.chmod(fd, 0o600)
+                secure_chmod_fd(fd, 0o600)
                 with os.fdopen(fd, "wb") as f:
                     f.write(trimmed_bytes)
-                os.replace(tmp_path, self.log_path)
+                reject_reparse_point(self.log_path)
+                try:
+                    atomic_replace_retry(tmp_path, self.log_path)
+                except PermissionError:
+                    tmp_path.unlink(missing_ok=True)
+                    with open(self.log_path, "wb") as fh:
+                        fh.write(trimmed_bytes)
                 self._size = len(trimmed_bytes)
             except BaseException:
                 tmp_path.unlink(missing_ok=True)
@@ -150,16 +171,162 @@ class LogTee:
 def _write_state(state: dict[str, Any]) -> None:
     state_file = get_state_file()
     state_file.parent.mkdir(parents=True, exist_ok=True)
+    reject_reparse_point(state_file)
     fd, tmp_name = tempfile.mkstemp(prefix=".relay-state.", dir=str(state_file.parent))
     tmp_path = Path(tmp_name)
     try:
-        os.chmod(fd, 0o600)
+        secure_chmod_fd(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(state, f, indent=2, ensure_ascii=False)
             f.write("\n")
-        os.replace(tmp_path, state_file)
+        reject_reparse_point(state_file)
+        atomic_replace_retry(tmp_path, state_file)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
+
+
+def _is_sub_server_enabled(data_dir: Path) -> bool:
+    """Return True unless settings.json explicitly sets sub_server_enabled to False."""
+    settings_path = data_dir / "settings.json"
+    if not settings_path.is_file():
+        return True
+    try:
+        raw = json.loads(settings_path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            val = raw.get("sub_server_enabled", True)
+            return bool(val) if isinstance(val, bool) else True
+    except (OSError, json.JSONDecodeError):
+        pass
+    return True
+
+
+def _validate_external_singbox_url(url: str) -> tuple[str, int]:
+    """Validate that an external sing-box control URL is strictly loopback plain HTTP."""
+    if not isinstance(url, str) or not url:
+        raise ValueError("External sing-box URL must be a non-empty string")
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in url):
+        raise ValueError("External sing-box URL must not contain whitespace or control characters")
+    parsed = urlsplit(url)
+    if parsed.scheme != "http":
+        raise ValueError("External sing-box URL must use http scheme")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("External sing-box URL must not contain userinfo")
+    if parsed.query or parsed.fragment:
+        raise ValueError("External sing-box URL must not contain query or fragment")
+    if parsed.path not in ("", "/"):
+        raise ValueError("External sing-box URL must not contain a path")
+    host = parsed.hostname
+    if not host or "%" in host:
+        raise ValueError("External sing-box URL must specify a loopback IP host")
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError as exc:
+        raise ValueError(f"External sing-box URL host must be 127.0.0.1 or ::1, got {host!r}") from exc
+    if str(addr) not in ("127.0.0.1", "::1"):
+        raise ValueError(f"External sing-box URL host must be 127.0.0.1 or ::1, got {host!r}")
+    port = parsed.port
+    if port is None or not (1 <= port <= 65535):
+        raise ValueError("External sing-box URL must specify a valid port (1..65535)")
+    return (str(addr), int(port))
+
+
+class SingBoxRunner(Protocol):
+    """Protocol implemented by both ManagedProcess and ExternalSingBoxRunner."""
+
+    @property
+    def pid(self) -> int | None: ...
+
+    def start(self) -> None: ...
+
+    def stop(self, timeout: float = 5.0) -> None: ...
+
+    def restart(self, timeout: float = 5.0) -> None: ...
+
+    def poll_and_recover(self) -> None: ...
+
+
+class ExternalSingBoxRunner:
+    """Controls a privileged sing-box daemon over loopback Bearer-authenticated HTTP."""
+
+    def __init__(self, url: str, token: str, logger: Any) -> None:
+        self._host, self._port = _validate_external_singbox_url(url)
+        clean_token = str(token or "").strip()
+        if not clean_token or any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in clean_token):
+            raise ValueError("External sing-box token must be non-empty without whitespace or control chars")
+        self._token = clean_token
+        self.url = url
+        self.logger = logger
+        self._pid: int | None = None
+        self._lock = threading.Lock()
+
+    @property
+    def pid(self) -> int | None:
+        with self._lock:
+            return self._pid
+
+    def _update_pid_from_payload(self, data: Any) -> None:
+        if not isinstance(data, dict):
+            return
+        raw_pid = data.get("pid")
+        running = data.get("running")
+        if running is False:
+            new_pid: int | None = None
+        elif isinstance(raw_pid, int) and not isinstance(raw_pid, bool) and raw_pid > 0:
+            new_pid = raw_pid
+        else:
+            new_pid = None
+        with self._lock:
+            self._pid = new_pid
+
+    def _request(self, method: str, path: str, timeout: float) -> dict[str, Any]:
+        conn: http.client.HTTPConnection | None = None
+        try:
+            conn = http.client.HTTPConnection(self._host, self._port, timeout=timeout)
+            headers = {"Authorization": f"Bearer {self._token}"}
+            if method == "POST":
+                headers["Content-Length"] = "0"
+            conn.request(method, path, headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read(65536)
+            if not (200 <= resp.status < 300):
+                raise RuntimeError(
+                    f"External sing-box {method} {path} returned HTTP {resp.status}"
+                )
+            data = json.loads(raw.decode("utf-8")) if raw else {}
+            if not isinstance(data, dict):
+                return {}
+            self._update_pid_from_payload(data)
+            return data
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+
+    def start(self) -> None:
+        self.logger.write(f"[supervisor] Starting external sing-box via {self.url}")
+        self._request("POST", "/singbox/start", timeout=15.0)
+
+    def stop(self, timeout: float = 5.0) -> None:
+        self.logger.write(f"[supervisor] Stopping external sing-box via {self.url}")
+        try:
+            self._request("POST", "/singbox/stop", timeout=max(float(timeout) + 5.0, 10.0))
+        except (OSError, http.client.HTTPException, RuntimeError, ValueError) as exc:
+            self.logger.write(f"[supervisor] WARNING: external sing-box stop failed: {exc}")
+        finally:
+            with self._lock:
+                self._pid = None
+
+    def restart(self, timeout: float = 5.0) -> None:
+        self.logger.write(f"[supervisor] Restarting external sing-box via {self.url}")
+        self._request("POST", "/singbox/restart", timeout=15.0)
+
+    def poll_and_recover(self) -> None:
+        try:
+            self._request("GET", "/singbox/status", timeout=2.0)
+        except (OSError, http.client.HTTPException, RuntimeError, ValueError) as exc:
+            self.logger.write(f"[supervisor] WARNING: external sing-box status check failed: {exc}")
 
 
 class ManagedProcess:
@@ -210,6 +377,7 @@ class ManagedProcess:
             encoding="utf-8",
             errors="replace",
             bufsize=1,
+            **subprocess_kwargs(new_process_group=True),
         )
         self.proc = proc
         self.started_at = time.monotonic()
@@ -228,15 +396,7 @@ class ManagedProcess:
             return
         if proc.poll() is None:
             self.logger.write(f"[supervisor] Stopping {self.name} (pid={proc.pid})")
-            try:
-                proc.terminate()
-                proc.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                self.logger.write(f"[supervisor] Force killing {self.name} (pid={proc.pid})")
-                proc.kill()
-                proc.wait(timeout=3.0)
-            except ProcessLookupError:
-                pass
+            terminate_process_gracefully(proc, timeout=timeout)
         if proc.stdout is not None:
             try:
                 proc.stdout.close()
@@ -283,7 +443,7 @@ def _ensure_data_dirs(data_dir: Path) -> None:
         certs_dir.mkdir(parents=True, exist_ok=True)
         for d in (cache_dir, certs_dir):
             try:
-                os.chmod(d, 0o700)
+                secure_chmod_path(d, 0o700, is_dir=True)
             except OSError:
                 pass
         probe_fd, probe_name = tempfile.mkstemp(prefix=".write-check.", dir=str(data_dir))
@@ -408,18 +568,72 @@ def main() -> int:
     def _on_hup(_signum: int, _frame) -> None:
         resync_event.set()
 
-    signal.signal(signal.SIGTERM, _on_stop)
-    signal.signal(signal.SIGINT, _on_stop)
-    signal.signal(signal.SIGUSR1, _on_usr1)
-    signal.signal(signal.SIGUSR2, _on_usr2)
-    signal.signal(signal.SIGHUP, _on_hup)
+    for _sig_name, _handler in (
+        ("SIGTERM", _on_stop),
+        ("SIGINT", _on_stop),
+        ("SIGUSR1", _on_usr1),
+        ("SIGUSR2", _on_usr2),
+        ("SIGHUP", _on_hup),
+    ):
+        _sig = getattr(signal, _sig_name, None)
+        if _sig is not None:
+            try:
+                signal.signal(_sig, _handler)
+            except (OSError, ValueError):
+                pass
 
-    sing_box_proc = ManagedProcess(
-        "sing-box",
-        [str(sing_box_bin), "run", "-c", str(data_dir / "config.json")],
-        cwd=data_dir,
-        logger=logger,
+    control_server = SupervisorControlServer(
+        runtime_dir=get_runtime_dir(),
+        events={
+            "reload_singbox": restart_sb_event,
+            "full_reload": full_reload_event,
+            "resync": resync_event,
+            "shutdown": stop_event,
+        },
     )
+    try:
+        control_server.start()
+    except OSError as exc:
+        logger.write(f"[supervisor] WARNING: Failed to start control server: {exc}")
+
+    if os.environ.get("RELAY_STDIN_EOF_EXIT") == "1":
+        def _stdin_eof_watcher() -> None:
+            try:
+                stdin_buf = getattr(sys.stdin, "buffer", None)
+                if stdin_buf is None:
+                    return
+                while True:
+                    chunk = stdin_buf.read(1)
+                    if chunk == b"":
+                        break
+            except (OSError, ValueError):
+                pass
+            logger.write("[supervisor] stdin reached EOF; initiating shutdown")
+            stop_event.set()
+
+        threading.Thread(
+            target=_stdin_eof_watcher,
+            name="stdin-eof-watcher",
+            daemon=True,
+        ).start()
+
+    ext_sb_url = os.environ.get("RELAY_EXTERNAL_SINGBOX_URL", "").strip()
+    ext_sb_token = os.environ.get("RELAY_EXTERNAL_SINGBOX_TOKEN", "").strip()
+    sing_box_proc: SingBoxRunner
+    if bool(ext_sb_url) != bool(ext_sb_token):
+        raise ValueError(
+            "Both RELAY_EXTERNAL_SINGBOX_URL and RELAY_EXTERNAL_SINGBOX_TOKEN must be set together"
+        )
+    if ext_sb_url and ext_sb_token:
+        sing_box_proc = ExternalSingBoxRunner(ext_sb_url, ext_sb_token, logger=logger)
+        logger.write(f"[supervisor] Using external sing-box runner at {ext_sb_url}")
+    else:
+        sing_box_proc = ManagedProcess(
+            "sing-box",
+            [str(sing_box_bin), "run", "-c", str(data_dir / "config.json")],
+            cwd=data_dir,
+            logger=logger,
+        )
     sub_server_proc = ManagedProcess(
         "sub_server",
         [sys.executable, "-m", "app.sub_server", "--data-dir", str(data_dir)],
@@ -772,7 +986,8 @@ def main() -> int:
         admin_server_proc.start()
     if not state["setup_mode"]:
         sing_box_proc.start()
-        sub_server_proc.start()
+        if _is_sub_server_enabled(data_dir):
+            sub_server_proc.start()
     _flush_state()
 
     sync_thread = threading.Thread(target=_sync_loop, name="sync-loop", daemon=True)
@@ -818,7 +1033,10 @@ def main() -> int:
                     else:
                         logger.write("[supervisor] Full reload requested; restarting sing-box and sub_server")
                     sing_box_proc.restart(timeout=_get_sing_box_stop_timeout())
-                    sub_server_proc.restart()
+                    if _is_sub_server_enabled(data_dir):
+                        sub_server_proc.restart()
+                    else:
+                        sub_server_proc.stop()
                     _flush_state()
 
             if restart_sb_event.is_set():
@@ -839,6 +1057,8 @@ def main() -> int:
                         state["last_sync_ok"] = True
                         state["last_sync_error"] = ""
                     sing_box_proc.restart(timeout=_get_sing_box_stop_timeout())
+                    if not _is_sub_server_enabled(data_dir) and sub_server_proc.is_running():
+                        sub_server_proc.stop()
                     _flush_state()
 
             if admin_enabled:
@@ -847,11 +1067,13 @@ def main() -> int:
                 in_setup = bool(state["setup_mode"])
             if not in_setup:
                 sing_box_proc.poll_and_recover()
-                sub_server_proc.poll_and_recover()
+                if _is_sub_server_enabled(data_dir):
+                    sub_server_proc.poll_and_recover()
 
             _flush_state()
             stop_event.wait(timeout=0.5)
     finally:
+        control_server.stop()
         admin_server_proc.stop()
         sub_server_proc.stop()
         sing_box_proc.stop(timeout=_get_sing_box_stop_timeout())

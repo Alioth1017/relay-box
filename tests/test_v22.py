@@ -741,7 +741,8 @@ class TestV22M2TelegramBotAndTopology(unittest.TestCase):
                 self.assertEqual(bot.bootstrap(), 0.0)
                 offset_file = data_dir / "cache" / TG_OFFSET_FILENAME
                 self.assertTrue(offset_file.is_file())
-                self.assertEqual(stat.S_IMODE(offset_file.stat().st_mode), 0o600)
+                if os.name != "nt":
+                    self.assertEqual(stat.S_IMODE(offset_file.stat().st_mode), 0o600)
                 self.assertEqual(load_tg_bot_offset(data_dir)["offset"], 11)
 
                 # Reject group, channel, bot sender, forwarded, edited_message, unlisted, and >120s stale

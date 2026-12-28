@@ -24,6 +24,13 @@ from pathlib import Path
 from typing import Any
 
 from app.builder import write_secure_file
+from app.platform_compat import (
+    atomic_replace_retry,
+    open_nofollow_flags,
+    reject_reparse_point,
+    secure_chmod_fd,
+    secure_chmod_path,
+)
 
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
@@ -50,6 +57,11 @@ _DOCKER_BRIDGE_NETS = (
 _CF_ACCESS_EMAIL_HEADER = "cf-access-authenticated-user-email"
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _FALSE_VALUES = frozenset({"0", "false", "no", "off"})
+
+_ALLOWED_AUTH_METHODS = frozenset({"password", "sso", "desktop"})
+DESKTOP_AUTH_TOKEN_ENV = "RELAY_DESKTOP_AUTH_TOKEN"
+MIN_DESKTOP_AUTH_TOKEN_LEN = 32
+MAX_DESKTOP_EXCHANGE_CODE_LEN = 128
 
 ADMIN_FILE = "admin.json"
 ADMIN_PASSWORD_FILE = "admin_password.txt"
@@ -108,7 +120,7 @@ def ensure_admin_credentials(data_dir: Path) -> dict[str, Any]:
     env_pw = os.environ.get("ADMIN_PASSWORD", "").strip()
 
     if admin_path.is_file():
-        os.chmod(admin_path, 0o600)
+        secure_chmod_path(admin_path, 0o600)
         cfg = json.loads(admin_path.read_text(encoding="utf-8"))
         if not isinstance(cfg, dict):
             cfg = {}
@@ -215,8 +227,9 @@ def rotate_session_secret(data_dir: Path) -> str:
     admin_path = data_dir / ADMIN_FILE
     with _ADMIN_FILE_LOCK:
         cfg: dict[str, Any] = {}
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
         try:
+            reject_reparse_point(admin_path)
+            flags = open_nofollow_flags(os.O_RDONLY)
             fd = os.open(admin_path, flags)
         except FileNotFoundError:
             cfg = {}
@@ -256,8 +269,9 @@ def load_revoked_sessions(data_dir: Path, *, now: int | None = None) -> dict[str
     path = data_dir / REVOKED_SESSIONS_FILE
     cur_now = int(time.time()) if now is None else int(now)
     max_exp = cur_now + SESSION_TTL_SECONDS
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
+        reject_reparse_point(path)
+        flags = open_nofollow_flags(os.O_RDONLY)
         fd = os.open(path, flags)
     except FileNotFoundError:
         return {}
@@ -374,7 +388,7 @@ def save_revoked_sessions(
     fd, tmp_name = tempfile.mkstemp(prefix=f".{REVOKED_SESSIONS_FILE}.", dir=str(data_dir))
     tmp_path = Path(tmp_name)
     try:
-        os.fchmod(fd, 0o600)
+        secure_chmod_fd(fd, 0o600)
         fh = os.fdopen(fd, "w", encoding="utf-8")
     except BaseException:
         try:
@@ -386,8 +400,9 @@ def save_revoked_sessions(
     try:
         with fh:
             fh.write(encoded)
-        os.replace(tmp_path, path)
-        os.chmod(path, 0o600)
+        reject_reparse_point(path)
+        atomic_replace_retry(tmp_path, path)
+        secure_chmod_path(path, 0o600)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
@@ -669,6 +684,113 @@ def extract_client_ip(
     return norm_peer
 
 
+def is_strict_loopback_host(host: str) -> bool:
+    """Return True only when host is an explicit loopback IP literal.
+
+    Rejects hostnames (including ``localhost``), wildcard binds (``0.0.0.0``,
+    ``::``), zone-scoped addresses, and LAN/public IPs so desktop auth remains
+    fail-closed.
+    """
+    if not isinstance(host, str):
+        return False
+    if any(ch in host for ch in ("\r", "\n", "\x00")):
+        return False
+    raw = host.strip()
+    if (
+        not raw
+        or "%" in raw
+        or any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in raw)
+    ):
+        return False
+    if raw.startswith("[") and raw.endswith("]"):
+        raw = raw[1:-1]
+    try:
+        addr = ipaddress.ip_address(raw)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return bool(addr.is_loopback)
+
+
+def load_desktop_auth_token(admin_host: str) -> str:
+    """Load the desktop bootstrap token only when fail-closed gates pass.
+
+    Returns ``""`` (hard-disabled) unless ``RELAY_DESKTOP_AUTH_TOKEN`` is at
+    least 32 characters long, contains no whitespace/control characters, and
+    ``admin_host`` is a strict loopback IP literal.
+    """
+    if not is_strict_loopback_host(admin_host):
+        return ""
+    token = os.environ.get(DESKTOP_AUTH_TOKEN_ENV, "").strip()
+    if len(token) < MIN_DESKTOP_AUTH_TOKEN_LEN:
+        return ""
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in token):
+        return ""
+    return token
+
+
+class DesktopExchangeStore:
+    """Thread-safe single-use exchange code store for desktop console handoff.
+
+    Stores SHA-256 hex digests mapped to monotonic expiry timestamps and checks
+    candidates with ``hmac.compare_digest`` without short-circuiting so replay
+    and timing-oracle attacks fail closed.
+    """
+
+    def __init__(
+        self,
+        ttl_seconds: int = 30,
+        max_entries: int = 32,
+        *,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        self.ttl_seconds = max(1, int(ttl_seconds))
+        self.max_entries = max(1, int(max_entries))
+        self._clock = clock or time.monotonic
+        self._entries: dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def _prune_unlocked(self, now: float) -> None:
+        expired = [digest for digest, expiry in self._entries.items() if expiry <= now]
+        for digest in expired:
+            self._entries.pop(digest, None)
+
+    def issue_code(self) -> str:
+        """Issue a fresh URL-safe single-use exchange code and store its SHA-256 digest."""
+        code = secrets.token_urlsafe(32)
+        digest = hashlib.sha256(code.encode("utf-8")).hexdigest()
+        with self._lock:
+            now = self._clock()
+            self._prune_unlocked(now)
+            while len(self._entries) >= self.max_entries:
+                oldest_digest = min(self._entries, key=self._entries.__getitem__)
+                self._entries.pop(oldest_digest, None)
+            self._entries[digest] = now + self.ttl_seconds
+        return code
+
+    def consume_code(self, code: str) -> bool:
+        """Atomically consume a valid, unexpired exchange code; replay returns False."""
+        if (
+            not isinstance(code, str)
+            or not code
+            or len(code) > MAX_DESKTOP_EXCHANGE_CODE_LEN
+        ):
+            return False
+        candidate_digest = hashlib.sha256(code.encode("utf-8")).hexdigest()
+        with self._lock:
+            now = self._clock()
+            self._prune_unlocked(now)
+            matched_digest: str | None = None
+            for stored_digest in self._entries:
+                if hmac.compare_digest(stored_digest, candidate_digest):
+                    matched_digest = stored_digest
+            if matched_digest is not None:
+                self._entries.pop(matched_digest, None)
+                return True
+            return False
+
+
 def issue_session(
     session_secret: str,
     ttl_seconds: int = SESSION_TTL_SECONDS,
@@ -677,7 +799,7 @@ def issue_session(
     subject: str = "",
 ) -> tuple[str, str]:
     """Return (cookie_value, csrf_token) signed with HMAC-SHA256."""
-    norm_auth = "sso" if auth_method == "sso" else "password"
+    norm_auth = auth_method if auth_method in _ALLOWED_AUTH_METHODS else "password"
     exp = int(time.time()) + ttl_seconds
     csrf_token = secrets.token_urlsafe(24)
     payload_dict: dict[str, Any] = {
@@ -731,7 +853,7 @@ def verify_session_claims(session_secret: str, cookie_value: str) -> dict[str, A
         return None
     if exp < int(time.time()) or not csrf:
         return None
-    if not isinstance(raw_auth, str) or raw_auth not in {"password", "sso"}:
+    if not isinstance(raw_auth, str) or raw_auth not in _ALLOWED_AUTH_METHODS:
         return None
     if not isinstance(raw_sub, str):
         return None

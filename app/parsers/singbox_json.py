@@ -21,6 +21,14 @@ HOST_DIALER_FIELDS = {
     "routing_mark",
     "inet4_bind_address",
     "inet6_bind_address",
+    "netns",
+    "protect_path",
+    "bind_address_no_port",
+    "reuse_addr",
+    "connect_timeout",
+    "tcp_fast_open",
+    "tcp_multi_path",
+    "udp_fragment",
 }
 
 
@@ -32,7 +40,7 @@ def _sanitize_outbound(obj: Any) -> Any:
     if isinstance(obj, dict):
         cleaned: dict[str, Any] = {}
         for k, v in obj.items():
-            if isinstance(k, str) and (k.lower().endswith("_path") or k in HOST_DIALER_FIELDS):
+            if isinstance(k, str) and (k.lower().endswith("_path") or k.lower() in HOST_DIALER_FIELDS):
                 continue
             if k in _CTRL_STR_FIELDS and isinstance(v, str):
                 cleaned[k] = strip_ctrl_chars(v)
@@ -101,16 +109,24 @@ def parse_singbox_json(data: dict[str, Any]) -> list[ParsedNode]:
         for cred_key in ("password", "uuid", "method"):
             if isinstance(cloned.get(cred_key), str):
                 cloned[cred_key] = strip_ctrl_chars(cloned[cred_key])
-        if protocol == "shadowsocks" and "plugin" in cloned:
-            plugin_name = str(cloned.get("plugin") or "").strip().lower()
-            if plugin_name not in ALLOWED_SS_PLUGINS:
-                cloned.pop("plugin", None)
-                cloned.pop("plugin_opts", None)
-            elif isinstance(cloned.get("plugin_opts"), str):
-                try:
-                    cloned["plugin_opts"] = sanitize_ss_plugin_opts(cloned["plugin_opts"])
-                except ValueError:
-                    cloned.pop("plugin_opts", None)
+        if protocol == "shadowsocks":
+            raw_plugin_keys = [k for k in list(cloned.keys()) if isinstance(k, str) and k.lower() == "plugin"]
+            raw_opts_keys = [k for k in list(cloned.keys()) if isinstance(k, str) and k.lower() == "plugin_opts"]
+            raw_plugin_val = cloned.get(raw_plugin_keys[-1]) if raw_plugin_keys else None
+            raw_opts_val = cloned.get(raw_opts_keys[-1]) if raw_opts_keys else None
+            for pk in raw_plugin_keys:
+                cloned.pop(pk, None)
+            for ok in raw_opts_keys:
+                cloned.pop(ok, None)
+            if raw_plugin_val is not None:
+                plugin_name = str(raw_plugin_val).strip().lower()
+                if plugin_name in ALLOWED_SS_PLUGINS:
+                    cloned["plugin"] = plugin_name
+                    if isinstance(raw_opts_val, str):
+                        try:
+                            cloned["plugin_opts"] = sanitize_ss_plugin_opts(raw_opts_val)
+                        except ValueError:
+                            pass
         nodes.append(ParsedNode(protocol=protocol, remark=remark, outbound=cloned))
 
     return nodes

@@ -21,6 +21,13 @@ from app.audit_log import record_audit_event
 from app.backup_sync import pinned_http_request
 from app.cli import run_doctor_checks
 from app.notifier import NOTIFICATIONS_FILENAME, load_notifications_config
+from app.platform_compat import (
+    atomic_replace_retry,
+    open_nofollow_flags,
+    reject_reparse_point,
+    secure_chmod_fd,
+    secure_chmod_path,
+)
 from app.quota_store import get_all_sub_usage
 from app.settings import (
     get_sing_box_bin,
@@ -108,8 +115,9 @@ def _sanitize_domain_prefix(data_dir: Path) -> str:
 def load_tg_bot_offset(data_dir: Path) -> dict[str, Any]:
     """Load persisted offset metadata safely using O_NOFOLLOW."""
     path = _offset_path(data_dir)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
+        reject_reparse_point(path)
+        flags = open_nofollow_flags(os.O_RDONLY)
         fd = os.open(path, flags)
     except OSError:
         return {}
@@ -136,7 +144,7 @@ def save_tg_bot_offset(
     cache_dir = data_dir / "cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
     try:
-        os.chmod(cache_dir, 0o700)
+        secure_chmod_path(cache_dir, 0o700, is_dir=True)
     except OSError:
         pass
     target = _offset_path(data_dir)
@@ -149,11 +157,12 @@ def save_tg_bot_offset(
     fd, tmp_name = tempfile.mkstemp(prefix=".tg_bot_offset.", dir=str(cache_dir))
     tmp_path = Path(tmp_name)
     try:
-        os.fchmod(fd, 0o600)
+        secure_chmod_fd(fd, 0o600)
         with os.fdopen(fd, "wb") as fh:
             fh.write(encoded)
             fh.flush()
-        os.replace(tmp_path, target)
+        atomic_replace_retry(tmp_path, target)
+        secure_chmod_path(target, 0o600)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise

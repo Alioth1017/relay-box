@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import json
 import secrets
-import signal
 import uuid
 from typing import Any
 from urllib.parse import (
@@ -568,7 +567,7 @@ class SubscriptionRoutesMixin(_RouteMixinBase):
                         f"Failed to create custom subscription (rolled back): {exc}",
                     )
                 ) from exc
-            reloaded = self._srv()._signal_supervisor(signal.SIGUSR1) if enabled else False
+            reloaded = self._srv()._signal_supervisor("reload_singbox") if enabled else False
             record_audit_event(
                 self.state.data_dir,
                 "sub_create",
@@ -705,7 +704,7 @@ class SubscriptionRoutesMixin(_RouteMixinBase):
                         f"Failed to update custom subscription (rolled back): {exc}",
                     )
                 ) from exc
-            reloaded = self._srv()._signal_supervisor(signal.SIGUSR1) if res.changed else False
+            reloaded = self._srv()._signal_supervisor("reload_singbox") if res.changed else False
             record_audit_event(
                 self.state.data_dir,
                 "sub_update",
@@ -770,7 +769,7 @@ class SubscriptionRoutesMixin(_RouteMixinBase):
                         f"Failed to delete custom subscription (rolled back): {exc}",
                     )
                 ) from exc
-            reloaded = self._srv()._signal_supervisor(signal.SIGUSR1) if res.changed else False
+            reloaded = self._srv()._signal_supervisor("reload_singbox") if res.changed else False
             record_audit_event(
                 self.state.data_dir,
                 "sub_delete",
@@ -867,9 +866,9 @@ class SubscriptionRoutesMixin(_RouteMixinBase):
 
             reloaded = False
             if sub_id == "default" and target in {"token", "both"}:
-                reloaded = self._srv()._signal_supervisor(signal.SIGUSR2)
+                reloaded = self._srv()._signal_supervisor("full_reload")
             elif need_sb_reload and res.changed:
-                reloaded = self._srv()._signal_supervisor(signal.SIGUSR1)
+                reloaded = self._srv()._signal_supervisor("reload_singbox")
             record_audit_event(
                 self.state.data_dir,
                 "sub_rotate",
@@ -938,7 +937,7 @@ class SubscriptionRoutesMixin(_RouteMixinBase):
                 ) from exc
 
             # Full reload so sub_server refreshes sub_token and sing-box refreshes keys/UUIDs.
-            reloaded = self._srv()._signal_supervisor(signal.SIGUSR2)
+            reloaded = self._srv()._signal_supervisor("full_reload")
             record_audit_event(
                 self.state.data_dir,
                 "key_rotate",

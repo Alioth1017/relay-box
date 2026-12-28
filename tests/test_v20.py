@@ -1356,15 +1356,12 @@ class TestV20M3TUN(unittest.TestCase):
                 self.assertEqual(len(hijack_rules), 1)
                 self.assertEqual(hijack_rules[0]["inbound"], ["in-tun"])
 
-                # Smart route_rules inherited when tun_outbound == "auto"
+                # Smart route_rules apply to in-tun regardless of tun_outbound
                 custom_rules = [
                     r for r in cfg["route"]["rules"] if r.get("domain_suffix") == ["direct.example.com"]
                 ]
                 self.assertGreaterEqual(len(custom_rules), 1)
-                if outbound_choice == "auto":
-                    self.assertTrue(any("in-tun" in (r.get("inbound") or []) for r in custom_rules))
-                else:
-                    self.assertTrue(all("in-tun" not in (r.get("inbound") or []) for r in custom_rules))
+                self.assertTrue(any("in-tun" in (r.get("inbound") or []) for r in custom_rules))
 
                 if SING_BOX_BIN.is_file():
                     cfg_path = d / f"tun-{outbound_choice}.json"

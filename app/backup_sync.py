@@ -17,6 +17,7 @@ import secrets
 import socket
 import ssl
 import subprocess
+import sys
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
@@ -28,6 +29,7 @@ from xml.parsers import expat
 
 from app.builder import write_secure_file
 from app.notifier import validate_webhook_url
+from app.platform_compat import IS_WINDOWS, subprocess_kwargs
 from app.settings import format_url_host, get_admin_port, redact_sensitive_text, validate_telegram_bot_token
 
 BACKUP_SYNC_FILENAME = "backup_sync.json"
@@ -100,19 +102,35 @@ def _load_libcrypto() -> ctypes.CDLL | None:
         return _LIBCRYPTO_HANDLE
     _LIBCRYPTO_LOADED = True
     candidates: list[str] = []
-    found = ctypes.util.find_library("crypto")
-    if found:
-        candidates.append(found)
-    candidates.extend(
-        (
-            "/usr/lib/libcrypto.so.3",
-            "/lib/libcrypto.so.3",
-            "/usr/lib/x86_64-linux-gnu/libcrypto.so.3",
-            "/usr/lib/aarch64-linux-gnu/libcrypto.so.3",
-            "/opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib",
-            "/usr/local/opt/openssl@3/lib/libcrypto.3.dylib",
+    if IS_WINDOWS:
+        win_dll_names = ("libcrypto-3-x64.dll", "libcrypto-3-arm64.dll", "libcrypto-3.dll")
+        for dll_name in win_dll_names:
+            dll_found = ctypes.util.find_library(dll_name)
+            if dll_found:
+                candidates.append(dll_found)
+        dll_dirs = (
+            Path(sys.base_prefix) / "DLLs",
+            Path(sys.executable).parent,
         )
-    )
+        for dll_dir in dll_dirs:
+            for dll_name in win_dll_names:
+                dll_path = dll_dir / dll_name
+                if dll_path.is_file():
+                    candidates.append(str(dll_path))
+    else:
+        found = ctypes.util.find_library("crypto")
+        if found:
+            candidates.append(found)
+        candidates.extend(
+            (
+                "/usr/lib/libcrypto.so.3",
+                "/lib/libcrypto.so.3",
+                "/usr/lib/x86_64-linux-gnu/libcrypto.so.3",
+                "/usr/lib/aarch64-linux-gnu/libcrypto.so.3",
+                "/opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib",
+                "/usr/local/opt/openssl@3/lib/libcrypto.3.dylib",
+            )
+        )
     for path in candidates:
         try:
             lib = ctypes.CDLL(path)
@@ -186,9 +204,14 @@ def _aes_256_cbc_evp(data: bytes, key: bytes, iv: bytes, *, encrypt: bool) -> by
         finally:
             lib.EVP_CIPHER_CTX_free(ctx)
 
+    if IS_WINDOWS:
+        raise RuntimeError(
+            "OpenSSL libcrypto DLL unavailable; refusing insecure CLI key fallback on Windows"
+        )
+
     # Portable fallback if libcrypto shared library is unavailable on the host.
     cmd = ["openssl", "enc", *(["-d"] if not encrypt else []), "-aes-256-cbc", "-K", key.hex(), "-iv", iv.hex(), "-nosalt"]
-    proc = subprocess.run(cmd, input=data, capture_output=True, timeout=15, check=False)
+    proc = subprocess.run(cmd, input=data, capture_output=True, timeout=15, check=False, **subprocess_kwargs())
     if proc.returncode != 0:
         action = "encryption" if encrypt else "decryption"
         raise RuntimeError(f"openssl {action} failed")

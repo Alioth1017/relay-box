@@ -30,6 +30,14 @@ from app.builder import build_local_export_nodes, generate_sub_token, write_secu
 from app.health_guard import load_failover_state
 from app.parsers import parse_subscription
 from app.parsers.models import ParsedNode, is_truthy, strip_ctrl_chars, validate_outbound_server
+from app.platform_compat import (
+    acquire_file_lock,
+    open_nofollow_flags,
+    reject_reparse_point,
+    release_file_lock,
+    secure_chmod_fd,
+    secure_chmod_path,
+)
 from app.quota_store import get_recent_samples
 from app.settings import (
     SUB_RULE_TEMPLATES,
@@ -39,11 +47,6 @@ from app.settings import (
     redact_sensitive_text,
 )
 from app.sub_exporter import write_subscription_bundle_from_nodes
-
-try:
-    import fcntl
-except ImportError:  # pragma: no cover - non-POSIX fallback
-    fcntl = None  # type: ignore[assignment]
 
 _FED_CONFIG_COMMIT_LOCK = threading.Lock()
 
@@ -1093,7 +1096,7 @@ def _save_peer_cache(data_dir: Path, peer_id: str, nodes: list[ParsedNode]) -> s
     cache_dir = data_dir / "cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
     try:
-        os.chmod(cache_dir, 0o700)
+        secure_chmod_path(cache_dir, 0o700, is_dir=True)
     except OSError:
         pass
     fetched_iso = _iso_now()
@@ -1177,17 +1180,18 @@ def _open_lock_fd(data_dir: Path, *, create: bool = True) -> int:
     if create:
         fed_dir.mkdir(parents=True, exist_ok=True)
         try:
-            os.chmod(fed_dir, 0o700)
+            secure_chmod_path(fed_dir, 0o700, is_dir=True)
         except OSError:
             pass
-    flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    flags = open_nofollow_flags(os.O_RDWR)
     if create:
         flags |= os.O_CREAT
     lock_path = _federation_lock_path(data_dir)
+    reject_reparse_point(lock_path)
     fd = os.open(lock_path, flags, 0o600)
     if create:
         try:
-            os.fchmod(fd, 0o600)
+            secure_chmod_fd(fd, 0o600)
         except OSError:
             pass
     return fd
@@ -1197,8 +1201,7 @@ def _release_lock_fd(fd: int | None) -> None:
     if fd is None:
         return
     try:
-        if fcntl is not None:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+        release_file_lock(fd)
     except OSError:
         pass
     finally:
@@ -1209,12 +1212,10 @@ def _release_lock_fd(fd: int | None) -> None:
 
 
 def _try_acquire_cross_process_lock(data_dir: Path) -> tuple[bool, int | None]:
-    """Attempt non-blocking exclusive flock on data/federation/.fed_sync.lock."""
-    if fcntl is None:
-        return True, None
+    """Attempt non-blocking exclusive file lock on data/federation/.fed_sync.lock."""
     fd = _open_lock_fd(data_dir, create=True)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        acquire_file_lock(fd, nonblocking=True)
         return True, fd
     except BlockingIOError:
         _release_lock_fd(fd)
@@ -1227,15 +1228,13 @@ def _try_acquire_cross_process_lock(data_dir: Path) -> tuple[bool, int | None]:
 
 
 def _is_cross_process_lock_held(data_dir: Path) -> bool:
-    if fcntl is None:
-        return False
     lock_path = _federation_lock_path(data_dir)
     if not lock_path.exists():
         return False
     fd: int | None = None
     try:
         fd = _open_lock_fd(data_dir, create=False)
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        acquire_file_lock(fd, nonblocking=True)
         return False
     except BlockingIOError:
         return True
@@ -1271,12 +1270,9 @@ def get_federation_sync_status(data_dir: Path) -> dict[str, Any]:
 @contextlib.contextmanager
 def _federation_sync_lock(data_dir: Path):
     with _THREAD_SYNC_LOCK:
-        if fcntl is None:
-            yield
-            return
         fd = _open_lock_fd(data_dir, create=True)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            acquire_file_lock(fd)
             yield
         finally:
             _release_lock_fd(fd)
@@ -1523,7 +1519,7 @@ def _sync_federation_locked(
         if latest_cfg.get("enabled", False) and (merged or allow_empty):
             fed_dir.mkdir(parents=True, exist_ok=True)
             try:
-                os.chmod(fed_dir, 0o700)
+                secure_chmod_path(fed_dir, 0o700, is_dir=True)
             except OSError:
                 pass
             write_subscription_bundle_from_nodes(

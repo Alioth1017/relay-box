@@ -76,9 +76,11 @@ function renderTopology(data = state.lastStatus, telemetry = state.lastTelemetry
   if (!svg || !data) return;
 
   const inbounds = collectTopologyInbounds(data);
+  const subDisabled = data.sub_server_enabled === false;
+  const subOk = subDisabled || Boolean(data.sub_server_pid);
   const mode = data.setup_mode
     ? "SETUP"
-    : data.sing_box_pid && data.sub_server_pid
+    : data.sing_box_pid && subOk
       ? "ONLINE"
       : "DEGRADED";
 
@@ -123,12 +125,21 @@ function renderTopology(data = state.lastStatus, telemetry = state.lastTelemetry
 
   const subProto = data.sub_https ? "HTTPS" : "HTTP";
   const subPortObj = (data.ports || []).find((p) => p.label === "sub_server" || p.kind === "sub");
-  const subPill = {
-    label: t("topology.sub_svc", { proto: subProto }),
-    sub: subPortObj ? `:${subPortObj.port}` : subProto,
-    full: `Subscription Service (${subProto}${subPortObj ? ` :${subPortObj.port}` : ""})`,
-    open: subPortObj ? Boolean(subPortObj.open) : Boolean(data.sub_server_pid),
-  };
+  const subPill = subDisabled
+    ? {
+        label: t("topology.sub_svc_disabled"),
+        sub: t("topology.sub_svc_desktop"),
+        full: t("topology.sub_svc_disabled_full"),
+        disabled: true,
+        open: false,
+      }
+    : {
+        label: t("topology.sub_svc", { proto: subProto }),
+        sub: subPortObj ? `:${subPortObj.port}` : subProto,
+        full: `Subscription Service (${subProto}${subPortObj ? ` :${subPortObj.port}` : ""})`,
+        disabled: false,
+        open: subPortObj ? Boolean(subPortObj.open) : Boolean(data.sub_server_pid),
+      };
 
   const peers = Array.isArray(federation?.peers) ? federation.peers : [];
   const fedStatuses = federation?.statuses || {};
@@ -297,8 +308,13 @@ function renderTopology(data = state.lastStatus, telemetry = state.lastTelemetry
     });
     g.append(
       svgEl("title", {}, subPill.full),
-      svgEl("rect", { class: "topo-node", x: rightX, y, width: rightW, height: rightH, rx: 6 }),
-      svgEl("circle", { class: `topo-dot ${subPill.open ? "is-ok" : "is-fail"}`, cx: rightX + 9, cy: midY, r: 2.8 }),
+      svgEl("rect", { class: subPill.disabled ? "topo-node topo-node-muted" : "topo-node", x: rightX, y, width: rightW, height: rightH, rx: 6 }),
+      svgEl("circle", {
+        class: subPill.disabled ? "topo-dot is-neutral" : `topo-dot ${subPill.open ? "is-ok" : "is-fail"}`,
+        cx: rightX + 9,
+        cy: midY,
+        r: 2.8,
+      }),
       svgEl("text", { class: "topo-pill-title", x: rightX + 16, y: y + 13.5 }, subPill.label),
       svgEl("text", { class: "topo-pill-sub", x: rightX + 16, y: y + 24.5 }, subPill.sub)
     );
@@ -367,13 +383,15 @@ function renderStatus(data) {
   $("#setup-alert").hidden = !state.setupMode;
   $("#regions-setup-host-panel").hidden = !state.setupMode;
 
+  const subDisabled = data.sub_server_enabled === false;
+  const subOk = subDisabled || Boolean(data.sub_server_pid);
   const pill = $("#status-pill");
   pill.classList.remove("status-idle", "status-ok", "status-warn", "status-danger");
   if (data.setup_mode) {
     pill.classList.add("status-warn");
     $("#status-pill-text").textContent = t("status.setup");
     $("#kpi-mode").textContent = t("status.setup_kpi");
-  } else if (data.sing_box_pid && data.sub_server_pid) {
+  } else if (data.sing_box_pid && subOk) {
     pill.classList.add("status-ok");
     $("#status-pill-text").textContent = t("status.running");
     $("#kpi-mode").textContent = t("status.running");
@@ -383,7 +401,8 @@ function renderStatus(data) {
     $("#kpi-mode").textContent = t("status.degraded");
   }
 
-  $("#kpi-pids").textContent = `sb:${data.sing_box_pid || "-"} / sub:${data.sub_server_pid || "-"}`;
+  const subPidLabel = subDisabled ? t("status.sub_disabled") : (data.sub_server_pid || "-");
+  $("#kpi-pids").textContent = `sb:${data.sing_box_pid || "-"} / sub:${subPidLabel}`;
 
   const openCount = (data.ports || []).filter((p) => p.open).length;
   $("#kpi-ports").textContent = `${openCount}/${(data.ports || []).length}`;

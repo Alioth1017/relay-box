@@ -188,8 +188,9 @@ class TestV21HardeningAndSessions(unittest.TestCase):
                 self.assertEqual(st_out, 200)
                 rev_path = data_dir / REVOKED_SESSIONS_FILE
                 self.assertTrue(rev_path.is_file())
-                mode = stat.S_IMODE(rev_path.stat().st_mode)
-                self.assertEqual(mode, 0o600, f"Expected 0600 on {REVOKED_SESSIONS_FILE}, got {oct(mode)}")
+                if os.name != "nt":
+                    mode = stat.S_IMODE(rev_path.stat().st_mode)
+                    self.assertEqual(mode, 0o600, f"Expected 0600 on {REVOKED_SESSIONS_FILE}, got {oct(mode)}")
 
                 stored = json.loads(rev_path.read_text(encoding="utf-8"))
                 digest = hash_session_token(tok)
@@ -835,7 +836,8 @@ class TestV21InspectorAndFederation(unittest.TestCase):
             # .fed_sync.lock exists with 0600 mode
             lock_path = data_dir / FEDERATION_DIR / FEDERATION_LOCK_FILE
             self.assertTrue(lock_path.is_file())
-            self.assertEqual(stat.S_IMODE(lock_path.stat().st_mode), 0o600)
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(lock_path.stat().st_mode), 0o600)
 
             # 3) Truncated contract (> MAX_TOTAL_NODES; 9 peers x 64 nodes/peer = 576 > 512)
             big_sub = "\n".join(

@@ -16,6 +16,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from app import GITHUB_REPO, __version__
+from app.platform_compat import subprocess_kwargs
 from app.settings import curl_escape, redact_sensitive_text, validate_proxy_url
 
 GITHUB_REPO_URL = f"https://github.com/{GITHUB_REPO}"
@@ -65,8 +66,11 @@ def is_update_check_enabled() -> bool:
 
 
 def detect_deploy_mode() -> str:
-    """Detect whether running inside Docker or bare-metal."""
-    if os.environ.get("RELAY_DEPLOY_MODE", "").strip().lower() == "docker":
+    """Detect whether running inside Docker, desktop app, or bare-metal."""
+    mode = os.environ.get("RELAY_DEPLOY_MODE", "").strip().lower()
+    if mode == "desktop":
+        return "desktop"
+    if mode == "docker":
         return "docker"
     if Path("/.dockerenv").exists():
         return "docker"
@@ -88,6 +92,7 @@ def get_sing_box_version(sing_box_bin: Path) -> str:
             text=True,
             timeout=3,
             check=False,
+            **subprocess_kwargs(),
         )
         if proc.returncode == 0:
             match = _SING_BOX_VER_RE.search(proc.stdout)
@@ -204,6 +209,7 @@ def _fetch_latest_release_json(proxy_url: str, user_agent: str) -> dict[str, Any
             text=True,
             timeout=int(REQUEST_TIMEOUT_SECONDS) + 5,
             check=False,
+            **subprocess_kwargs(),
         )
         if proc.returncode != 0:
             detail = redact_sensitive_text(proc.stderr.strip())

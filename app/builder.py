@@ -5,8 +5,8 @@ from __future__ import annotations
 import concurrent.futures
 import contextlib
 import copy
-import fcntl
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -14,6 +14,7 @@ import secrets
 import shutil
 import string
 import subprocess
+import sys
 import tempfile
 import threading
 import uuid
@@ -24,6 +25,16 @@ from typing import Any
 from app.fetcher import fetch_region_nodes, fetch_text
 from app.parsers import parse_subscription
 from app.parsers.models import ParsedNode
+from app.platform_compat import (
+    acquire_file_lock,
+    atomic_replace_retry,
+    open_nofollow_flags,
+    reject_reparse_point,
+    release_file_lock,
+    secure_chmod_fd,
+    secure_chmod_path,
+    subprocess_kwargs,
+)
 from app.settings import TAG_RE, load_settings
 from app.sub_exporter import (
     CN_DIRECT_SUFFIXES as _CN_DIRECT_SUFFIXES,
@@ -80,11 +91,12 @@ def sync_lock(data_dir: Path):
 
     data_dir.mkdir(parents=True, exist_ok=True)
     lock_path = data_dir / SYNC_LOCK_FILENAME
-    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    reject_reparse_point(lock_path)
+    flags = open_nofollow_flags(os.O_CREAT | os.O_RDWR)
     fd = os.open(lock_path, flags, 0o600)
     try:
-        os.fchmod(fd, 0o600)
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        secure_chmod_fd(fd, 0o600)
+        acquire_file_lock(fd)
         depths[key] = 1
         _sync_tls.depths = depths
         try:
@@ -94,7 +106,7 @@ def sync_lock(data_dir: Path):
             if depths[key] <= 0:
                 depths.pop(key, None)
             try:
-                fcntl.flock(fd, fcntl.LOCK_UN)
+                release_file_lock(fd)
             except OSError:
                 pass
     finally:
@@ -282,14 +294,16 @@ class SyncResult:
 def write_secure_file(path: Path, data: str) -> None:
     """Write text atomically to path with 0600 permissions."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    reject_reparse_point(path)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
     tmp_path = Path(tmp_name)
     try:
-        os.chmod(fd, 0o600)
+        secure_chmod_fd(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(data)
-        os.replace(tmp_path, path)
-        os.chmod(path, 0o600)
+        reject_reparse_point(path)
+        atomic_replace_retry(tmp_path, path)
+        secure_chmod_path(path, 0o600)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
@@ -302,7 +316,7 @@ def write_secure_file_if_changed(path: Path, data: str) -> bool:
         try:
             if path.read_bytes() == encoded:
                 if (path.stat().st_mode & 0o777) != 0o600:
-                    os.chmod(path, 0o600)
+                    secure_chmod_path(path, 0o600)
                 return False
         except OSError:
             pass
@@ -318,7 +332,7 @@ def load_or_create_auth(auth_path: Path) -> list[dict[str, str]]:
         payload = {"users": [{"username": "relay", "password": password}]}
         write_secure_file(auth_path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
     else:
-        os.chmod(auth_path, 0o600)
+        secure_chmod_path(auth_path, 0o600)
         payload = json.loads(auth_path.read_text(encoding="utf-8"))
 
     users = payload.get("users")
@@ -348,6 +362,7 @@ def generate_reality_keypair(sing_box_bin: Path) -> tuple[str, str]:
             text=True,
             timeout=15,
             check=False,
+            **subprocess_kwargs(),
         )
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError("sing-box generate reality-keypair timed out after 15s") from exc
@@ -366,6 +381,19 @@ def generate_reality_keypair(sing_box_bin: Path) -> tuple[str, str]:
     return priv, pub
 
 
+def _resolve_tun_interface_name(raw_name: str, platform: str | None = None) -> str | None:
+    """Resolve 'auto' TUN interface name per OS; return None on macOS so kernel picks utunN."""
+    name = str(raw_name or "rb-tun0").strip()
+    if name.lower() == "auto":
+        plat = sys.platform if platform is None else platform
+        if plat == "darwin":
+            return None
+        if plat == "win32":
+            return "relay-box"
+        return "rb-tun0"
+    return name
+
+
 def load_or_create_public_inbound(
     path: Path,
     sing_box_bin: Path,
@@ -374,13 +402,17 @@ def load_or_create_public_inbound(
 ) -> dict[str, Any]:
     """Load persistent VLESS-Reality settings while syncing non-secret settings and new region UUIDs."""
     domain = str(settings["domain"])
+    vless_enabled = bool(settings.get("public_vless_enabled", True))
     vless_port = int(settings["public_vless_port"])
     sub_port = int(settings["sub_port"])
     sni = str(settings["sni"])
     portal_enabled = bool(settings.get("portal_enabled", False))
 
     if not path.exists():
-        priv, pub = generate_reality_keypair(sing_box_bin)
+        if vless_enabled:
+            priv, pub = generate_reality_keypair(sing_box_bin)
+        else:
+            priv, pub = "", ""
         payload: dict[str, Any] = {
             "domain": domain,
             "vless_port": vless_port,
@@ -400,9 +432,14 @@ def load_or_create_public_inbound(
         write_secure_file(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
         return payload
 
-    os.chmod(path, 0o600)
+    secure_chmod_path(path, 0o600)
     payload = json.loads(path.read_text(encoding="utf-8"))
-    for key in ("sub_token", "private_key", "public_key", "short_id", "users"):
+    required_keys = (
+        ("sub_token", "private_key", "public_key", "short_id", "users")
+        if vless_enabled
+        else ("sub_token", "users")
+    )
+    for key in required_keys:
         if key not in payload or not payload[key]:
             raise ValueError(f"{path} missing required field: {key}")
 
@@ -625,6 +662,19 @@ def build_config(
     """Build a sing-box 1.14 multi-port LAN + VLESS-Reality + optional Hysteria2 relay config."""
     auto_port = int(settings["lan_auto_port"])
     lan_listen = str(settings.get("lan_listen") or "0.0.0.0").strip() or "0.0.0.0"
+    lan_auth_enabled = bool(settings.get("lan_auth_enabled", True))
+    if not lan_auth_enabled:
+        try:
+            parsed_listen = ipaddress.ip_address(lan_listen)
+        except ValueError as exc:
+            raise ValueError(
+                f"lan_auth_enabled=False requires loopback lan_listen ('127.0.0.1' or '::1'), got {lan_listen!r}"
+            ) from exc
+        if parsed_listen not in {ipaddress.IPv4Address("127.0.0.1"), ipaddress.IPv6Address("::1")}:
+            raise ValueError(
+                f"lan_auth_enabled=False requires loopback lan_listen ('127.0.0.1' or '::1'), got {lan_listen!r}"
+            )
+    desktop_client_mode = bool(settings.get("desktop_client_mode", False))
     auto_inbound_tag = "in-auto"
     tun_enabled = bool(settings.get("tun_enabled", False))
     tun_outbound = str(settings.get("tun_outbound") or "auto").strip().lower()
@@ -639,6 +689,7 @@ def build_config(
             raise ValueError(
                 f"tun_outbound {tun_outbound!r} must be 'auto' or an enabled region tag"
             )
+    vless_enabled = bool(settings.get("public_vless_enabled", True))
     hy2_enabled = bool(settings.get("public_hy2_enabled", False))
     ws_enabled = bool(settings.get("public_ws_enabled", False))
     ws_mode = str(settings.get("public_ws_mode") or "tls").strip().lower()
@@ -646,7 +697,9 @@ def build_config(
     ws_port = int(settings.get("public_ws_port", 20822))
     anytls_enabled = bool(settings.get("public_anytls_enabled", False))
     tuic_enabled = bool(settings.get("public_tuic_enabled", False))
-    public_inbounds = [PUBLIC_INBOUND_TAG]
+    public_inbounds: list[str] = []
+    if vless_enabled:
+        public_inbounds.append(PUBLIC_INBOUND_TAG)
     if hy2_enabled:
         public_inbounds.append(PUBLIC_HY2_INBOUND_TAG)
     if ws_enabled:
@@ -656,27 +709,33 @@ def build_config(
     if tuic_enabled:
         public_inbounds.append(PUBLIC_TUIC_INBOUND_TAG)
 
-    inbounds: list[dict[str, Any]] = [
-        {
-            "type": "mixed",
-            "tag": auto_inbound_tag,
-            "listen": lan_listen,
-            "listen_port": auto_port,
-            "reuse_addr": True,
-            "users": users,
-        }
-    ]
+    auto_inbound: dict[str, Any] = {
+        "type": "mixed",
+        "tag": auto_inbound_tag,
+        "listen": lan_listen,
+        "listen_port": auto_port,
+        "reuse_addr": True,
+    }
+    if lan_auth_enabled:
+        auto_inbound["users"] = users
+    inbounds: list[dict[str, Any]] = [auto_inbound]
     if tun_enabled:
+        resolved_iface = _resolve_tun_interface_name(str(settings.get("tun_interface_name") or "rb-tun0"))
+        tun_addrs = [str(settings.get("tun_address") or "198.18.0.1/30")]
+        tun_addr_v6 = str(settings.get("tun_address_v6") or "").strip()
+        if tun_addr_v6:
+            tun_addrs.append(tun_addr_v6)
         tun_inbound: dict[str, Any] = {
             "type": "tun",
             "tag": TUN_INBOUND_TAG,
-            "interface_name": str(settings.get("tun_interface_name") or "rb-tun0"),
-            "address": [str(settings.get("tun_address") or "198.18.0.1/30")],
+            "address": tun_addrs,
             "mtu": int(settings.get("tun_mtu", 1500)),
             "stack": str(settings.get("tun_stack") or "mixed"),
             "auto_route": bool(settings.get("tun_auto_route", False)),
             "strict_route": bool(settings.get("tun_strict_route", False)),
         }
+        if resolved_iface is not None:
+            tun_inbound["interface_name"] = resolved_iface
         tun_exclude = [
             str(x).strip()
             for x in (settings.get("tun_route_exclude_address") or [])
@@ -694,19 +753,20 @@ def build_config(
         route_rules.append(
             {"inbound": [TUN_INBOUND_TAG], "protocol": "dns", "action": "hijack-dns"}
         )
-    if bool(settings.get("public_resolve_private_block", False)):
-        route_rules.append({"inbound": list(public_inbounds), "action": "resolve"})
-    route_rules.extend(
-        [
-            {"inbound": list(public_inbounds), "ip_is_private": True, "action": "reject"},
-            {
-                "inbound": list(public_inbounds),
-                "ip_cidr": ["169.254.0.0/16", "fe80::/10", "100.64.0.0/10", "64:ff9b::/96"],
-                "action": "reject",
-            },
-            {"ip_is_private": True, "outbound": "direct"},
-        ]
-    )
+    if public_inbounds:
+        if bool(settings.get("public_resolve_private_block", False)):
+            route_rules.append({"inbound": list(public_inbounds), "action": "resolve"})
+        route_rules.extend(
+            [
+                {"inbound": list(public_inbounds), "ip_is_private": True, "action": "reject"},
+                {
+                    "inbound": list(public_inbounds),
+                    "ip_cidr": ["169.254.0.0/16", "fe80::/10", "100.64.0.0/10", "64:ff9b::/96"],
+                    "action": "reject",
+                },
+            ]
+        )
+    route_rules.append({"ip_is_private": True, "outbound": "direct"})
 
     exit_nodes_map = {
         str(e["id"]): e
@@ -721,16 +781,16 @@ def build_config(
         detour_exit_id = str(region.get("detour_exit") or "").strip().lower()
         exit_spec = exit_nodes_map.get(detour_exit_id) if detour_exit_id else None
 
-        inbounds.append(
-            {
-                "type": "mixed",
-                "tag": inbound_tag,
-                "listen": lan_listen,
-                "listen_port": int(region["lan_port"]),
-                "reuse_addr": True,
-                "users": users,
-            }
-        )
+        region_inbound: dict[str, Any] = {
+            "type": "mixed",
+            "tag": inbound_tag,
+            "listen": lan_listen,
+            "listen_port": int(region["lan_port"]),
+            "reuse_addr": True,
+        }
+        if lan_auth_enabled:
+            region_inbound["users"] = users
+        inbounds.append(region_inbound)
         hop_tag = f"{tag}-hop" if exit_spec is not None else tag
         if len(cands) > 1:
             cand_tags: list[str] = []
@@ -807,15 +867,15 @@ def build_config(
 
         route_rules.append({"inbound": [inbound_tag], "outbound": tag})
 
-    public_users_map = public_cfg["users"]
-    assert isinstance(public_users_map, dict)
+    raw_users_map = public_cfg.get("users") if isinstance(public_cfg, dict) else {}
+    public_users_map: dict[str, Any] = raw_users_map if isinstance(raw_users_map, dict) else {}
     raw_hy2_map = public_cfg.get("hy2_users")
     public_hy2_map: dict[str, Any] = raw_hy2_map if isinstance(raw_hy2_map, dict) else {}
     raw_anytls_map = public_cfg.get("anytls_users")
     public_anytls_map: dict[str, Any] = raw_anytls_map if isinstance(raw_anytls_map, dict) else {}
     raw_tuic_map = public_cfg.get("tuic_users")
     public_tuic_map: dict[str, Any] = raw_tuic_map if isinstance(raw_tuic_map, dict) else {}
-    public_sni = str(public_cfg["sni"])
+    public_sni = str(public_cfg.get("sni") or "")
 
     vless_users: list[dict[str, str]] = [
         {
@@ -824,6 +884,7 @@ def build_config(
             "flow": "xtls-rprx-vision",
         }
         for name in user_order
+        if public_users_map.get(name)
     ]
     vless_ws_users: list[dict[str, str]] = [
         {
@@ -831,6 +892,7 @@ def build_config(
             "uuid": str(public_users_map[name]),
         }
         for name in user_order
+        if public_users_map.get(name)
     ]
     hy2_users_list: list[dict[str, str]] = [
         {
@@ -939,26 +1001,27 @@ def build_config(
             }
         )
 
-    inbounds.append(
-        {
-            "type": "vless",
-            "tag": PUBLIC_INBOUND_TAG,
-            "listen": "0.0.0.0",
-            "listen_port": int(public_cfg["vless_port"]),
-            "reuse_addr": True,
-            "users": vless_users,
-            "tls": {
-                "enabled": True,
-                "server_name": public_sni,
-                "reality": {
+    if vless_enabled:
+        inbounds.append(
+            {
+                "type": "vless",
+                "tag": PUBLIC_INBOUND_TAG,
+                "listen": "0.0.0.0",
+                "listen_port": int(public_cfg["vless_port"]),
+                "reuse_addr": True,
+                "users": vless_users,
+                "tls": {
                     "enabled": True,
-                    "handshake": {"server": public_sni, "server_port": 443},
-                    "private_key": str(public_cfg["private_key"]),
-                    "short_id": [str(public_cfg["short_id"])],
+                    "server_name": public_sni,
+                    "reality": {
+                        "enabled": True,
+                        "handshake": {"server": public_sni, "server_port": 443},
+                        "private_key": str(public_cfg["private_key"]),
+                        "short_id": [str(public_cfg["short_id"])],
+                    },
                 },
-            },
-        }
-    )
+            }
+        )
 
     if hy2_enabled:
         if cert_dir is None:
@@ -1096,12 +1159,13 @@ def build_config(
             }
         )
 
+    active_region_tags = [str(r["tag"]) for r in regions]
     outbounds.extend(
         [
             {
                 "type": "urltest",
                 "tag": "auto",
-                "outbounds": [str(r["tag"]) for r in regions],
+                "outbounds": active_region_tags,
                 "url": "https://www.gstatic.com/generate_204",
                 "interval": "3m",
                 "tolerance": 50,
@@ -1110,8 +1174,18 @@ def build_config(
             {"type": "direct", "tag": "direct"},
         ]
     )
+    if desktop_client_mode:
+        default_sel = tun_outbound if tun_outbound in active_tags else "auto"
+        outbounds.append(
+            {
+                "type": "selector",
+                "tag": "desktop-out",
+                "outbounds": ["auto", *active_region_tags, "direct"],
+                "default": default_sel,
+            }
+        )
 
-    # Smart domain & .srs rule-set routing rules apply ONLY to auto traffic (in-auto + public auto users).
+    # Smart domain & .srs rule-set routing rules apply to in-auto, in-tun (when enabled), and public auto users.
     from app.rulesets import build_singbox_rule_sets
 
     enabled_route_rules = [
@@ -1124,7 +1198,7 @@ def build_config(
     )
     auto_rule_inbounds = (
         [auto_inbound_tag, TUN_INBOUND_TAG]
-        if (tun_enabled and tun_outbound == "auto")
+        if tun_enabled
         else [auto_inbound_tag]
     )
     for rule in enabled_route_rules:
@@ -1161,7 +1235,7 @@ def build_config(
                     seen_auth.add(auth_u)
                     matched_auth_users.append(auth_u)
 
-        if matched_auth_users:
+        if public_inbounds and matched_auth_users:
             public_rule_match: dict[str, Any] = {
                 "inbound": list(public_inbounds),
                 "auth_user": matched_auth_users,
@@ -1180,35 +1254,57 @@ def build_config(
                 )
             route_rules.append({**public_rule_match, **target_spec})
 
-    route_rules.append({"inbound": [auto_inbound_tag], "outbound": "auto"})
-    if tun_enabled:
-        route_rules.append(
-            {
-                "inbound": [TUN_INBOUND_TAG],
-                "outbound": "auto" if tun_outbound == "auto" else tun_outbound,
-            }
-        )
-    for region in regions:
-        tag = str(region["tag"])
+    if desktop_client_mode:
+        route_rules.append({"inbound": [auto_inbound_tag], "outbound": "desktop-out"})
+        if tun_enabled:
+            route_rules.append({"inbound": [TUN_INBOUND_TAG], "outbound": "desktop-out"})
+        route_final = "desktop-out"
+    else:
+        route_rules.append({"inbound": [auto_inbound_tag], "outbound": "auto"})
+        if tun_enabled:
+            route_rules.append(
+                {
+                    "inbound": [TUN_INBOUND_TAG],
+                    "outbound": "auto" if tun_outbound == "auto" else tun_outbound,
+                }
+            )
+        route_final = "auto"
+    if public_inbounds:
+        for region in regions:
+            tag = str(region["tag"])
+            route_rules.append(
+                {
+                    "inbound": list(public_inbounds),
+                    "auth_user": users_by_outbound[tag],
+                    "outbound": tag,
+                }
+            )
         route_rules.append(
             {
                 "inbound": list(public_inbounds),
-                "auth_user": users_by_outbound[tag],
-                "outbound": tag,
+                "auth_user": auto_auth_users,
+                "outbound": "auto",
             }
         )
-    route_rules.append(
-        {
-            "inbound": list(public_inbounds),
-            "auth_user": auto_auth_users,
-            "outbound": "auto",
-        }
-    )
+
+    dns_doc = _build_dns_config(settings)
+    default_domain_resolver = "local-dns"
+    if tun_enabled and str(settings.get("dns_mode") or "local").strip().lower() == "custom":
+        for srv in dns_doc.get("servers") or []:
+            if isinstance(srv, dict) and srv.get("tag") == "direct-dns":
+                srv_host = str(srv.get("server") or "").strip()
+                try:
+                    ipaddress.ip_address(srv_host)
+                except ValueError:
+                    pass
+                else:
+                    default_domain_resolver = "direct-dns"
+                break
 
     route_doc: dict[str, Any] = {
-        "default_domain_resolver": "local-dns",
+        "default_domain_resolver": default_domain_resolver,
         "rules": route_rules,
-        "final": "auto",
+        "final": route_final,
     }
     if tun_enabled:
         route_doc["auto_detect_interface"] = True
@@ -1217,7 +1313,7 @@ def build_config(
 
     cfg_doc: dict[str, Any] = {
         "log": {"level": "info", "timestamp": True},
-        "dns": _build_dns_config(settings),
+        "dns": dns_doc,
         "inbounds": inbounds,
         "outbounds": outbounds,
         "route": route_doc,
@@ -1342,10 +1438,11 @@ def build_local_export_nodes(
 ) -> list[ParsedNode]:
     """Convert local relay-box public inbound definitions into normalized ParsedNode objects."""
     domain = str(public_cfg["domain"])
-    port = int(public_cfg["vless_port"])
-    sni = str(public_cfg["sni"])
-    pbk = str(public_cfg["public_key"])
-    sid = str(public_cfg["short_id"])
+    vless_enabled = bool(settings.get("public_vless_enabled", True))
+    port = int(public_cfg.get("vless_port") or settings.get("public_vless_port") or 20820)
+    sni = str(public_cfg.get("sni") or settings.get("sni") or "")
+    pbk = str(public_cfg.get("public_key") or "")
+    sid = str(public_cfg.get("short_id") or "")
     users_map = users_override if users_override is not None else public_cfg["users"]
     hy2_enabled = bool(settings.get("public_hy2_enabled", False))
     hy2_map = hy2_users_override if hy2_users_override is not None else (public_cfg.get("hy2_users") or {})
@@ -1399,32 +1496,33 @@ def build_local_export_nodes(
         if not uid:
             continue
         display_name = remark_map[name]
-        nodes.append(
-            ParsedNode(
-                protocol="vless",
-                remark=display_name,
-                outbound={
-                    "type": "vless",
-                    "server": domain,
-                    "server_port": port,
-                    "uuid": str(uid),
-                    "flow": "xtls-rprx-vision",
-                    "tls": {
-                        "enabled": True,
-                        "server_name": sni,
-                        "utls": {
+        if vless_enabled:
+            nodes.append(
+                ParsedNode(
+                    protocol="vless",
+                    remark=display_name,
+                    outbound={
+                        "type": "vless",
+                        "server": domain,
+                        "server_port": port,
+                        "uuid": str(uid),
+                        "flow": "xtls-rprx-vision",
+                        "tls": {
                             "enabled": True,
-                            "fingerprint": "chrome",
-                        },
-                        "reality": {
-                            "enabled": True,
-                            "public_key": pbk,
-                            "short_id": sid,
+                            "server_name": sni,
+                            "utls": {
+                                "enabled": True,
+                                "fingerprint": "chrome",
+                            },
+                            "reality": {
+                                "enabled": True,
+                                "public_key": pbk,
+                                "short_id": sid,
+                            },
                         },
                     },
-                },
+                )
             )
-        )
         if hy2_enabled and isinstance(hy2_map, dict) and hy2_map.get(name):
             hy2_outbound: dict[str, Any] = {
                 "type": "hysteria2",
@@ -1713,14 +1811,15 @@ def validate_and_write_config(
         with _validated_cfg_lock:
             if cache_key in _validated_cfg_cache:
                 if (config_path.stat().st_mode & 0o777) != 0o600:
-                    os.chmod(config_path, 0o600)
+                    secure_chmod_path(config_path, 0o600)
                 return False
 
     config_path.parent.mkdir(parents=True, exist_ok=True)
+    reject_reparse_point(config_path)
     fd, tmp_name = tempfile.mkstemp(prefix=".config.", suffix=".json", dir=str(config_path.parent))
     tmp_path = Path(tmp_name)
     try:
-        os.chmod(fd, 0o600)
+        secure_chmod_fd(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(serialized)
         try:
@@ -1730,6 +1829,7 @@ def validate_and_write_config(
                 text=True,
                 timeout=30,
                 check=False,
+                **subprocess_kwargs(),
             )
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError("sing-box check timed out after 30s") from exc
@@ -1743,10 +1843,11 @@ def validate_and_write_config(
             _validated_cfg_cache[cache_key] = True
         if new_hash == old_hash:
             tmp_path.unlink(missing_ok=True)
-            os.chmod(config_path, 0o600)
+            secure_chmod_path(config_path, 0o600)
             return False
-        os.replace(tmp_path, config_path)
-        os.chmod(config_path, 0o600)
+        reject_reparse_point(config_path)
+        atomic_replace_retry(tmp_path, config_path)
+        secure_chmod_path(config_path, 0o600)
         return True
     except BaseException:
         tmp_path.unlink(missing_ok=True)
@@ -1770,7 +1871,7 @@ def sync_once(
     cache_dir = data_dir / "cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
     try:
-        os.chmod(cache_dir, 0o700)
+        secure_chmod_path(cache_dir, 0o700, is_dir=True)
     except OSError:
         pass
 
@@ -1890,10 +1991,10 @@ def sync_once(
                 shutil.rmtree(subs_root / sub_id, ignore_errors=True)
                 continue
             subs_root.mkdir(parents=True, exist_ok=True)
-            os.chmod(subs_root, 0o700)
+            secure_chmod_path(subs_root, 0o700, is_dir=True)
             sub_dir = subs_root / sub_id
             sub_dir.mkdir(parents=True, exist_ok=True)
-            os.chmod(sub_dir, 0o700)
+            secure_chmod_path(sub_dir, 0o700, is_dir=True)
             write_subscription_bundle(
                 sub_dir,
                 public_cfg,

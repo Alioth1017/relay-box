@@ -18,6 +18,12 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 from app.parsers import parse_subscription
 from app.parsers.models import ParsedNode
+from app.platform_compat import (
+    atomic_replace_retry,
+    secure_chmod_fd,
+    secure_chmod_path,
+    subprocess_kwargs,
+)
 from app.settings import (
     curl_escape,
     get_admin_enabled,
@@ -160,12 +166,12 @@ def _write_secure_json(path: Path, payload: object) -> None:
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
     tmp_path = Path(tmp_name)
     try:
-        os.chmod(fd, 0o600)
+        secure_chmod_fd(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2, ensure_ascii=False)
             f.write("\n")
-        os.replace(tmp_path, path)
-        os.chmod(path, 0o600)
+        atomic_replace_retry(tmp_path, path)
+        secure_chmod_path(path, 0o600)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
@@ -198,6 +204,7 @@ def _run_curl_bounded(cfg_data: str, *, max_bytes: int, timeout: float) -> tuple
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        **subprocess_kwargs(),
     )
     timed_out = False
 
@@ -385,7 +392,7 @@ def save_region_cache(
         try:
             if cache_path.read_bytes() == encoded:
                 if (cache_path.stat().st_mode & 0o777) != 0o600:
-                    os.chmod(cache_path, 0o600)
+                    secure_chmod_path(cache_path, 0o600)
                 return
         except OSError:
             pass
@@ -393,11 +400,11 @@ def save_region_cache(
     fd, tmp_name = tempfile.mkstemp(prefix=f".{cache_path.name}.", dir=str(cache_path.parent))
     tmp_path = Path(tmp_name)
     try:
-        os.chmod(fd, 0o600)
+        secure_chmod_fd(fd, 0o600)
         with os.fdopen(fd, "wb") as f:
             f.write(encoded)
-        os.replace(tmp_path, cache_path)
-        os.chmod(cache_path, 0o600)
+        atomic_replace_retry(tmp_path, cache_path)
+        secure_chmod_path(cache_path, 0o600)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise

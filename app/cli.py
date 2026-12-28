@@ -5,12 +5,18 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import signal
 import socket
 import ssl
 import sys
 from pathlib import Path
 from typing import Any
+
+from app.platform_compat import (
+    default_runtime_dir,
+    is_pid_alive,
+    subprocess_kwargs,
+)
+from app.supervisor_control import notify_supervisor
 
 
 def get_data_dir(cli_override: Path | None = None) -> Path:
@@ -42,7 +48,7 @@ def get_runtime_dir() -> Path:
     env_dir = os.environ.get("RELAY_RUNTIME_DIR", "").strip()
     if env_dir:
         return Path(env_dir).expanduser().resolve()
-    return Path("/tmp")
+    return default_runtime_dir()
 
 
 def get_pid_file() -> Path:
@@ -72,10 +78,9 @@ def _read_supervisor_pid() -> int | None:
         return None
     try:
         pid = int(pid_file.read_text(encoding="utf-8").strip())
-        os.kill(pid, 0)
-        return pid
     except (ValueError, OSError):
         return None
+    return pid if is_pid_alive(pid) else None
 
 
 def _read_state() -> dict[str, Any]:
@@ -237,6 +242,7 @@ def run_doctor_checks(
                 text=True,
                 timeout=15,
                 check=False,
+                **subprocess_kwargs(),
             )
             step1_rc = proc.returncode
             step1_err = (proc.stderr or proc.stdout).strip() or f"exit {proc.returncode}"
@@ -279,17 +285,22 @@ def run_doctor_checks(
     auto_port = int(settings["lan_auto_port"])
     vless_port = int(settings["public_vless_port"])
     sub_port = int(settings["sub_port"])
+    sub_server_enabled = bool(settings.get("sub_server_enabled", True))
+    lan_auth_enabled = bool(settings.get("lan_auth_enabled", True))
     step2_errors: list[str] = []
     step2_notes: list[str] = []
     if pid is not None:
         step2_notes.append(f"supervisor pid={pid}")
     else:
         step2_errors.append(_msg("supervisor 未运行", "supervisor is not running"))
-    for label, port in (
-        ("in-auto", auto_port),
-        ("in-vless-public", vless_port),
-        ("sub_server", sub_port),
-    ):
+    port_checks: list[tuple[str, int]] = [("in-auto", auto_port)]
+    if settings.get("public_vless_enabled", True):
+        port_checks.append(("in-vless-public", vless_port))
+    if sub_server_enabled:
+        port_checks.append(("sub_server", sub_port))
+    else:
+        step2_notes.append(_msg("sub_server 已禁用", "sub_server disabled"))
+    for label, port in port_checks:
         if _tcp_open("127.0.0.1", port, timeout=2.0):
             step2_notes.append(f"{label} :{port} OK")
         else:
@@ -317,6 +328,7 @@ def run_doctor_checks(
                 text=True,
                 timeout=10,
                 check=False,
+                **subprocess_kwargs(),
             )
         except subprocess.TimeoutExpired:
             cert_proc = None
@@ -328,6 +340,7 @@ def run_doctor_checks(
                     text=True,
                     timeout=10,
                     check=False,
+                    **subprocess_kwargs(),
                 )
                 end_text = end_proc.stdout.strip()
             except subprocess.TimeoutExpired:
@@ -370,7 +383,19 @@ def run_doctor_checks(
 
     # Step 4: Subscription endpoint check
     step4_name = _msg("订阅端点鉴权", "Subscription endpoint auth")
-    if pub_path.is_file():
+    if not sub_server_enabled:
+        checks.append(
+            {
+                "step": 4,
+                "name": step4_name,
+                "status": "ok",
+                "detail": _msg(
+                    "订阅服务已禁用（桌面客户端模式）",
+                    "sub_server disabled (desktop client mode)",
+                ),
+            }
+        )
+    elif pub_path.is_file():
         pub = json.loads(pub_path.read_text(encoding="utf-8"))
         root_code = _http_status(f"{scheme}://127.0.0.1:{sub_port}/", insecure=True)
         sub_code = _http_status(
@@ -412,58 +437,75 @@ def run_doctor_checks(
 
     # Step 5: Unauthenticated SOCKS5 rejection
     step5_name = _msg("局域网未鉴权拦截", "Unauthenticated LAN proxy rejection")
-    try:
-        unauth = subprocess.run(
-            [
-                "curl",
-                "-4",
-                "-sS",
-                "--max-time",
-                "5",
-                "-x",
-                f"socks5h://127.0.0.1:{auto_port}",
-                "https://ifconfig.me",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        unauth_ok = unauth.returncode == 0
-    except subprocess.TimeoutExpired:
-        unauth_ok = False
-    if unauth_ok:
-        checks.append(
-            {
-                "step": 5,
-                "name": step5_name,
-                "status": "fail",
-                "detail": _msg(
-                    f"端口 :{auto_port} 意外接受了未认证 SOCKS5 连接",
-                    f"Port :{auto_port} unexpectedly accepted an unauthenticated SOCKS5 connection",
-                ),
-            }
-        )
-    else:
+    if not lan_auth_enabled:
         checks.append(
             {
                 "step": 5,
                 "name": step5_name,
                 "status": "ok",
                 "detail": _msg(
-                    f"端口 :{auto_port} 已拒绝未认证 SOCKS5 连接",
-                    f"Port :{auto_port} rejected unauthenticated SOCKS5 connection",
+                    f"本地回环模式已按配置禁用 SOCKS5 鉴权 (:{auto_port})",
+                    f"LAN auth disabled on loopback as configured (:{auto_port})",
                 ),
             }
         )
+    else:
+        try:
+            unauth = subprocess.run(
+                [
+                    "curl",
+                    "-4",
+                    "-sS",
+                    "--max-time",
+                    "5",
+                    "-x",
+                    f"socks5h://127.0.0.1:{auto_port}",
+                    "https://ifconfig.me",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+                **subprocess_kwargs(),
+            )
+            unauth_ok = unauth.returncode == 0
+        except subprocess.TimeoutExpired:
+            unauth_ok = False
+        if unauth_ok:
+            checks.append(
+                {
+                    "step": 5,
+                    "name": step5_name,
+                    "status": "fail",
+                    "detail": _msg(
+                        f"端口 :{auto_port} 意外接受了未认证 SOCKS5 连接",
+                        f"Port :{auto_port} unexpectedly accepted an unauthenticated SOCKS5 connection",
+                    ),
+                }
+            )
+        else:
+            checks.append(
+                {
+                    "step": 5,
+                    "name": step5_name,
+                    "status": "ok",
+                    "detail": _msg(
+                        f"端口 :{auto_port} 已拒绝未认证 SOCKS5 连接",
+                        f"Port :{auto_port} rejected unauthenticated SOCKS5 connection",
+                    ),
+                }
+            )
 
     # Step 6: Authenticated proxy egress
     step6_name = _msg("认证代理出口连通性", "Authenticated proxy egress")
-    if auth_path.is_file():
-        user = json.loads(auth_path.read_text(encoding="utf-8"))["users"][0]
-        raw_user = str(user["username"])
-        raw_pass = str(user["password"])
+    if not lan_auth_enabled or auth_path.is_file():
         proxy_url = f"socks5h://127.0.0.1:{auto_port}"
+        proxy_user_line = ""
+        if lan_auth_enabled:
+            user = json.loads(auth_path.read_text(encoding="utf-8"))["users"][0]
+            raw_user = str(user["username"])
+            raw_pass = str(user["password"])
+            proxy_user_line = f'proxy-user = "{curl_escape(f"{raw_user}:{raw_pass}")}"'
         egress_ip = ""
         used_ep = ""
         for ep in ("https://ifconfig.me", "https://api.ipify.org"):
@@ -473,9 +515,10 @@ def run_doctor_checks(
                 "show-error",
                 "max-time = 15",
                 f'proxy = "{curl_escape(proxy_url)}"',
-                f'proxy-user = "{curl_escape(f"{raw_user}:{raw_pass}")}"',
-                f'url = "{curl_escape(ep)}"',
             ]
+            if proxy_user_line:
+                cfg_lines.append(proxy_user_line)
+            cfg_lines.append(f'url = "{curl_escape(ep)}"')
             try:
                 proc = subprocess.run(
                     ["curl", "-K", "-"],
@@ -484,6 +527,7 @@ def run_doctor_checks(
                     text=True,
                     timeout=20,
                     check=False,
+                    **subprocess_kwargs(),
                 )
             except (OSError, subprocess.TimeoutExpired):
                 continue
@@ -510,8 +554,8 @@ def run_doctor_checks(
                     "name": step6_name,
                     "status": "fail",
                     "detail": _msg(
-                        f"端口 :{auto_port} 认证 SOCKS5 无法访问出口测试地址",
-                        f"Authenticated SOCKS5 on :{auto_port} could not reach egress test endpoints",
+                        f"端口 :{auto_port} SOCKS5 无法访问出口测试地址",
+                        f"SOCKS5 on :{auto_port} could not reach egress test endpoints",
                     ),
                 }
             )
@@ -590,10 +634,13 @@ def cmd_sync(args: argparse.Namespace) -> int:
         return 0
 
     if result.changed or args.force_reload:
-        pid = _read_supervisor_pid()
-        if pid is not None:
-            os.kill(pid, signal.SIGUSR1)
-            print(f"Signaled supervisor (pid={pid}) to restart sing-box.")
+        notified = notify_supervisor(
+            "reload_singbox",
+            runtime_dir=get_runtime_dir(),
+            pid_file=get_pid_file(),
+        )
+        if notified:
+            print("Notified supervisor to restart sing-box.")
         else:
             print("Supervisor is not running; skipping reload signal.")
     return 0
@@ -643,11 +690,15 @@ def cmd_status(args: argparse.Namespace) -> int:
     ports = [("in-auto", int(settings["lan_auto_port"]))]
     for r in settings["regions"]:
         ports.append((str(r["inbound_tag"]), int(r["lan_port"])))
-    ports.append(("in-vless-public", int(settings["public_vless_port"])))
-    ports.append(("sub_server", int(settings["sub_port"])))
+    if settings.get("public_vless_enabled", True):
+        ports.append(("in-vless-public", int(settings["public_vless_port"])))
+    if settings.get("sub_server_enabled", True):
+        ports.append(("sub_server", int(settings["sub_port"])))
     for label, port in ports:
         state_str = "open" if _tcp_open("127.0.0.1", port, timeout=1.0) else "closed"
         print(f"  {label:<18} :{port:<6} {state_str}")
+    if not settings.get("sub_server_enabled", True):
+        print("  sub_server         disabled")
 
     config_path = data_dir / "config.json"
     if config_path.is_file():
@@ -671,6 +722,7 @@ def cmd_status(args: argparse.Namespace) -> int:
                 text=True,
                 timeout=10,
                 check=False,
+                **subprocess_kwargs(),
             )
             if proc.returncode == 0:
                 for line in proc.stdout.splitlines():
@@ -731,22 +783,29 @@ def cmd_healthcheck(args: argparse.Namespace) -> int:
         if not isinstance(raw_settings, dict):
             return 1
         auto_port = _parse_port_fast(raw_settings.get("lan_auto_port"))
+        vless_enabled = bool(raw_settings.get("public_vless_enabled", True))
         vless_port = _parse_port_fast(raw_settings.get("public_vless_port"))
+        sub_enabled = bool(raw_settings.get("sub_server_enabled", True))
         sub_port = _parse_port_fast(raw_settings.get("sub_port"))
-        if auto_port is None or vless_port is None or sub_port is None:
+        if auto_port is None:
+            return 1
+        if vless_enabled and vless_port is None:
+            return 1
+        if sub_enabled and sub_port is None:
             return 1
     except Exception:
         return 1
 
     if not _tcp_open("127.0.0.1", auto_port, timeout=2.0):
         return 1
-    if not _tcp_open("127.0.0.1", vless_port, timeout=2.0):
+    if vless_enabled and vless_port is not None and not _tcp_open("127.0.0.1", vless_port, timeout=2.0):
         return 1
 
-    scheme = "https" if _is_https_toggle_active(data_dir, "sub_https") else "http"
-    code = _http_status(f"{scheme}://127.0.0.1:{sub_port}/", insecure=True, timeout=3.0)
-    if code != 404:
-        return 1
+    if sub_enabled and sub_port is not None:
+        scheme = "https" if _is_https_toggle_active(data_dir, "sub_https") else "http"
+        code = _http_status(f"{scheme}://127.0.0.1:{sub_port}/", insecure=True, timeout=3.0)
+        if code != 404:
+            return 1
 
     if admin_enabled:
         a_scheme = "https" if _is_https_toggle_active(data_dir, "admin_https") else "http"

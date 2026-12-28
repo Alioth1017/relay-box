@@ -19,6 +19,7 @@ from typing import Any
 from urllib.parse import quote, urlencode
 
 from app.parsers.models import ParsedNode, strip_ctrl_chars
+from app.platform_compat import atomic_replace_retry, secure_chmod_fd, secure_chmod_path
 from app.settings import format_url_host, normalize_protocol_name
 
 _INI_UNSAFE_RE = re.compile(r'[\x00-\x1f\x7f\u0085\u2028\u2029,=;\[\]"]+')
@@ -231,7 +232,7 @@ def _write_secure_file_if_changed(path: Path, data: str) -> bool:
         try:
             if path.read_bytes() == encoded:
                 if (path.stat().st_mode & 0o777) != 0o600:
-                    os.chmod(path, 0o600)
+                    secure_chmod_path(path, 0o600)
                 return False
         except OSError:
             pass
@@ -239,11 +240,11 @@ def _write_secure_file_if_changed(path: Path, data: str) -> bool:
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
     tmp_path = Path(tmp_name)
     try:
-        os.chmod(fd, 0o600)
+        secure_chmod_fd(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(data)
-        os.replace(tmp_path, path)
-        os.chmod(path, 0o600)
+        atomic_replace_retry(tmp_path, path)
+        secure_chmod_path(path, 0o600)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hmac
 import json
-import signal
 import sys
 import time
 from typing import Any
@@ -545,7 +544,7 @@ class AuthRoutesMixin(_RouteMixinBase):
                 try:
                     res = sync_once(self.state.data_dir, self.state.sing_box_bin)
                     if res.changed:
-                        reloaded = self._srv()._signal_supervisor(signal.SIGUSR1)
+                        reloaded = self._srv()._signal_supervisor("reload_singbox")
                 except Exception as exc:
                     if had_old:
                         write_secure_file(auth_path, old_text)

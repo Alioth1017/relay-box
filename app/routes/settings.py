@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import signal
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -107,8 +106,10 @@ class SettingsRoutesMixin(_RouteMixinBase):
                 port_defs = [("in-auto", int(loaded_settings["lan_auto_port"]), "lan")]
                 for r in active_regions:
                     port_defs.append((str(r["inbound_tag"]), int(r["lan_port"]), "lan"))
-                port_defs.append(("in-vless-public", int(loaded_settings["public_vless_port"]), "public"))
-                port_defs.append(("sub_server", int(loaded_settings["sub_port"]), "subscription"))
+                if loaded_settings.get("public_vless_enabled", True):
+                    port_defs.append(("in-vless-public", int(loaded_settings["public_vless_port"]), "public"))
+                if loaded_settings.get("sub_server_enabled", True):
+                    port_defs.append(("sub_server", int(loaded_settings["sub_port"]), "subscription"))
                 open_map = _tcp_open_many(
                     "127.0.0.1",
                     [p for _, p, _ in port_defs],
@@ -293,6 +294,16 @@ class SettingsRoutesMixin(_RouteMixinBase):
                 "tun_reason": str(tun_env["reason"]),
                 "tun_enabled": tun_enabled,
                 "tun_interface_name": tun_interface_name,
+                "sub_server_enabled": (
+                    bool(loaded_settings.get("sub_server_enabled", True))
+                    if loaded_settings is not None
+                    else True
+                ),
+                "desktop_client_mode": (
+                    bool(loaded_settings.get("desktop_client_mode", False))
+                    if loaded_settings is not None
+                    else False
+                ),
             },
         )
 
@@ -402,9 +413,9 @@ class SettingsRoutesMixin(_RouteMixinBase):
                 and old_sync_interval != int(validated["sync_interval_minutes"])
             )
             if exited_setup or sub_port_changed:
-                self._srv()._signal_supervisor(signal.SIGUSR2)
+                self._srv()._signal_supervisor("full_reload")
             elif result.changed or sync_interval_changed:
-                self._srv()._signal_supervisor(signal.SIGUSR1)
+                self._srv()._signal_supervisor("reload_singbox")
 
             try:
                 update_auto_renew_config(self.state.data_dir, acme_email=validated["acme_email"])
@@ -525,9 +536,9 @@ class SettingsRoutesMixin(_RouteMixinBase):
                 return
 
             if old_sub_port is not None and old_sub_port != int(validated["sub_port"]):
-                self._srv()._signal_supervisor(signal.SIGUSR2)
+                self._srv()._signal_supervisor("full_reload")
             else:
-                self._srv()._signal_supervisor(signal.SIGUSR1)
+                self._srv()._signal_supervisor("reload_singbox")
 
             try:
                 update_auto_renew_config(self.state.data_dir, acme_email=validated["acme_email"])
@@ -774,7 +785,7 @@ class SettingsRoutesMixin(_RouteMixinBase):
                 )
                 return
             if result.changed:
-                self._srv()._signal_supervisor(signal.SIGUSR1)
+                self._srv()._signal_supervisor("reload_singbox")
             try:
                 record_settings_snapshot(
                     self.state.data_dir,
@@ -942,7 +953,7 @@ class SettingsRoutesMixin(_RouteMixinBase):
             result = sync_once(self.state.data_dir, self.state.sing_box_bin)
             reloaded = False
             if result.changed or force:
-                reloaded = self._srv()._signal_supervisor(signal.SIGUSR1)
+                reloaded = self._srv()._signal_supervisor("reload_singbox")
             self._send_json(
                 200,
                 {
@@ -972,8 +983,8 @@ class SettingsRoutesMixin(_RouteMixinBase):
     def _handle_reload(self) -> None:
         body = self._read_json_body()
         full = bool(body.get("full", False))
-        signum = signal.SIGUSR2 if full else signal.SIGUSR1
-        signaled = self._srv()._signal_supervisor(signum)
+        action = "full_reload" if full else "reload_singbox"
+        signaled = self._srv()._signal_supervisor(action)
         self._send_json(200, {"ok": True, "full": full, "signaled": signaled})
 
     def _handle_probe(self) -> None:

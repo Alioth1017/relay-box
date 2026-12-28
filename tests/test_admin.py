@@ -239,7 +239,8 @@ class TestAdminServer(unittest.TestCase):
         limiter.record_failure("203.0.113.20")
         limiter.record_failure("203.0.113.20")
         self.assertTrue(lockout_path.is_file())
-        self.assertEqual(stat.S_IMODE(lockout_path.stat().st_mode), 0o600)
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(lockout_path.stat().st_mode), 0o600)
 
         reloaded = LoginRateLimiter(
             max_failures=2,
@@ -467,7 +468,8 @@ class TestAdminServer(unittest.TestCase):
             "PUT", "/api/tls/alidns", {"ali_key": "DUMMY_ALI_KEY_001", "ali_secret": "DUMMY_ALI_SECRET_001"}
         )
         self.assertEqual(code, 200, msg=ali)
-        self.assertEqual(oct((self.data_dir / "alidns.env").stat().st_mode & 0o777), "0o600")
+        if os.name != "nt":
+            self.assertEqual(oct((self.data_dir / "alidns.env").stat().st_mode & 0o777), "0o600")
         code, tls_info, _ = self.client.request("GET", "/api/tls")
         self.assertEqual(code, 200)
         self.assertTrue(tls_info["alidns"]["configured"])
@@ -514,8 +516,9 @@ class TestAdminServer(unittest.TestCase):
         )
         self.assertEqual(code, 200, msg=up_res)
         self.assertTrue(up_res["cert"]["installed"])
-        self.assertEqual(oct((self.data_dir / "certs" / "fullchain.pem").stat().st_mode & 0o777), "0o644")
-        self.assertEqual(oct((self.data_dir / "certs" / "privkey.pem").stat().st_mode & 0o777), "0o600")
+        if os.name != "nt":
+            self.assertEqual(oct((self.data_dir / "certs" / "fullchain.pem").stat().st_mode & 0o777), "0o644")
+            self.assertEqual(oct((self.data_dir / "certs" / "privkey.pem").stat().st_mode & 0o777), "0o600")
 
     def test_setup_mode_when_settings_exists_without_config(self) -> None:
         if not self.sb_bin.exists():
@@ -741,7 +744,8 @@ sys.exit(0)
 
             self.assertEqual(final_state, "succeeded", msg=polled["job"])
             self.assertTrue(polled["cert"]["installed"])
-            self.assertEqual(oct((self.data_dir / "certs" / "privkey.pem").stat().st_mode & 0o777), "0o600")
+            if os.name != "nt":
+                self.assertEqual(oct((self.data_dir / "certs" / "privkey.pem").stat().st_mode & 0o777), "0o600")
 
     def test_admin_https_toggle_and_redirect(self) -> None:
         import http.client

@@ -162,6 +162,7 @@
       "status.running": "运行中",
       "status.abnormal": "异常",
       "status.degraded": "部分离线",
+      "status.sub_disabled": "已停用",
       "dashboard.title": "概览仪表盘",
       "dashboard.refresh": "刷新状态",
       "dashboard.kpi_mode": "运行状态",
@@ -509,6 +510,7 @@
       "tls.admin_https_confirm_off_body": "确认将管理端切回 HTTP 并跳转至 {target}？",
       "tls.admin_https_switching_on": "已开启管理端 HTTPS，正在跳转...",
       "tls.admin_https_switching_off": "已关闭管理端 HTTPS，正在切回 HTTP...",
+      "tls.desktop_scheme_redirect_skipped": "桌面模式已保存协议切换设置，已跳过 WebView 自动跳转。请从桌面壳重新打开控制台以应用新协议。",
       "tls.detail_http_mode": "HTTP 模式",
       "tls.detail_http_none": "尚未安装证书",
       "tls.detail_domain": "域名",
@@ -754,6 +756,7 @@
       "sso.login_identity_unknown": "检测到可信反代 SSO 会话",
       "sso.badge_title": "当前通过 SSO 登录：{user}",
       "sso.pw_locked_notice": "当前处于可信反代 SSO 登录模式或已禁用本地密码登录，管理员密码修改已隐藏/禁用。",
+      "desktop.pw_locked_notice": "当前处于桌面本地模式，会话由原生桌面壳管理，密码修改与退出登录已隐藏。",
       "sso.totp_notice": "当前通过可信反代 SSO 登录；建议优先在 SSO 平台统一管理多因素认证（MFA）。",
 
       // M2: Fleet & Federation
@@ -917,6 +920,9 @@
       "topology.hub_title": "relay-box（点击查看脱敏配置）",
       "topology.inbounds_title": "入站",
       "topology.sub_svc": "Sub ({proto})",
+      "topology.sub_svc_disabled": "Sub (已停用)",
+      "topology.sub_svc_desktop": "桌面模式",
+      "topology.sub_svc_disabled_full": "订阅服务（桌面模式已停用）",
     },
 
     en: {
@@ -1079,6 +1085,7 @@
       "status.running": "Running",
       "status.abnormal": "Error",
       "status.degraded": "Degraded",
+      "status.sub_disabled": "off",
       "dashboard.title": "Dashboard",
       "dashboard.refresh": "Refresh",
       "dashboard.kpi_mode": "Runtime Status",
@@ -1426,6 +1433,7 @@
       "tls.admin_https_confirm_off_body": "Switch the Admin Console back to HTTP and open {target}?",
       "tls.admin_https_switching_on": "Admin HTTPS enabled; redirecting...",
       "tls.admin_https_switching_off": "Admin HTTPS disabled; redirecting to HTTP...",
+      "tls.desktop_scheme_redirect_skipped": "Protocol setting saved. Automatic WebView redirect was skipped in desktop mode; reopen the console from the desktop shell to use the new scheme.",
       "tls.detail_http_mode": "HTTP Mode",
       "tls.detail_http_none": "No certificate installed",
       "tls.detail_domain": "Domain",
@@ -1671,6 +1679,7 @@
       "sso.login_identity_unknown": "Trusted reverse-proxy SSO session detected",
       "sso.badge_title": "Signed in via SSO: {user}",
       "sso.pw_locked_notice": "Local password changes are disabled while signed in via trusted reverse-proxy SSO or when password login is turned off.",
+      "desktop.pw_locked_notice": "Desktop mode session is managed by the native app shell; password changes and logout are hidden.",
       "sso.totp_notice": "You are signed in via trusted reverse-proxy SSO. Manage MFA centrally in your SSO provider.",
 
       // M2: Fleet & Federation
@@ -1834,6 +1843,9 @@
       "topology.hub_title": "relay-box (click to view redacted config)",
       "topology.inbounds_title": "Inbounds",
       "topology.sub_svc": "Sub ({proto})",
+      "topology.sub_svc_disabled": "Sub (Off)",
+      "topology.sub_svc_desktop": "Desktop mode",
+      "topology.sub_svc_disabled_full": "Subscription Service (disabled in desktop mode)",
     },
   };
 

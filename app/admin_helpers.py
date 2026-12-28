@@ -30,6 +30,7 @@ from app.http_utils import (
 )
 from app.parsers.models import decode_base64_flexible
 from app.parsers.uri import SUPPORTED_URI_SCHEMES
+from app.platform_compat import subprocess_kwargs
 from app.settings import curl_escape, load_settings, redact_sensitive_text
 
 CLASH_PROXIES_RE = re.compile(r"(?m)^proxies\s*:")
@@ -314,6 +315,7 @@ def probe_single_region(
                 text=True,
                 timeout=timeout + 3,
                 check=False,
+                **subprocess_kwargs(),
             )
             elapsed_ms = round((time.monotonic() - t0) * 1000)
             if proc.returncode == 0:

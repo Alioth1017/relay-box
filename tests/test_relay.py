@@ -412,7 +412,8 @@ class TestSelectionAndCache(unittest.TestCase):
             os.environ.pop("ADMIN_HOST", None)
             os.environ.pop("RELAY_RUNTIME_DIR", None)
             self.assertEqual(get_admin_host(), "127.0.0.1")
-            self.assertEqual(get_runtime_dir(), Path("/tmp"))
+            if os.name != "nt":
+                self.assertEqual(get_runtime_dir(), Path("/tmp"))
 
         with tempfile.TemporaryDirectory() as tmp:
             rt = Path(tmp) / "rt"
@@ -606,7 +607,8 @@ class TestSingBoxValidation(unittest.TestCase):
             self.assertTrue((data_dir / "config.json").is_file())
             self.assertTrue((data_dir / "sub.txt").is_file())
             self.assertTrue((data_dir / "share_links.txt").is_file())
-            self.assertEqual(oct((data_dir / "config.json").stat().st_mode & 0o777), "0o600")
+            if os.name != "nt":
+                self.assertEqual(oct((data_dir / "config.json").stat().st_mode & 0o777), "0o600")
 
             # Re-sync without change must report changed=False
             res2 = sync_once(data_dir, sb_bin)
@@ -879,9 +881,10 @@ class TestAcmeManager(unittest.TestCase):
                 self.assertIn("*.mydomain.org", issue_args)
                 self.assertIn(ca_name, issue_args)
 
-            self.assertEqual(oct((data_dir / "certs" / "fullchain.pem").stat().st_mode & 0o777), "0o644")
-            self.assertEqual(oct((data_dir / "certs" / "privkey.pem").stat().st_mode & 0o777), "0o600")
-            self.assertEqual(oct((data_dir / "tls_state.json").stat().st_mode & 0o777), "0o600")
+            if os.name != "nt":
+                self.assertEqual(oct((data_dir / "certs" / "fullchain.pem").stat().st_mode & 0o777), "0o644")
+                self.assertEqual(oct((data_dir / "certs" / "privkey.pem").stat().st_mode & 0o777), "0o600")
+                self.assertEqual(oct((data_dir / "tls_state.json").stat().st_mode & 0o777), "0o600")
 
     def test_maybe_auto_renew_logic_and_cooldown(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1766,8 +1769,9 @@ proxies:
                 tee.write("hello security test")
             finally:
                 tee.close()
-            mode = stat.S_IMODE(os.stat(log_path).st_mode)
-            self.assertEqual(mode, 0o600)
+            if os.name != "nt":
+                mode = stat.S_IMODE(os.stat(log_path).st_mode)
+                self.assertEqual(mode, 0o600)
 
         # Malformed / option-like ACME emails fall back to admin@<domain>
         eff, used_fb = resolve_effective_acme_email("--evil@example.org", "k.example.net")
@@ -1856,7 +1860,8 @@ proxies:
             with sync_lock(data_dir), sync_lock(data_dir):
                 lock_file = data_dir / SYNC_LOCK_FILENAME
                 self.assertTrue(lock_file.is_file())
-                self.assertEqual(stat.S_IMODE(os.stat(lock_file).st_mode), 0o600)
+                if os.name != "nt":
+                    self.assertEqual(stat.S_IMODE(os.stat(lock_file).st_mode), 0o600)
             with self.assertRaises(ValueError):
                 fetch_text((data_dir / SYNC_LOCK_FILENAME).as_uri(), allowed_file_root=data_dir)
 
@@ -2120,7 +2125,8 @@ class TestV06Features(unittest.TestCase):
             status = save_dns_credentials(data_dir, "cloudflare", {"CF_Token": "cf_secret_token_987654"})
             self.assertEqual(status["provider"], "cloudflare")
             self.assertTrue(status["configured"])
-            self.assertEqual(stat.S_IMODE(os.stat(data_dir / "dns_creds.json").st_mode), 0o600)
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(os.stat(data_dir / "dns_creds.json").st_mode), 0o600)
             self.assertNotIn("cf_secret_token_987654", json.dumps(status))
 
             # Redaction covers new provider env vars and stored values
@@ -2197,7 +2203,8 @@ class TestV06Features(unittest.TestCase):
                         },
                     },
                 )
-            self.assertEqual(stat.S_IMODE(os.stat(data_dir / "notifications.json").st_mode), 0o600)
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(os.stat(data_dir / "notifications.json").st_mode), 0o600)
             pub = get_notifications_public_config(data_dir)
             self.assertNotIn("secret-path", json.dumps(pub))
             self.assertNotIn("tok_super_secret", json.dumps(pub))
@@ -2457,7 +2464,8 @@ class TestV07Features(unittest.TestCase):
             )
             self.assertEqual(snap2["up_bps"], 100)
             self.assertEqual(snap2["down_bps"], 400)
-            self.assertEqual(stat.S_IMODE(os.stat(data_dir / METRICS_DB_FILENAME).st_mode), 0o600)
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(os.stat(data_dir / METRICS_DB_FILENAME).st_mode), 0o600)
             self.assertEqual(len(get_recent_samples(data_dir, limit=10)), 2)
 
             # Setup settings + 2 custom subscriptions (one expired, one over-quota)
@@ -3104,10 +3112,11 @@ class TestSecurityAndPerfPhase23(unittest.TestCase):
                 },
                 now_ts=1700000000.0,
             )
-            self.assertEqual(stat.S_IMODE(os.stat(db_path).st_mode), 0o600)
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(os.stat(db_path).st_mode), 0o600)
             for suffix in ("-wal", "-shm"):
                 p = d / f"{METRICS_DB_FILENAME}{suffix}"
-                if p.is_file():
+                if p.is_file() and os.name != "nt":
                     self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600)
 
         # clash_client bounded pool reuses socket across calls and closes cleanly
@@ -3395,7 +3404,8 @@ class TestSecurityAndPerfPhase23(unittest.TestCase):
                 }
                 (d / "settings.json").write_text(json.dumps(s), encoding="utf-8")
                 sync_once(d, sb_bin)
-                self.assertEqual(stat.S_IMODE(os.stat(d / "cache").st_mode), 0o700)
+                if os.name != "nt":
+                    self.assertEqual(stat.S_IMODE(os.stat(d / "cache").st_mode), 0o700)
 
 
 if __name__ == "__main__":

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ipaddress
 import json
-import os
 import re
 import socket
 from dataclasses import dataclass
@@ -13,6 +12,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from app.builder import write_secure_file
+from app.platform_compat import secure_chmod_path
 
 DNS_CREDS_FILENAME = "dns_creds.json"
 LEGACY_ALIDNS_FILENAME = "alidns.env"
@@ -476,6 +476,6 @@ def collect_dns_secret_values(data_dir: Path) -> list[str]:
 def ensure_private_perms(path: Path) -> None:
     try:
         if path.is_file():
-            os.chmod(path, 0o600)
+            secure_chmod_path(path, 0o600)
     except OSError:
         pass

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import ssl
 import tempfile
 from pathlib import Path
@@ -32,6 +31,7 @@ from app.notifier import (
     save_notifications_config,
     send_test_notification,
 )
+from app.platform_compat import secure_chmod_path
 from app.settings import load_settings
 
 from ._base import _RouteMixinBase
@@ -235,14 +235,14 @@ class TlsRoutesMixin(_RouteMixinBase):
         with self.state.mutation_guard():
             certs_dir = self.state.data_dir / "certs"
             certs_dir.mkdir(parents=True, exist_ok=True)
-            os.chmod(certs_dir, 0o700)
+            secure_chmod_path(certs_dir, 0o700, is_dir=True)
 
             with tempfile.TemporaryDirectory() as tmp:
                 tmp_cert = Path(tmp) / "fullchain.pem"
                 tmp_key = Path(tmp) / "privkey.pem"
                 tmp_cert.write_text(fullchain_pem + "\n", encoding="utf-8")
                 tmp_key.write_text(privkey_pem + "\n", encoding="utf-8")
-                os.chmod(tmp_key, 0o600)
+                secure_chmod_path(tmp_key, 0o600)
                 try:
                     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
                     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -259,8 +259,8 @@ class TlsRoutesMixin(_RouteMixinBase):
                 dest_key = certs_dir / "privkey.pem"
                 write_secure_file(dest_key, privkey_pem + "\n")
                 write_secure_file(dest_cert, fullchain_pem + "\n")
-                os.chmod(dest_cert, 0o644)
-                os.chmod(dest_key, 0o600)
+                secure_chmod_path(dest_cert, 0o644)
+                secure_chmod_path(dest_key, 0o600)
 
             self._send_json(
                 200,

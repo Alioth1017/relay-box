@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import fcntl
 import hashlib
 import hmac
 import ipaddress
@@ -34,6 +33,16 @@ from app.dns_providers import (
     DNS_PROVIDERS,
     collect_dns_secret_values,
     load_dns_credentials,
+)
+from app.platform_compat import (
+    IS_WINDOWS,
+    acquire_file_lock,
+    open_nofollow_flags,
+    reject_reparse_point,
+    release_file_lock,
+    secure_chmod_fd,
+    secure_chmod_path,
+    subprocess_kwargs,
 )
 from app.settings import (
     EMAIL_RE,
@@ -267,7 +276,13 @@ def parse_cert_info(data_dir: Path) -> dict[str, Any]:
             text=True,
             timeout=10,
             check=False,
+            **subprocess_kwargs(),
         )
+    except FileNotFoundError:
+        return {
+            **empty,
+            "error": "openssl binary not found",
+        }
     except subprocess.TimeoutExpired:
         return {
             **empty,
@@ -380,10 +395,11 @@ def _lock_path(data_dir: Path) -> Path:
 
 def _open_lock_nofollow(lock_file: Path):
     lock_file.parent.mkdir(parents=True, exist_ok=True)
-    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    reject_reparse_point(lock_file)
+    flags = open_nofollow_flags(os.O_CREAT | os.O_RDWR)
     fd = os.open(lock_file, flags, 0o600)
     try:
-        os.fchmod(fd, 0o600)
+        secure_chmod_fd(fd, 0o600)
         return os.fdopen(fd, "a+", encoding="utf-8")
     except BaseException:
         os.close(fd)
@@ -401,11 +417,11 @@ def _is_lock_held(data_dir: Path) -> bool:
     try:
         with _open_lock_nofollow(lock_file) as fh:
             try:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquire_file_lock(fh, nonblocking=True)
             except BlockingIOError:
                 return True
             else:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                release_file_lock(fh)
                 return False
     except OSError:
         return False
@@ -597,13 +613,13 @@ def _install_cert_atomically(src_fullchain: Path, src_privkey: Path, certs_dir: 
     ctx.load_cert_chain(certfile=str(src_fullchain), keyfile=str(src_privkey))
 
     certs_dir.mkdir(parents=True, exist_ok=True)
-    os.chmod(certs_dir, 0o700)
+    secure_chmod_path(certs_dir, 0o700, is_dir=True)
     dest_key = certs_dir / "privkey.pem"
     dest_cert = certs_dir / "fullchain.pem"
     write_secure_file(dest_key, privkey_pem.rstrip() + "\n")
     write_secure_file(dest_cert, fullchain_pem.rstrip() + "\n")
-    os.chmod(dest_key, 0o600)
-    os.chmod(dest_cert, 0o644)
+    secure_chmod_path(dest_key, 0o600)
+    secure_chmod_path(dest_cert, 0o644)
 
 
 def _run_step(
@@ -626,6 +642,7 @@ def _run_step(
         encoding="utf-8",
         errors="replace",
         bufsize=1,
+        **subprocess_kwargs(),
     )
 
     timed_out = False
@@ -740,6 +757,8 @@ def _pick_acme_error_line(lines: deque[str]) -> str:
 
 
 def _build_acme_cmd(acme_sh: Path, acme_home_dir: Path, args: list[str]) -> list[str]:
+    if IS_WINDOWS:
+        raise ValueError("Automatic acme.sh certificate issuance is not supported on Windows")
     prefix = [str(acme_sh)] if os.access(acme_sh, os.X_OK) else ["/bin/sh", str(acme_sh)]
     return [
         *prefix,
@@ -759,6 +778,8 @@ def _prepare_job_params(
     ca: str | None,
     wildcard: bool | None,
 ) -> tuple[Path, str, str, dict[str, str], str, str, str, bool]:
+    if IS_WINDOWS:
+        raise ValueError("Automatic acme.sh certificate issuance is not supported on Windows")
     acme_sh = find_acme_sh()
     if acme_sh is None:
         raise ValueError("acme.sh is not installed; unable to issue certificates automatically")
@@ -803,7 +824,7 @@ def run_acme_certificate_job(
     acme_dir = data_dir / "acme"
     acme_dir.mkdir(parents=True, exist_ok=True)
     try:
-        os.chmod(acme_dir, 0o700)
+        secure_chmod_path(acme_dir, 0o700, is_dir=True)
     except OSError:
         pass
 
@@ -816,7 +837,7 @@ def run_acme_certificate_job(
     all_secrets: list[str] = []
     try:
         try:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            acquire_file_lock(fh, nonblocking=True)
             acquired = True
         except BlockingIOError as exc:
             raise AcmeJobBusyError("A certificate task is already running") from exc
@@ -1013,7 +1034,7 @@ def run_acme_certificate_job(
                 _active_data_dirs.discard(data_key)
         if acquired:
             try:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                release_file_lock(fh)
             except OSError:
                 pass
         fh.close()
@@ -1039,11 +1060,11 @@ def start_acme_job_async(
             try:
                 with _open_lock_nofollow(lock_file) as fh:
                     try:
-                        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        acquire_file_lock(fh, nonblocking=True)
                     except BlockingIOError as exc:
                         raise AcmeJobBusyError("A certificate task is already running") from exc
                     else:
-                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                        release_file_lock(fh)
             except OSError:
                 pass
 

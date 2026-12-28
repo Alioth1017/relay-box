@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import sqlite3
 import threading
@@ -11,6 +10,8 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from app.platform_compat import secure_chmod_path
 
 METRICS_DB_FILENAME = "metrics.db"
 SAMPLE_RETENTION_SECONDS = 24 * 3600
@@ -96,7 +97,7 @@ def _chmod_db_sidecars(db_path: Path) -> None:
         p = db_path if not suffix else db_path.with_name(db_path.name + suffix)
         if p.is_file():
             try:
-                os.chmod(p, 0o600)
+                secure_chmod_path(p, 0o600)
             except OSError:
                 pass
 

@@ -456,6 +456,23 @@ function renderRegions() {
   populateTunOutboundOptions($("#g-tun-outbound")?.value || state.settings?.tun_outbound || "auto");
 }
 
+function isLoopbackDomain(domain) {
+  const val = String(domain || "").trim().toLowerCase();
+  return val === "127.0.0.1" || val === "localhost";
+}
+
+function allowsLoopbackDomain(settings = state.settings) {
+  if (!settings) return false;
+  if (settings.desktop_client_mode === true) return true;
+  return !(
+    settings.public_vless_enabled !== false ||
+    Boolean(settings.public_hy2_enabled) ||
+    Boolean(settings.public_ws_enabled) ||
+    Boolean(settings.public_anytls_enabled) ||
+    Boolean(settings.public_tuic_enabled)
+  );
+}
+
 function populateGlobalForm() {
   const s = state.settings;
   if (!s) return;
@@ -464,7 +481,11 @@ function populateGlobalForm() {
   setupHostPanel.hidden = !state.setupMode;
   if (state.setupMode && domainVal === "relay.example.com") {
     const host = String(location.hostname || "").trim();
-    domainVal = !isPlaceholderOrLoopback(host) ? host : "";
+    if (allowsLoopbackDomain(s)) {
+      domainVal = isLoopbackDomain(host) || !isPlaceholderOrLoopback(host) ? host : "127.0.0.1";
+    } else {
+      domainVal = !isPlaceholderOrLoopback(host) ? host : "";
+    }
   }
   $("#g-domain").value = domainVal;
   $("#setup-domain").value = domainVal;
@@ -1695,7 +1716,9 @@ function bindRegionsAndGlobalEvents() {
     if (!state.settings) return;
     if (state.setupMode) {
       const setupDomain = $("#setup-domain").value.trim();
-      if (!setupDomain || setupDomain.toLowerCase() === "relay.example.com") {
+      const allowLoopback = allowsLoopbackDomain(state.settings);
+      const isAllowedLoopback = allowLoopback && isLoopbackDomain(setupDomain);
+      if (!isAllowedLoopback && (!setupDomain || setupDomain.toLowerCase() === "relay.example.com")) {
         const errBox = $("#regions-save-error");
         errBox.textContent = t("regions.setup_host_required");
         errBox.hidden = false;

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import signal
 import uuid
 from typing import Any
 
@@ -694,7 +693,7 @@ class BackupRoutesMixin(_RouteMixinBase):
             )
             if bool(admin_https_active) != bool(was_tls_active):
                 self.close_connection = True
-            reloaded = self._srv()._signal_supervisor(signal.SIGUSR2)
+            reloaded = self._srv()._signal_supervisor("full_reload")
             self._send_json(
                 200,
                 {
