@@ -124,6 +124,9 @@ pub struct RemoteNodeConfig {
     pub url: String,
     #[serde(default)]
     pub pinned_spki_sha256: Option<String>,
+    /// Non-secret metadata indicating whether a credential was saved in the OS keychain.
+    #[serde(default)]
+    pub has_saved_credential: bool,
 }
 
 /// Persisted desktop UI preferences.
@@ -511,6 +514,7 @@ mod tests {
                 name: "Tokyo VPS".to_string(),
                 url: "https://tokyo.example.com:20890".to_string(),
                 pinned_spki_sha256: Some("a".repeat(64)),
+                has_saved_credential: false,
             }],
             prefs: DesktopPrefs {
                 theme: "dark".to_string(),

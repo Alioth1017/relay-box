@@ -44,6 +44,7 @@ const previewState = {
       name: "Tokyo VPS",
       url: "https://tokyo.example.com:20890",
       pinned_spki_sha256: "9b2f7c1e4a6d8e02f3a1c5b7d9e0f2a4c6b8d0e2f4a6c8e0b2d4f6a8c0e2b4d6",
+      has_saved_credential: true,
       connected: false,
       status: null
     },
@@ -52,6 +53,7 @@ const previewState = {
       name: "Frankfurt Edge",
       url: "https://fra.example.com:20890",
       pinned_spki_sha256: "",
+      has_saved_credential: false,
       connected: true,
       status: {
         running: true,
@@ -72,8 +74,11 @@ const state = {
   selectedId: "local",
   theme: "auto",
   lang: "en",
+  autostartEnabled: false,
   busyLocal: false,
   busyHelper: false,
+  busyUpdater: false,
+  updaterResult: null,
   logsOpen: false,
   logs: [],
   doctorByNode: new Map(),
@@ -265,15 +270,52 @@ function previewInvoke(cmd, args) {
       const target = previewState.nodes.find((n) => n.id === args.nodeId);
       if (target) {
         target.connected = true;
+        if (args.rememberInKeychain) target.has_saved_credential = true;
         target.status = {
           running: true,
           regions_count: 4,
-          version: "2.2.0",
+          version: "3.0.0",
           cert_expires: "2027-12-28"
         };
       }
+      return { ok: true, node: target ? structuredClone(target) : null, keychain_error: null };
+    }
+    case "node_unlock_from_keychain": {
+      const target = previewState.nodes.find((n) => n.id === args.nodeId);
+      if (!target || !target.has_saved_credential) {
+        throw new Error("No saved password found in OS Keychain for this node.");
+      }
+      target.connected = true;
+      target.status = {
+        running: true,
+        regions_count: 4,
+        version: "3.0.0",
+        cert_expires: "2027-12-28"
+      };
+      return { ok: true, node: structuredClone(target) };
+    }
+    case "node_forget_keychain": {
+      const target = previewState.nodes.find((n) => n.id === args.nodeId);
+      if (target) target.has_saved_credential = false;
       return { ok: true, node: target ? structuredClone(target) : null };
     }
+    case "get_autostart":
+      return Boolean(previewState.prefs.autostart);
+    case "set_autostart":
+      previewState.prefs.autostart = Boolean(args.enabled);
+      return Boolean(previewState.prefs.autostart);
+    case "updater_check":
+      return {
+        configured: false,
+        current_version: "3.0.0",
+        latest_version: "3.0.0",
+        update_available: false,
+        release_notes: null,
+        download_url: null,
+        message: "You are up to date (v3.0.0)."
+      };
+    case "updater_install":
+      throw new Error("In-app auto-install requires a signed release build with RELAY_UPDATER_PUBKEY; please download the update from GitHub Releases.");
     case "node_refresh": {
       const target = previewState.nodes.find((n) => n.id === args.nodeId);
       return target ? structuredClone(target) : null;
@@ -687,6 +729,12 @@ function renderRemoteView(node) {
   $("btn-remote-import").disabled = locked;
   $("btn-remote-refresh").disabled = locked;
 
+  const hasSaved = Boolean(node.has_saved_credential);
+  const kcUnlockBtn = $("btn-remote-keychain-unlock");
+  const kcForgetBtn = $("btn-remote-keychain-forget");
+  if (kcUnlockBtn) kcUnlockBtn.hidden = !hasSaved;
+  if (kcForgetBtn) kcForgetBtn.hidden = !hasSaved;
+
   if (!locked) {
     const st = node.status || {};
     $("remote-kpi-status").textContent = st.running === false ? tr("status.offline") : tr("status.online");
@@ -745,6 +793,7 @@ function render() {
   }
 
   renderRail();
+  renderNativeControls();
 
   const showLocal = state.selectedId === "local";
   $("view-local").hidden = !showLocal;
@@ -1025,15 +1074,111 @@ async function onAddNodeSubmit(ev) {
   }
 }
 
+function renderNativeControls() {
+  const autoBtn = $("toggle-autostart");
+  if (autoBtn) {
+    autoBtn.setAttribute("aria-checked", String(Boolean(state.autostartEnabled)));
+  }
+  const checkBtn = $("btn-check-updates");
+  const installBtn = $("btn-install-update");
+  const statusEl = $("updater-status");
+  if (checkBtn) {
+    checkBtn.disabled = state.busyUpdater;
+    checkBtn.textContent = state.busyUpdater ? tr("nav.checking_updates") : tr("nav.check_updates");
+  }
+  const res = state.updaterResult;
+  if (installBtn) {
+    const canInstall = Boolean(res?.configured && res?.update_available);
+    installBtn.hidden = !canInstall;
+    installBtn.disabled = state.busyUpdater;
+  }
+  if (statusEl) {
+    if (res && res.message) {
+      statusEl.textContent = res.message;
+      statusEl.className = "rail-update-status";
+      if (res.error) statusEl.classList.add("is-danger");
+      else if (res.update_available) statusEl.classList.add("is-warn");
+      else statusEl.classList.add("is-ok");
+      statusEl.hidden = false;
+    } else {
+      statusEl.hidden = true;
+    }
+  }
+}
+
+async function refreshAutostart() {
+  try {
+    const enabled = await ipcCall("get_autostart");
+    state.autostartEnabled = Boolean(enabled);
+    renderNativeControls();
+  } catch {
+    // non-fatal on unsupported platforms
+  }
+}
+
+async function onToggleAutostart() {
+  const next = !state.autostartEnabled;
+  try {
+    const actual = await ipcCall("set_autostart", { enabled: next });
+    state.autostartEnabled = Boolean(actual);
+    renderNativeControls();
+    showToast(state.autostartEnabled ? tr("toast.autostart_on") : tr("toast.autostart_off"), "ok");
+  } catch (err) {
+    showToast(tr("toast.error_prefix", { msg: extractErrorMessage(err) }), "danger");
+  }
+}
+
+async function onCheckUpdates() {
+  if (state.busyUpdater) return;
+  state.busyUpdater = true;
+  renderNativeControls();
+  try {
+    const res = await ipcCall("updater_check");
+    state.updaterResult = res || null;
+  } catch (err) {
+    state.updaterResult = { message: extractErrorMessage(err), error: true, update_available: false, configured: false };
+  } finally {
+    state.busyUpdater = false;
+    renderNativeControls();
+  }
+}
+
+async function onInstallUpdate() {
+  if (state.busyUpdater) return;
+  const installBtn = $("btn-install-update");
+  state.busyUpdater = true;
+  if (installBtn) {
+    installBtn.disabled = true;
+    installBtn.textContent = tr("nav.installing_update");
+  }
+  try {
+    await ipcCall("updater_install");
+    showToast(tr("toast.update_installed"), "ok");
+    state.updaterResult = {
+      configured: true,
+      update_available: false,
+      message: tr("toast.update_installed")
+    };
+  } catch (err) {
+    showToast(tr("toast.error_prefix", { msg: extractErrorMessage(err) }), "danger");
+  } finally {
+    state.busyUpdater = false;
+    if (installBtn) installBtn.textContent = tr("nav.install_update");
+    renderNativeControls();
+  }
+}
+
 async function onRemoteUnlockSubmit(ev) {
   ev.preventDefault();
   const node = getSelectedNode();
   if (!node) return;
   const pwInput = $("remote-password");
   const totpInput = $("remote-totp");
+  const rememberInput = $("remote-remember-keychain");
   const errEl = $("remote-unlock-error");
   const password = pwInput.value;
   const totpCode = totpInput.value.trim();
+  const rememberInKeychain = Boolean(rememberInput?.checked);
   errEl.hidden = true;
 
   if (!password) {
@@ -1047,9 +1192,18 @@ async function onRemoteUnlockSubmit(ev) {
   btn.disabled = true;
   btn.textContent = tr("remote.unlocking");
   try {
-    await ipcCall("node_login", { nodeId: node.id, password, totpCode });
+    const res = await ipcCall("node_login", {
+      nodeId: node.id,
+      password,
+      totpCode,
+      rememberInKeychain
+    });
     await refreshState();
-    showToast(tr("toast.node_unlocked", { name: node.name }), "ok");
+    if (res?.keychain_error) {
+      showToast(tr("toast.keychain_warning", { msg: res.keychain_error }), "warn");
+    } else {
+      showToast(tr("toast.node_unlocked", { name: node.name }), "ok");
+    }
   } catch (err) {
     errEl.textContent = extractErrorMessage(err);
     errEl.hidden = false;
@@ -1057,10 +1211,54 @@ async function onRemoteUnlockSubmit(ev) {
     // Password is never retained in JS memory or DOM after submission
     pwInput.value = "";
     totpInput.value = "";
+    if (rememberInput) rememberInput.checked = false;
     pwInput.type = "password";
     $("btn-remote-pw-toggle").textContent = tr("remote.pw_show");
     btn.disabled = false;
     btn.textContent = tr("remote.unlock_btn");
+  }
+}
+
+async function onRemoteKeychainUnlock() {
+  const node = getSelectedNode();
+  if (!node) return;
+  const totpInput = $("remote-totp");
+  const errEl = $("remote-unlock-error");
+  const btn = $("btn-remote-keychain-unlock");
+  errEl.hidden = true;
+  btn.disabled = true;
+  btn.textContent = tr("remote.unlocking");
+  try {
+    await ipcCall("node_unlock_from_keychain", {
+      nodeId: node.id,
+      totpCode: totpInput.value.trim()
+    });
+    totpInput.value = "";
+    await refreshState();
+    showToast(tr("toast.node_unlocked", { name: node.name }), "ok");
+  } catch (err) {
+    errEl.textContent = extractErrorMessage(err);
+    errEl.hidden = false;
+    await refreshState();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = tr("remote.unlock_keychain");
+  }
+}
+
+async function onRemoteKeychainForget() {
+  const node = getSelectedNode();
+  if (!node) return;
+  const btn = $("btn-remote-keychain-forget");
+  btn.disabled = true;
+  try {
+    await ipcCall("node_forget_keychain", { nodeId: node.id });
+    await refreshState();
+    showToast(tr("toast.keychain_forgotten"), "ok");
+  } catch (err) {
+    showToast(tr("toast.error_prefix", { msg: extractErrorMessage(err) }), "danger");
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -1150,6 +1348,9 @@ function bindEvents() {
   });
 
   $("btn-open-add-node").addEventListener("click", openAddNodeDialog);
+  $("toggle-autostart")?.addEventListener("click", onToggleAutostart);
+  $("btn-check-updates")?.addEventListener("click", onCheckUpdates);
+  $("btn-install-update")?.addEventListener("click", onInstallUpdate);
 
   document.querySelectorAll("[data-set-theme]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1202,6 +1403,8 @@ function bindEvents() {
   });
   $("btn-remote-remove").addEventListener("click", openRemoveDialog);
   $("remote-unlock-form").addEventListener("submit", onRemoteUnlockSubmit);
+  $("btn-remote-keychain-unlock")?.addEventListener("click", onRemoteKeychainUnlock);
+  $("btn-remote-keychain-forget")?.addEventListener("click", onRemoteKeychainForget);
   $("btn-remote-pw-toggle").addEventListener("click", () => {
     const pw = $("remote-password");
     const isHidden = pw.type === "password";
@@ -1260,6 +1463,7 @@ async function init() {
   applyLang(savedLang || "en");
 
   await refreshState();
+  await refreshAutostart();
 
   const prefs = state.data?.prefs;
   if (prefs) {
@@ -1272,6 +1476,14 @@ async function init() {
       await tauriListen("local-log", (event) => {
         const line = event?.payload?.line;
         if (typeof line === "string") appendLogLine(line);
+      });
+      await tauriListen("state-changed", (event) => {
+        if (event?.payload && typeof event.payload === "object" && state.data) {
+          state.data.local = event.payload;
+          render();
+        } else {
+          refreshState();
+        }
       });
     } catch {
       // event listener unavailable

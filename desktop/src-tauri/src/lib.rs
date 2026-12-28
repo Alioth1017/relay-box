@@ -1,19 +1,24 @@
 pub mod commands;
 pub mod config;
 pub mod core_manager;
+pub mod keychain;
 pub mod remote;
 pub mod supervisor;
+pub mod tray;
+pub mod updater;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use relay_box_sysproxy::SysProxyGuard;
-use tauri::{Manager, RunEvent};
+use tauri::{Emitter, Manager, RunEvent, WindowEvent};
+use tauri_plugin_autostart::MacosLauncher;
 use tokio::sync::Mutex;
 
 use crate::commands::{AppState, LocalUiState};
 use crate::config::{load_config, DesktopPaths};
 use crate::core_manager::CoreManager;
+use crate::keychain::OsKeychainStore;
 use crate::remote::RemoteManager;
 use crate::supervisor::SupervisorManager;
 
@@ -48,7 +53,25 @@ pub fn run() {
     ))
     .expect("start local core control server");
 
-    let app = tauri::Builder::default()
+    // Register single-instance FIRST so duplicate launches focus the existing window.
+    let mut builder = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            None,
+        ));
+
+    if updater::is_updater_configured() {
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+
+    let app = builder
         .setup(move |app| {
             let resource_dir = app.path().resource_dir().ok();
             core.set_app_handle(app.handle().clone());
@@ -66,20 +89,48 @@ pub fn run() {
                 supervisor: Arc::clone(&supervisor),
                 remote: RemoteManager::new(),
                 sysproxy: Arc::clone(&sysproxy),
+                keychain: Arc::new(OsKeychainStore::new()),
                 ui: Mutex::new(LocalUiState::default()),
+                quitting: AtomicBool::new(false),
+                shutdown_done: AtomicBool::new(false),
             });
+
+            app.manage(Arc::clone(&state));
+
+            if let Err(err) = tray::setup_tray(app.handle(), Arc::clone(&state)) {
+                eprintln!("[relay-box] warning: system tray setup failed: {err}");
+            }
 
             // Start the local Python supervisor in the background so UI renders instantly.
             let sup_boot = Arc::clone(&supervisor);
             let core_boot = core.clone();
+            let state_boot = Arc::clone(&state);
+            let app_boot = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 if let Err(err) = sup_boot.start().await {
                     core_boot.push_log(&format!("[desktop] supervisor startup failed: {err}"));
                 }
+                let view = state_boot.build_local_view().await;
+                tray::sync_tray(&app_boot, &view);
+                let _ = app_boot.emit("state-changed", &view);
             });
 
-            app.manage(state);
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let quitting = window
+                    .app_handle()
+                    .try_state::<Arc<AppState>>()
+                    .is_some_and(|st| st.is_quitting());
+                if !quitting {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::desktop_get_state,
@@ -98,11 +149,17 @@ pub fn run() {
             commands::node_add,
             commands::node_remove,
             commands::node_login,
+            commands::node_unlock_from_keychain,
+            commands::node_forget_keychain,
             commands::node_refresh,
             commands::node_sync,
             commands::node_doctor,
             commands::node_import_sub_to_local,
             commands::save_prefs,
+            commands::get_autostart,
+            commands::set_autostart,
+            commands::updater_check,
+            commands::updater_install,
         ])
         .build(tauri::generate_context!())
         .expect("error while building relay-box desktop application");
@@ -112,6 +169,7 @@ pub fn run() {
             if !shutdown_flag_evt.swap(true, Ordering::SeqCst) =>
         {
             if let Some(state) = app_handle.try_state::<Arc<AppState>>() {
+                state.set_quitting(true);
                 let st = Arc::clone(state.inner());
                 tauri::async_runtime::block_on(async move {
                     st.graceful_shutdown().await;

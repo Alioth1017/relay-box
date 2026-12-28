@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,7 +8,7 @@ use relay_box_sysproxy::{default_bypass_list, SysProxyGuard, SystemProxyConfig};
 use reqwest::redirect::Policy;
 use serde::Serialize;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::Mutex;
 use url::Url;
 use uuid::Uuid;
@@ -18,8 +19,10 @@ use crate::config::{
     DesktopPrefs, RemoteNodeConfig,
 };
 use crate::core_manager::CoreManager;
+use crate::keychain::SecretStore;
 use crate::remote::{probe_remote_cert, CertProbeResult, RemoteManager, RemoteNodeStatus};
 use crate::supervisor::{extract_session_cookie, SupervisorManager};
+use crate::updater::{check_for_updates, install_update, UpdaterCheckResult};
 
 pub struct AppState {
     pub paths: DesktopPaths,
@@ -28,7 +31,10 @@ pub struct AppState {
     pub supervisor: Arc<SupervisorManager>,
     pub remote: RemoteManager,
     pub sysproxy: Arc<SysProxyGuard>,
+    pub keychain: Arc<dyn SecretStore>,
     pub ui: Mutex<LocalUiState>,
+    pub quitting: AtomicBool,
+    pub shutdown_done: AtomicBool,
 }
 
 #[derive(Debug, Clone)]
@@ -86,6 +92,7 @@ pub struct RemoteNodeView {
     pub name: String,
     pub url: String,
     pub pinned_spki_sha256: String,
+    pub has_saved_credential: bool,
     pub connected: bool,
     pub status: Option<RemoteNodeStatus>,
 }
@@ -211,6 +218,7 @@ impl AppState {
             name: node.name.clone(),
             url: node.url.clone(),
             pinned_spki_sha256: node.pinned_spki_sha256.clone().unwrap_or_default(),
+            has_saved_credential: node.has_saved_credential,
             connected,
             status,
         }
@@ -225,7 +233,35 @@ impl AppState {
             .ok_or_else(|| format!("remote node not found: {node_id}"))
     }
 
+    pub async fn set_node_saved_credential(
+        &self,
+        node_id: &str,
+        saved: bool,
+    ) -> Result<RemoteNodeConfig, String> {
+        let mut cfg = self.config.lock().await;
+        let node = cfg
+            .nodes
+            .iter_mut()
+            .find(|n| n.id == node_id)
+            .ok_or_else(|| format!("remote node not found: {node_id}"))?;
+        node.has_saved_credential = saved;
+        let updated = node.clone();
+        save_config(&self.paths.nodes_file, &cfg).map_err(|e| e.to_string())?;
+        Ok(updated)
+    }
+
+    pub fn is_quitting(&self) -> bool {
+        self.quitting.load(Ordering::SeqCst)
+    }
+
+    pub fn set_quitting(&self, value: bool) {
+        self.quitting.store(value, Ordering::SeqCst);
+    }
+
     pub async fn graceful_shutdown(&self) {
+        if self.shutdown_done.swap(true, Ordering::SeqCst) {
+            return;
+        }
         let _ = self.sysproxy.disable();
         {
             let mut ui = self.ui.lock().await;
@@ -234,6 +270,11 @@ impl AppState {
         self.supervisor.shutdown().await;
         self.core.shutdown().await;
     }
+}
+
+fn emit_local_state(app: &AppHandle, view: &LocalStateView) {
+    crate::tray::sync_tray(app, view);
+    let _ = app.emit("state-changed", view);
 }
 
 fn sanitize_window_label(node_id: &str) -> String {
@@ -290,11 +331,15 @@ pub async fn desktop_get_state(
 
 #[tauri::command]
 pub async fn local_quick_connect(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     sub_url: String,
 ) -> Result<LocalStateView, String> {
     match run_quick_connect(&state, &sub_url).await {
-        Ok(view) => Ok(view),
+        Ok(view) => {
+            emit_local_state(&app, &view);
+            Ok(view)
+        }
         Err(err) => {
             state.ui.lock().await.last_error = err.clone();
             Err(err)
@@ -302,9 +347,8 @@ pub async fn local_quick_connect(
     }
 }
 
-#[tauri::command]
-pub async fn local_set_connected(
-    state: State<'_, Arc<AppState>>,
+pub async fn set_local_connected(
+    state: &AppState,
     connected: bool,
 ) -> Result<LocalStateView, String> {
     if connected {
@@ -335,10 +379,17 @@ pub async fn local_set_connected(
 }
 
 #[tauri::command]
-pub async fn local_switch_region(
+pub async fn local_set_connected(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
-    target: String,
+    connected: bool,
 ) -> Result<LocalStateView, String> {
+    let view = set_local_connected(&state, connected).await?;
+    emit_local_state(&app, &view);
+    Ok(view)
+}
+
+pub async fn switch_local_region(state: &AppState, target: &str) -> Result<LocalStateView, String> {
     let trimmed = target.trim();
     if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
         return Err("invalid region target".to_string());
@@ -351,9 +402,19 @@ pub async fn local_switch_region(
 }
 
 #[tauri::command]
-pub async fn local_set_routing_mode(
+pub async fn local_switch_region(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
-    mode: String,
+    target: String,
+) -> Result<LocalStateView, String> {
+    let view = switch_local_region(&state, &target).await?;
+    emit_local_state(&app, &view);
+    Ok(view)
+}
+
+pub async fn set_local_routing_mode(
+    state: &AppState,
+    mode: &str,
 ) -> Result<LocalStateView, String> {
     let trimmed = mode.trim();
     if !matches!(trimmed, "rule" | "global" | "direct") {
@@ -367,8 +428,18 @@ pub async fn local_set_routing_mode(
 }
 
 #[tauri::command]
-pub async fn local_set_system_proxy(
+pub async fn local_set_routing_mode(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
+    mode: String,
+) -> Result<LocalStateView, String> {
+    let view = set_local_routing_mode(&state, &mode).await?;
+    emit_local_state(&app, &view);
+    Ok(view)
+}
+
+pub async fn set_local_system_proxy(
+    state: &AppState,
     enabled: bool,
 ) -> Result<LocalStateView, String> {
     if enabled {
@@ -392,6 +463,17 @@ pub async fn local_set_system_proxy(
     }
     state.ui.lock().await.system_proxy_enabled = enabled;
     Ok(state.build_local_view().await)
+}
+
+#[tauri::command]
+pub async fn local_set_system_proxy(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    enabled: bool,
+) -> Result<LocalStateView, String> {
+    let view = set_local_system_proxy(&state, enabled).await?;
+    emit_local_state(&app, &view);
+    Ok(view)
 }
 
 async fn update_tun_setting_via_admin(state: &AppState, enabled: bool) -> Result<(), String> {
@@ -728,11 +810,7 @@ pub async fn helper_uninstall(
     }
 }
 
-#[tauri::command]
-pub async fn local_set_tun(
-    state: State<'_, Arc<AppState>>,
-    enabled: bool,
-) -> Result<LocalStateView, String> {
+pub async fn set_local_tun(state: &AppState, enabled: bool) -> Result<LocalStateView, String> {
     if enabled {
         let caps = state.core.query_tun_capabilities().await;
         if !caps.capable {
@@ -746,9 +824,20 @@ pub async fn local_set_tun(
     if state.supervisor.is_setup_mode() {
         return Err("Please paste a subscription URL first".to_string());
     }
-    update_tun_setting_via_admin(&state, enabled).await?;
+    update_tun_setting_via_admin(state, enabled).await?;
     state.ui.lock().await.tun_enabled = enabled;
     Ok(state.build_local_view().await)
+}
+
+#[tauri::command]
+pub async fn local_set_tun(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    enabled: bool,
+) -> Result<LocalStateView, String> {
+    let view = set_local_tun(&state, enabled).await?;
+    emit_local_state(&app, &view);
+    Ok(view)
 }
 
 #[tauri::command]
@@ -761,11 +850,10 @@ pub async fn local_get_logs(
     Ok(json!({ "lines": out }))
 }
 
-#[tauri::command]
-pub async fn open_full_console(
-    app: AppHandle,
-    state: State<'_, Arc<AppState>>,
-    node_id: String,
+pub async fn open_console_window(
+    app: &AppHandle,
+    state: &AppState,
+    node_id: &str,
 ) -> Result<Value, String> {
     let (label, title, target_url) = if node_id == "local" {
         if !state.supervisor.is_running().await {
@@ -780,7 +868,7 @@ pub async fn open_full_console(
             url,
         )
     } else {
-        let node = state.find_node(&node_id).await?;
+        let node = state.find_node(node_id).await?;
         let url = validate_remote_url(&node.url).map_err(|e| e.to_string())?;
         let label = format!("console-remote-{}", sanitize_window_label(&node.id));
         let title = format!("relay-box Console — {}", node.name);
@@ -792,7 +880,7 @@ pub async fn open_full_console(
         let _ = existing.unminimize();
         let _ = existing.set_focus();
     } else {
-        WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(target_url))
+        WebviewWindowBuilder::new(app, &label, WebviewUrl::External(target_url))
             .title(title)
             .inner_size(1200.0, 780.0)
             .min_inner_size(900.0, 600.0)
@@ -801,6 +889,15 @@ pub async fn open_full_console(
     }
 
     Ok(json!({ "opened": true, "nodeId": node_id }))
+}
+
+#[tauri::command]
+pub async fn open_full_console(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    node_id: String,
+) -> Result<Value, String> {
+    open_console_window(&app, &state, &node_id).await
 }
 
 #[tauri::command]
@@ -829,6 +926,7 @@ pub async fn node_add(
         name: clean_name,
         url: clean_url,
         pinned_spki_sha256: clean_pin,
+        has_saved_credential: false,
     };
 
     {
@@ -854,6 +952,7 @@ pub async fn node_remove(
         }
         save_config(&state.paths.nodes_file, &cfg).map_err(|e| e.to_string())?;
     }
+    let _ = state.keychain.delete_secret(&node_id);
     state.remote.remove_node(&node_id).await;
     Ok(json!({ "removed": true }))
 }
@@ -864,17 +963,104 @@ pub async fn node_login(
     node_id: String,
     password: String,
     totp_code: Option<String>,
+    remember_in_keychain: Option<bool>,
 ) -> Result<Value, String> {
     if password.is_empty() {
         return Err("password must not be empty".to_string());
     }
-    let node = state.find_node(&node_id).await?;
+    let mut node = state.find_node(&node_id).await?;
     let _status = state
         .remote
         .login(&node, &password, totp_code.as_deref())
         .await?;
+
+    let mut keychain_error: Option<String> = None;
+    if remember_in_keychain.unwrap_or(false) {
+        match state.keychain.set_secret(&node_id, &password) {
+            Ok(()) => {
+                if let Ok(updated) = state.set_node_saved_credential(&node_id, true).await {
+                    node = updated;
+                }
+            }
+            Err(err) => {
+                keychain_error = Some(err);
+            }
+        }
+    }
+
+    let view = state.build_node_view(&node).await;
+    Ok(json!({
+        "ok": true,
+        "node": view,
+        "keychain_error": keychain_error,
+    }))
+}
+
+#[tauri::command]
+pub async fn node_unlock_from_keychain(
+    state: State<'_, Arc<AppState>>,
+    node_id: String,
+    totp_code: Option<String>,
+) -> Result<Value, String> {
+    let node = state.find_node(&node_id).await?;
+    let secret = match state.keychain.get_secret(&node_id)? {
+        Some(s) => s,
+        None => {
+            let _ = state.set_node_saved_credential(&node_id, false).await;
+            return Err("No saved password found in OS Keychain for this node.".to_string());
+        }
+    };
+    let _status = state
+        .remote
+        .login(&node, &secret, totp_code.as_deref())
+        .await?;
     let view = state.build_node_view(&node).await;
     Ok(json!({ "ok": true, "node": view }))
+}
+
+#[tauri::command]
+pub async fn node_forget_keychain(
+    state: State<'_, Arc<AppState>>,
+    node_id: String,
+) -> Result<Value, String> {
+    let _ = state.find_node(&node_id).await?;
+    state.keychain.delete_secret(&node_id)?;
+    let updated = state.set_node_saved_credential(&node_id, false).await?;
+    let view = state.build_node_view(&updated).await;
+    Ok(json!({ "ok": true, "node": view }))
+}
+
+#[tauri::command]
+pub async fn get_autostart(app: AppHandle) -> Result<bool, String> {
+    use tauri_plugin_autostart::ManagerExt;
+    app.autolaunch()
+        .is_enabled()
+        .map_err(|e| format!("failed to query launch-at-login setting: {e}"))
+}
+
+#[tauri::command]
+pub async fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let mgr = app.autolaunch();
+    if enabled {
+        mgr.enable()
+            .map_err(|e| format!("failed to enable launch at login: {e}"))?;
+    } else {
+        mgr.disable()
+            .map_err(|e| format!("failed to disable launch at login: {e}"))?;
+    }
+    mgr.is_enabled()
+        .map_err(|e| format!("failed to verify launch-at-login setting: {e}"))
+}
+
+#[tauri::command]
+pub async fn updater_check(app: AppHandle) -> Result<UpdaterCheckResult, String> {
+    check_for_updates(&app).await
+}
+
+#[tauri::command]
+pub async fn updater_install(app: AppHandle) -> Result<(), String> {
+    install_update(&app).await
 }
 
 #[tauri::command]
@@ -905,12 +1091,14 @@ pub async fn node_doctor(
 
 #[tauri::command]
 pub async fn node_import_sub_to_local(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     node_id: String,
 ) -> Result<Value, String> {
     let node = state.find_node(&node_id).await?;
     let sub_url = state.remote.fetch_subscription_url(&node).await?;
-    run_quick_connect(&state, &sub_url).await?;
+    let view = run_quick_connect(&state, &sub_url).await?;
+    emit_local_state(&app, &view);
     Ok(json!({ "ok": true }))
 }
 

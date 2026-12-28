@@ -429,6 +429,68 @@ h3 {
   gap: 6px;
 }
 
+.rail-native-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+}
+
+.rail-control-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px;
+}
+
+.rail-control-label {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rail-update-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.rail-update-btn {
+  width: 100%;
+  justify-content: center;
+}
+
+.rail-update-status {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted);
+  padding: 5px 7px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--surface-2) 65%, transparent);
+  border: 1px solid var(--border);
+  word-break: break-word;
+}
+
+.rail-update-status.is-ok {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 35%, var(--border));
+}
+
+.rail-update-status.is-warn {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 38%, var(--border));
+}
+
+.rail-update-status.is-danger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 38%, var(--border));
+}
+
 /* Status Dots */
 .status-dot {
   width: 8px;
@@ -1047,6 +1109,21 @@ h3 {
   transform: translateX(19px);
 }
 
+.switch-sm .switch-track {
+  width: 34px;
+  height: 20px;
+  padding: 2px;
+}
+
+.switch-sm .switch-thumb {
+  width: 14px;
+  height: 14px;
+}
+
+.switch-sm[aria-checked="true"] .switch-thumb {
+  transform: translateX(14px);
+}
+
 /* Telemetry Strip */
 .metrics-strip {
   display: grid;
@@ -1199,7 +1276,16 @@ h3 {
 
 .unlock-actions {
   display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
   justify-content: flex-start;
+}
+
+.keychain-remember-row {
+  font-size: 12.5px;
+  color: var(--muted);
+  gap: 7px;
 }
 
 .doctor-list {

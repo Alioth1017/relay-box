@@ -68,6 +68,19 @@
       </div>
 
       <footer class="rail-footer">
+        <div class="rail-native-controls">
+          <div class="rail-control-row">
+            <span id="toggle-autostart-label" class="rail-control-label" data-i18n="nav.launch_at_login">Launch at Login</span>
+            <button type="button" id="toggle-autostart" class="switch switch-sm" role="switch" aria-checked="false" aria-labelledby="toggle-autostart-label">
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+            </button>
+          </div>
+          <div class="rail-update-row">
+            <button type="button" id="btn-check-updates" class="btn btn-secondary btn-sm rail-update-btn" data-i18n="nav.check_updates">Check Updates</button>
+            <button type="button" id="btn-install-update" class="btn btn-primary btn-sm rail-update-btn" hidden data-i18n="nav.install_update">Install Update</button>
+          </div>
+          <p id="updater-status" class="rail-update-status" role="status" hidden></p>
+        </div>
         <div class="segmented segmented-sm" role="group" data-i18n-aria-label="nav.theme_label" aria-label="Theme">
           <button type="button" class="seg-btn" data-set-theme="auto" data-i18n="theme.auto">Auto</button>
           <button type="button" class="seg-btn" data-set-theme="light" data-i18n="theme.light">Light</button>
@@ -326,9 +339,15 @@
                 placeholder="123456"
               >
             </div>
+            <label class="checkbox-inline keychain-remember-row">
+              <input type="checkbox" id="remote-remember-keychain">
+              <span data-i18n="remote.remember_keychain">Remember password in OS Keychain</span>
+            </label>
             <p id="remote-unlock-error" class="field-error" role="alert" hidden></p>
             <div class="unlock-actions">
               <button type="submit" id="btn-remote-unlock" class="btn btn-primary" data-i18n="remote.unlock_btn">Unlock Node</button>
+              <button type="button" id="btn-remote-keychain-unlock" class="btn btn-secondary" hidden data-i18n="remote.unlock_keychain">Unlock with Keychain</button>
+              <button type="button" id="btn-remote-keychain-forget" class="btn btn-danger-ghost btn-sm" hidden data-i18n="remote.forget_keychain">Forget Saved Password</button>
             </div>
           </form>
         </section>
