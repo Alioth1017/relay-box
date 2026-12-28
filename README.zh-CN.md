@@ -6,7 +6,7 @@
 
 <p align="center"><a href="README.md">English</a> | <strong>简体中文</strong> | <a href="https://alioth1017.github.io/relay-box/">项目主页</a> | <a href="CHANGELOG.md">更新日志</a></p>
 
-<p align="center">基于 <code>sing-box</code> 的多地区中转与订阅汇聚服务：内置多协议订阅并发解析、单端口 VLESS + Reality 与可选 Hysteria2 分流、静态落地出口链式代理、8 家 DNS-01 自动 HTTPS 证书、实时流量观测与订阅配额管控，以及独立 Web 配置控制台。支持 <strong>Docker 容器</strong>（GHCR 多架构预构建镜像 / 本地构建）与 <strong>跨平台裸金属</strong>（Linux <code>systemd</code> / macOS <code>launchd</code>）部署。</p>
+<p align="center">基于 <code>sing-box</code> 的多地区中转与 6 格式订阅汇聚网关：支持多协议公网入站（VLESS + Reality、Hysteria2 端口跳跃、WS、AnyTLS、TUIC）、WireGuard 与静态出口链式代理、8 家 DNS-01 自动 HTTPS、异步多机联邦、Telegram Bot 双向运维及独立 Web 控制台。支持 <strong>Docker</strong>（标准 / 非 root 只读加固 / Linux 透明网关 TUN）与 <strong>跨平台裸金属</strong>（Linux <code>systemd</code> / macOS <code>launchd</code>）部署。</p>
 
 <p align="center">
   <a href="https://github.com/Alioth1017/relay-box/actions/workflows/ci.yml"><img src="https://github.com/Alioth1017/relay-box/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
@@ -21,146 +21,111 @@
 
 ## 架构概览
 
-将任意一台联网主机（**Linux / macOS Intel `x86_64` / Apple Silicon `arm64` / NAS**）配置为可复用的代理中转网关：
+将任意联网主机（**Linux / macOS Intel `x86_64` / Apple Silicon `arm64` / NAS**）部署为无人值守的多地区代理中转网关，零 `docker.sock` 与外部数据库依赖：
 
 ```text
-[局域网客户端] ──(mixed HTTP/SOCKS5 + 账密认证)──▶ [relay-box :20810-2081N] ──▶ [上游订阅 (+ 可选静态落地 detour)]
-[公网客户端]   ──(VLESS+Reality / 可选 Hy2 UDP)──▶ [relay-box :20820 / :20821] ▶ [UUID/密码分流 + 私网防回环拦截]
-[客户端订阅]   ──(HTTPS + Token + UA 自适应)─────▶ [订阅服务  :20880]       ──▶ [v2rayN / Clash & Mihomo / sing-box + 用量头]
-[Web 配置后台] ──(独立端口 + 密码/CSRF 鉴权)─────▶ [管理界面  :20890]       ──▶ [回环 clash_api :20891 / 8 家 DNS 证书 / 告警]
+[局域网 / TUN]   ──(mixed 认证 / rb-tun0)─────────▶ [relay-box :20810-2081N / tun] ──▶ [上游地区 (+ WG / socks / http / uri 出口)]
+[公网客户端]     ──(Reality / Hy2+mport / WS /    ▶ [relay-box :20820-:20824]      ──▶ [独立凭据分流 + 公网 direct DNS 护栏]
+                    AnyTLS / TUIC v5)
+[订阅与联邦节点] ──(6 格式 / 访客页 / fed-status)──▶ [sub_server :20880]            ──▶ [v2rayN / Clash / sing-box / Surge / Loon / SR]
+[控制面]         ──(后台 / SSO / 2FA / Bot 运维)───▶ [admin UI :20890 | tg_bot]     ──▶ [127.0.0.1:20891 clash_api / ACME / WebDAV & S3]
 ```
 
 **典型场景**：
-- 家庭软路由 / NAS / Mac 作为统一出口网关，为局域网设备提供按地区分流的 HTTP/SOCKS5 代理，并支持针对 `auto` 流量的智能域名分流（`route_rules`）。
-- 拥有一台公网入口机，通过**单个 `20820` TCP 端口**（VLESS + Reality）—— 以及可选 **`20821` UDP 端口**（Hysteria2）—— 按独立凭据分发多地区节点，并支持设置到期时间与月度流量配额。
-- 在 Web 后台零手写 JSON 将上游节点链式转发至静态住宅/ISP `socks` / `http` 落地出口（`detour_exit`）。
-- 定时并发拉取上游订阅并汇聚成带 Token 保护的 HTTPS 订阅，按客户端 `User-Agent` 自动下发对应格式并在上游故障时自动回退本地缓存。
+- 家庭软路由 / NAS / Mac 作为统一出口网关，提供带账密认证的分地区 HTTP/SOCKS5 代理，并支持 Linux 透明网关（`docker-compose.tun.yml`）与精细域名分流（`route_rules` + `.srs` 规则集）。
+- 对外开放 VLESS + Reality（`20820/tcp`）及可选 Hysteria2（`20821/udp` 支持 `mport` 端口跳跃）、VLESS + WS（`20822/tcp`）、AnyTLS（`20823/tcp`）、TUIC v5（`20824/udp`），按订阅强隔离凭据、有效期与月度流量配额。
+- 零手写 JSON 将任意地区串联至静态 `socks`、`http`、`uri` 或 **WireGuard** 落地出口（支持浏览器纯前端一键粘贴 `.conf` 导入）。
+- 并发拉取上游订阅并可选聚合最多 16 台联邦节点，对外输出带 Token 保护、故障自动兜底的 6 格式 HTTPS 订阅。
 
 ---
 
 ## 核心特性
 
-- **开箱即用，零 `docker.sock` 与外部库依赖**：单容器内置 `sing-box v1.14.9`、`acme.sh v3.1.0`、`coreutils`、`PyYAML`、`segno`（SVG 二维码）与轻量 Python `supervisor`，支持 `linux/amd64` 与 `linux/arm64`；历史速率与订阅用量直接基于内置 `sqlite3` WAL（`data/metrics.db`）。
-- **并发拉取解析与容错缓存**：并发预取去重后的上游订阅 URL（上限 4 并发），支持每地区独立 `sub_url` 或共享 `default_sub_url` + 正则筛选与协议优先级排序；上游故障自动回退 `data/cache/<tag>.json`，仅在 `config.json` 发生实质变化时平滑重载 `sing-box`。
-- **8 家 DNS-01 自动 HTTPS 与零停机热重载**：内置 `acme.sh`（无需额外 `acme` sidecar），白名单支持 **阿里云 AliDNS**、**Cloudflare**、**腾讯云（TC3）**、**DNSPod**、**AWS Route53**、**华为云**、**GoDaddy**、**Namecheap**。支持一键签发（默认 **Let's Encrypt** / 可切 **ZeroSSL**、可选泛域名）、到期前 30 天自动续期、手动 PEM 上传，以及订阅端 / 管理端独立 HTTPS 开关。
-- **智能订阅、配额管控与强隔离分发（`v0.6`–`v0.7`）**：
-  - 依据客户端 `User-Agent` 自动返回 `v2rayN` Base64、Clash/Mihomo YAML 或 `sing-box` JSON（亦支持 `?format=` 显式指定），支持 `sub_rule_template`（`minimal` / `cn_direct`），并输出 `Profile-Title`、`Content-Disposition`、`ETag` 与 `Subscription-Userinfo`。
-  - 自定义下游订阅分配独立 VLESS UUID（及 Hysteria2 密码），支持设置 `expires_at` 到期时间与 `traffic_limit_gb` 月度配额；`supervisor` 自动暂停到期或超额订阅、吊销凭据并触发告警。
-- **实时观测与在线切换候选节点（`v0.7`）**：
-  - 仅绑定回环地址的 `experimental.clash_api`（`127.0.0.1:20891`，随机 64 位密钥存 `data/clash_api.json`）提供实时上下行速率、连接数、30 点 SVG 趋势图与延迟测速，永不直接暴露给浏览器。
-  - 每地区可配置 `top_n`（`1–5`）生成 `selector` 组，在仪表盘内免重启在线切换候选上游节点。
-- **进阶网络能力（`v0.8`–`v0.9`）**：
-  - **静态落地出口链式代理**：支持 `socks`、`http`、**`wireguard`**（`sing-box` `endpoints`）与单条 **`uri`** 出口节点（`exit_nodes`，自动阻止回环 / 未指定 / 链路本地 / 元数据地址），按地区通过 `detour_exit` 一键串联。
-  - **可选 Hysteria2 UDP 与 VLESS+WS（CDN 友好）入站**：支持 `UDP 20821`（Hysteria2）与 `VLESS + WS`（`20822` 独立 TLS 或 `127.0.0.1` 反代模式），接入多订阅隔离，并提供 SSRF 安全的 Reality SNI 自检按钮（`POST /api/probe/sni`）。
-  - **智能域名分流与原生 `.srs` 规则集（`route_rules`）**：内置 9 个 SagerNet `.srs` 预设（OpenAI、Anthropic、Gemini、Netflix、Disney+、YouTube、广告拦截、国内域名/IP），支持自定义 HTTPS `.srs`/`.json` 规则集与 `"block"`（`action: reject`）。
-  - **自动故障转移巡检（`v0.9`）**：经回环 `clash_api` 定时探活 `top_n > 1` 地区，连续失败后切到最快健康候选节点并保持稳定（不抖动回切），派发 `node_failover` 告警。
-- **可观测性、分享与公网级安全（`v0.10`–`v1.0`）**：
-  - **每日趋势、连接审计与操作审计日志**：90 天 `sub_daily_usage` 趋势图、活跃连接搜索与一键断开、有界 SSE 实时日志流（`GET /api/logs/stream`）以及自动脱敏的 500 条 SQLite 审计日志。
-  - **Prometheus `/metrics` 与访客订阅状态页**：默认关闭的 Bearer Token 鉴权 Prometheus 指标端点，以及零 JS 只读 `/portal/<token>` 自助状态页。
-  - **TOTP 2FA、加密异地备份与远端拉取恢复**：纯标准库 RFC 6238 两步验证（一次性恢复码 + `relay-cli reset-2fa`）、Encrypt-then-MAC（`AES-256-CBC` + `HMAC-SHA256`）定时推送至 WebDAV、S3 兼容（SigV4）或 Telegram，支持本地 `.enc.json` 上传解密与 `dry_run` 预览，并新增 **WebDAV / S3 远端加密备份浏览、拉取与恢复**（`GET /api/backup/sync/remote`、`POST /api/backup/sync/restore`，内置固定 IP SSRF 防护、禁重定向、安全 UTF-8 Expat XML 解析、`10 MiB` 上限，且强制显式输入解密口令）。
-  - **订阅级差异化路由、公网精准 DNS 防护与 IPv6 `/64` 归一化**：自定义订阅支持 `route_rule_ids`（继承全部 / 禁用智能规则 / 自定义子集），通过反转规则循环保持公网智能规则恒定 `<= 50` 条（`block` 规则自动覆盖全部入站用户防绕过）；命中 `direct` 的公网规则自动前置 `action: resolve` + 私网/链路本地/CGNAT 拦截（另提供可选开关 `public_resolve_private_block`）；每日流量趋势支持轻量 `sub_id` 筛选；`sub_ip_limit` 按 IPv6 `/64` 前缀归一化防隐私地址误报。
-  - **可信反代 SSO 鉴权与持久化会话吊销**：纯环境变量 Fail-Closed SSO（`ADMIN_TRUSTED_PROXIES`、`ADMIN_SSO_USER_HEADER`、`ADMIN_SSO_ALLOWED_USERS`，可选 `ADMIN_SSO_TRUST_PROTO`、`ADMIN_SSO_DISABLE_PASSWORD_LOGIN`）、Header 走私拦截、反代 HTTPS 统一判定（`Origin`、`Secure` Cookie、HSTS）、每次请求实时吊销、`POST /api/sso/login`，以及 `0600` 持久化吊销列表（`data/revoked_sessions.json`，上限 1024 条，溢出时轮换 `session_secret` 避免旧 Cookie 复活）。*安全提示*：`Cf-Access-Authenticated-User-Email` 仅可配合私网 `cloudflared` 隧道 IP 使用，切勿将 Cloudflare 公网回源 IP 段加入 `ADMIN_TRUSTED_PROXIES`。
-  - **轻量多机联邦聚合（异步只读 Hub）**：支持聚合最多 16 台 `relay-box` 节点输出独立 `data/federation/` 6 格式合并订阅，内置固定 IP SSRF 防护、禁重定向、防自我环路（`X-Relay-Box-Federation: 1`）、节点级清洗、单飞异步同步（`POST /api/federation/sync` 返回 `202`、落盘前复检防已删节点复活、`.fed_sync.lock`）、`clear_metrics_token`、`truncated` 截断警示徽章、`sub_server` 默认关闭的 Bearer 鉴权 `GET /fed-status`（兼容 `v1.2.0` `/metrics`）及仪表盘舰队状态卡。
-  - **可选非 root 只读加固部署（`docker-compose.hardened.yml`）**：独立 Compose 文件启用 `10001:10001`、`read_only: true`、`cap_drop: [ALL]`、`no-new-privileges:true` 与 `tmpfs /tmp`（默认 `Dockerfile` 保持 root，确保现有 `0:0` `./data` 目录零破坏升级）。
-  - **可选 Linux 透明网关 / 旁路由模式（`docker-compose.tun.yml`）**：独立的 Linux 专用 Compose 文件（`network_mode: host`、`cap_drop: [ALL]`、`cap_add: [NET_ADMIN]`、`/dev/net/tun`、强制绑定 `ADMIN_HOST`，不含 `ports:`/`sysctls:`），配备 3 重环境门禁、强制 `dns_mode="custom"` 及仅限 `in-tun` 的 `hijack-dns`（不支持 macOS/Windows Docker Desktop）。
-  - **Telegram Bot 双向运维（未发布 `v2.2.0` 特性）**：运行于 `supervisor` 的默认关闭私聊运维 Bot（`/status`、`/doctor`、`/usage`、`/sync`、`/help`），支持可选独立 `bot_ops_token`（避免多节点联邦 `409 Conflict`）、纯数字 ID 白名单、`0600` 偏移持久化（`data/cache/tg_bot_offset.json`）、冷却/限流与纯文本零密钥输出。
-  - **结构化客户端分流、Hy2 端口跳跃与 WG `.conf` 导入（`v2.2.0` 未发布）**：支持最多 100 条结构化 `sub_custom_rules`（`domain`/`domain_suffix`/`domain_keyword`/`ip_cidr` × `proxy`/`direct`/`reject`），统一编译至 Clash、`sing-box`、Surge 与 Loon；支持单连续区间 Hysteria2 端口跳跃（`mport`）及只读 IPv4+IPv6 防火墙模板（*切勿在 Docker Compose 映射万级 UDP 端口段；bridge 模式注意 `userland-proxy: false`*）；纯前端解析导入 WireGuard `.conf`（`app/web/js/wg_import.mjs`）；首页原地升级分层实时 SVG 拓扑图；CI 新增锁定版本 Playwright 无头浏览器回归门禁（`tests/ui_smoke.py`）。
-  - **一键安装与生态模板**：提供 [`scripts/install.sh`](scripts/install.sh)（`--mode docker|baremetal`）与 [`deploy/`](deploy/README.md) 下的 **1Panel**、**CasaOS**、**群晖**、**Unraid** 部署模板。
-- **SSRF 防护 Webhook 告警（`v0.6`）**：支持 **Telegram**、**Bark**、**飞书**、**企业微信**、**钉钉** 与自定义 Bearer **Webhook**，具备事件开关、冷却防抖、默认强制 HTTPS、禁重定向以及私网 / 元数据 / CGNAT IP 拦截。
-- **默认收口的安全边界**：管理后台独立端口默认仅绑定 `127.0.0.1:20890`；密码登录 + `HttpOnly; SameSite=Strict` 会话 + CSRF 校验 + 渐进式防暴力破解锁定、公网入站拒绝私网 / 链路本地 / CGNAT IP、`cap_drop: ALL`、`no-new-privileges: true` 及日志敏感信息自动脱敏。Reality 私钥与 `clash_api` 密钥永不下发前端。
+### 多协议中转、链式出口与智能路由
+- **单容器开箱即用**：内置 `sing-box v1.14.9`、`acme.sh v3.1.0`、`PyYAML`、`segno` 与轻量 Python `supervisor`，观测/配额/审计直接基于内置 `sqlite3` WAL。
+- **5 类公网入站 + Linux TUN**：VLESS + Reality + Vision（`20820/tcp`）、可选 **Hysteria2**（`20821/udp`，支持**单连续区间 `mport` 端口跳跃**与只读 IPv4+IPv6 `iptables`/`ip6tables`/`nftables` 模板）、**VLESS + WS**（`20822/tcp` 独立 TLS 或反代）、**AnyTLS**（`20823/tcp`）、**TUIC v5**（`20824/udp`）与可选 Linux `rb-tun0` 透明网关。
+- **静态落地出口与 WireGuard `.conf` 导入**：支持 `socks`、`http`、`uri` 与 **`wireguard`** 出口（`exit_nodes`，自动规范化 CIDR 并做 DNS SSRF 防护）；前端独立模块 `app/web/js/wg_import.mjs` 纯本地解析 `.conf`（私钥不经导入接口，自动剥离并警告 `PreUp`/`PostUp`/`PreDown`/`PostDown` 钩子）。
+- **精细化服务端与客户端双层分流**：
+  - 服务端 `route_rules` 内置 9 个 SagerNet 二进制 `.srs` 预设（OpenAI、Anthropic、Gemini、Netflix、Disney+、YouTube、广告拦截、CN），支持自定义 HTTPS `.srs`/`.json` 与 `"block"`（`action: reject`）。
+  - 订阅级 `route_rule_ids`（继承全部 / 不使用 / 自定义子集）采用反转规则循环保持公网智能规则 `<= 50` 条，`block` 自动覆盖全部入站用户防止切地区绕过。
+  - 公网命中 `direct` 的规则自动前置 `action: "resolve"` 与私网/链路本地/CGNAT/NAT64 拦截（另提供可选全局 `public_resolve_private_block`）。
+  - 结构化 **`sub_custom_rules`**（上限 100 条，`domain`/`domain_suffix`/`domain_keyword`/`ip_cidr` × `proxy`/`direct`/`reject`）统一编译至 Clash、`sing-box` 1.14、Surge 与 Loon，严禁 `domain_regex`、`/0` 与 INI/YAML 节逃逸。
+- **并发容错与自动故障转移**：4 并发预取并缓存 `data/cache/<tag>.json`；`top_n`（`1–5`）支持免重启在线切换候选节点、防抖动故障转移巡检及持久化 `from_remark`/`to_remark` 切换历史。
+
+### 6 格式订阅枢纽、配额管控与异步联邦
+- **6 格式自适应导出**：按 `User-Agent` 或 `?format=` 输出 **v2rayN** Base64、**Clash / Mihomo** YAML、**`sing-box` 1.14** JSON、**Surge 5+**、**Loon**、**Shadowrocket**，附带 `Profile-Title`、`Content-Disposition`、`ETag`、`Subscription-Userinfo` 与 SVG 二维码。
+- **Hy2 端口跳跃语法精确对齐**：自动输出 URI `?mport=start-end`、Clash 加引号 `ports` + 整数 `hop-interval`、Surge 5+ `port-hopping` 与 **`sing-box` 1.14 冒号 `server_ports: ["start:end"]` + `"Ns"`**（已通过真实 `sing-box check`）；Loon 暂保主端口导出确保兼容。
+- **强隔离配额与 IPv6 `/64` 归一化**：自定义订阅分配独立 VLESS UUID / 密码、到期时间与月度流量配额；`max_online_ips` 按 IPv6 `/64` 前缀归一化，避免隐私地址轮换误报。
+- **访客自助页**：默认关闭的零 JS 只读 `/portal/<token>` 状态页，安全展示订阅剩余流量与到期信息。
+- **异步多机联邦**：聚合最多 16 台 `relay-box` 节点至独立 `data/federation/` 6 格式合并订阅，内置固定 IP SSRF 防护、禁重定向、防自我环路（`X-Relay-Box-Federation: 1`）、单飞异步同步（`POST /api/federation/sync` 返回 `202`）、防删除复活复检、`clear_metrics_token`、`truncated` 告警徽章与默认关闭的 Bearer `GET /fed-status`。
+
+### 可观测性、自动化与双向运维
+- **分层实时 SVG 拓扑与节点审查**：首页拓扑图 100% 采用 `document.createElementNS`（零 `innerHTML`），实时展示入站协议、中心速率、地区延迟/故障/`detour_exit` 链式标识及联邦 Peer 徽章；节点审查弹窗支持置顶/屏蔽、命中缓存、`candidate` 单点测速与故障历史。
+- **监控、审计与 7 项体检**：30 点实时速率图、90 天按 `sub_id` 筛选的每日流量趋势、活跃连接审计与一键断开、**Doctor 7 项体检**、切页/登出/吊销即停的脱敏 SSE 日志、500 条 SQLite 操作审计与 Bearer `/metrics`。
+- **8 家 DNS-01 自动 HTTPS**：内置 `acme.sh` 支持 **阿里云 AliDNS**、**Cloudflare**、**腾讯云（TC3）**、**DNSPod**、**AWS Route53**、**华为云**、**GoDaddy**、**Namecheap**（Let's Encrypt / ZeroSSL、可选泛域名、到期前 30 天自动续期、手动 PEM 上传、订阅端与管理端独立 HTTPS 开关）。
+- **SSRF 安全告警与 Telegram Bot 双向运维**：支持 **Telegram**、**Bark**、**飞书**、**企业微信**、**钉钉**、自定义 **Webhook**（冷却防抖 + 固定 IP HTTPS）；内置默认关闭的私聊 **Telegram Bot**（运行于 `supervisor`，支持 `/status`、`/doctor`、`/usage`、`/sync`、`/help`），强制纯数字私聊白名单、可选独立 `bot_ops_token`（避开多节点 `409 Conflict`）、`0600` offset 持久化（`data/cache/tg_bot_offset.json`）、离线积压丢弃、冷却限流、`telegram_sync` 审计日志与无密纯文本回复。
+- **加密异地备份与远端拉取恢复**：进程内 `libcrypto.so.3` EVP `AES-256-CBC` + `HMAC-SHA256` 定时推送至 WebDAV、S3 兼容（SigV4）或 Telegram；支持本地 `.enc.json` `dry_run` 预览及 **WebDAV / S3 远端列表浏览、拉取与显式口令恢复**（`10 MiB` 上限、禁重定向、零依赖安全 UTF-8 Expat XML 解析、复用 TUN 门禁与审计记录）。
+
+### 纵深安全与灵活部署
+- **控制台安全默认**：管理端默认绑定 `127.0.0.1:20890`；`HttpOnly; SameSite=Strict` 会话、CSRF 防护、渐进式防爆破、**TOTP 2FA**（RFC 6238 + 恢复码 + `relay-cli reset-2fa`）、Fail-Closed **可信反代 SSO**（`ADMIN_TRUSTED_PROXIES`、`ADMIN_SSO_*`）、`0600` 持久化吊销列表（`data/revoked_sessions.json`，上限 **`128 KiB` / `1024` 条**，溢出自动轮换 `session_secret` 防复活），以及 `GET /api/settings` 禁用 gzip。
+- **SSRF 与凭据卫生**：动态封禁 `clash_api_port`、`fetcher.py` 拦截点文件、严格校验 `TELEGRAM_BOT_TOKEN_RE` 并在报错中剔除原始 token、配置历史 diff 脱敏（含 `pre_shared_key`）及公网防内网/链路本地/CGNAT/NAT64 穿透规则。
+- **全场景部署**：标准 Docker Compose、**非 root 只读加固**（`docker-compose.hardened.yml`，`10001:10001` + `read_only: true` + `cap_drop: [ALL]`）、**Linux 透明网关 TUN**（`docker-compose.tun.yml`）、一键脚本（`scripts/install.sh`）、NAS 模板（[`deploy/`](deploy/README.md)：1Panel、CasaOS、群晖、Unraid）与裸金属脚本（`scripts/baremetal.sh`）。
 
 ### 支持的订阅格式与节点协议
 
 | 类别 | 支持项 |
 | :--- | :--- |
 | **上游订阅格式** | Base64 分享链接（兼容标准 / URL-safe 与缺 `=`）、明文 URI 列表、原生 `sing-box` JSON、Clash / Mihomo YAML、`file://` 本地文件 |
-| **下游导出格式** | `v2rayN` Base64（`sub.txt`）、Clash / Mihomo YAML（`sub_clash.yaml`）、`sing-box` JSON（`sub_singbox.json`），支持按 `User-Agent` 自动识别或 `?format=` 指定 |
-| **出站协议** | `anytls`、`vless`（Reality / TLS + `tcp` / `ws` / `grpc` / `http` / `httpupgrade`）、`hysteria2`（`hy2`）、`tuic`、`trojan`、`vmess`、`shadowsocks`（`ss`，SIP002 & 旧版 Base64），以及静态 `socks` / `http` 落地出口 |
-| **公网入站** | VLESS + Reality + Vision（`TCP 20820`）、可选 Hysteria2（`UDP 20821`，需先安装 TLS 证书） |
-| **局域网入站** | `mixed`（HTTP + SOCKS5 同端口，带账密认证，可通过 `lan_listen` 控制监听地址） |
+| **下游导出格式** | `v2rayN` Base64、Clash / Mihomo YAML、`sing-box` 1.14 JSON、Surge 5+、Loon、Shadowrocket（支持 `User-Agent` 自适应或 `?format=`） |
+| **出站与落地协议** | `anytls`、`vless`（Reality / TLS + `tcp`/`ws`/`grpc`/`http`/`httpupgrade`）、`hysteria2`（`hy2` + `mport`）、`tuic`、`trojan`、`vmess`、`shadowsocks`（`ss`），以及 `socks` / `http` / `wireguard` / `uri` 出口 |
+| **公网入站** | VLESS + Reality（`TCP 20820`）、可选 Hysteria2（`UDP 20821` + `mport`）、可选 VLESS+WS（`TCP 20822`）、可选 AnyTLS（`TCP 20823`）、可选 TUIC v5（`UDP 20824`）、可选 Linux TUN（`rb-tun0`） |
+| **局域网入站** | `mixed`（HTTP + SOCKS5 同端口账密认证，可通过 `lan_listen` 控制监听地址） |
 
 ### Web 控制台 5 大视图
 
 | 视图 | 主要能力 |
 | :--- | :--- |
-| **概览仪表盘** | 运行模式 / 进程 PID、实时上下行速率与 30 点 SVG 趋势图、端口连通性、TLS 证书剩余天数、`top_n` 候选节点在线切换、生效上游表与 **Doctor 6 项体检** |
-| **地区与订阅** | 可视化增删地区、订阅 URL、正则筛选、`top_n`（`1–5`）候选数量、`detour_exit` 绑定、**测试解析预览**、原子保存与失败自动回滚 |
-| **全局与账密** | 域名、Reality SNI、同步间隔、`sub_rule_template`、`clash_api_port`、可选 **Hysteria2** 参数、**静态落地出口**、**智能域名分流**、局域网 `mixed` 认证账密 |
-| **客户端导出** | 多格式切换（`v2rayN` / `Clash` / `sing-box`）、自定义下游订阅（支持**到期时间与月度流量配额**）、一键复制、**SVG 二维码** 与默认折叠的高危轮换入口 |
-| **证书与日志** | 8 家 DNS-01 服务商、一键签发（**Let's Encrypt** / **ZeroSSL** + 泛域名）、自动续期与独立 HTTPS 开关、**Webhook 告警**、手动上传 PEM、实时脱敏日志与关键词过滤 |
+| **概览仪表盘** | 实时分层 SVG 拓扑图、速率曲线、按 `sub_id` 筛选的 90 天每日流量趋势、活跃连接审计、故障转移状态、联邦舰队卡、**Doctor 7 项体检** |
+| **地区与订阅** | 订阅 URL、正则筛选、`top_n`（`1–5`）、`detour_exit`、实时解析预览、节点审查（置顶/屏蔽、单点测速、故障历史）与原子回滚 |
+| **全局与账密** | 域名、Reality SNI（+ 自检）、同步间隔、`sub_custom_rules`、公网多协议开关（含 Hy2 `mport` 与防火墙模板）、**WireGuard `.conf` 导入**、**智能分流规则**、**TUN**、**TOTP 2FA**、**Bot 运维**、**加密备份同步**与**配置历史** |
+| **客户端导出** | 6 格式切换、强隔离自定义订阅（`route_rule_ids`、有效期、配额、在线 IP 上限）、`/portal/<token>`、**异步多机联邦**、SVG 二维码与折叠轮换入口 |
+| **证书与日志** | 8 家 DNS-01 服务商、Let's Encrypt / ZeroSSL + 泛域名、自动续期与独立 HTTPS 开关、手动上传 PEM、SSE 脱敏实时日志与关键词过滤 |
 
 ---
 
 ## 方式一：Docker 容器部署（推荐）
 
-### 1. 准备环境变量并启动
+### 1. 标准启动（GHCR 预构建 / 本地构建）
 
 ```bash
 cp .env.example .env
-# 可选：在 .env 中设置 ADMIN_PASSWORD=你的密码，留空则自动生成随机密码到 ./data/admin_password.txt (0600)
-# 若需在局域网其他设备访问代理/后台，按需将 LAN_BIND_IP / ADMIN_BIND_IP 设为宿主机局域网 IP
-# 如后续开启 Hysteria2 UDP 入站，取消注释 docker-compose*.yml 中的 PUBLIC_HY2_PORT UDP 端口映射
+# 可选：设置 ADMIN_PASSWORD，留空则自动生成随机密码至 ./data/admin_password.txt (0600)
+# 仅在需局域网其他设备访问时修改 LAN_BIND_IP / ADMIN_BIND_IP
 
-# 选项 A：直接拉取 GHCR 多架构预构建镜像（linux/amd64、linux/arm64）
+# 选项 A：拉取 GHCR 多架构预构建镜像（linux/amd64、linux/arm64）
 docker compose -f docker-compose.ghcr.yml up -d
-# 如使用 fork 仓库或锁定版本，可在 .env 中设置 GHCR_OWNER 与 IMAGE_TAG
 
 # 选项 B：本地构建启动
 docker compose up -d --build
 
-# 若未手动设置 ADMIN_PASSWORD，查看自动生成的初始后台密码：
+# 查看自动生成的初始密码（若未设置 ADMIN_PASSWORD）
 cat data/admin_password.txt
 ```
 
-浏览器打开 **`http://127.0.0.1:20890`**（或你设置的 `ADMIN_BIND_IP:20890`），登录后进入「地区与订阅」填入至少 1 个地区的订阅 URL 并点击 **「保存并应用」**，容器将自动完成校验并拉起 `sing-box` 与订阅服务。
+浏览器访问 **`http://127.0.0.1:20890`**，登录后在「地区与订阅」添加至少 1 个地区并点击 **「保存并应用」**。
 
-> **偏好文件初始化**：也可先 `cp data/settings.example.json data/settings.json && chmod 600 data/settings.json` 编辑后再启动。
+### 2. （可选）非 root 只读根文件系统加固部署
 
-### 2. （可选）8 家 DNS-01 自动签发与续期 HTTPS 证书
-
-`relay-box` 已内置 `acme.sh`，**无需再启动单独的 `acme` sidecar 容器**：
-
-1. 在 Web 后台「全局与账密」填写你的真实公网域名（可选修改 `acme_email`，若保留占位邮箱签发时会自动回退为 `admin@<域名>`）；
-2. 在「证书与日志」选择 DNS 服务商（`AliDNS`、`Cloudflare`、`腾讯云`、`DNSPod`、`AWS Route53`、`华为云`、`GoDaddy` 或 `Namecheap`）并保存 API 凭据；
-3. 选择 **Let's Encrypt**（默认）或 **ZeroSSL**，按需勾选泛域名（`*.example.com`），点击 **「一键签发证书」**；
-4. **到期自动续期**（默认开启）会每 12 小时检查一次，在证书剩余有效期 ≤ 30 天时自动续期；签发后可分别开关订阅端与管理端 HTTPS。
-
-也可以通过命令行调用运行中的 `relay` 容器签发，或在 Web 后台直接粘贴上传 `fullchain.pem` / `privkey.pem`：
-
-```bash
-./scripts/docker-issue-cert.sh
-# 同时签发通配符证书、切换 CA 或强制续期：
-./scripts/docker-issue-cert.sh --wildcard --ca zerossl --force
-```
-
-### 3. 容器常用运维命令
-
-| 命令 | 说明 |
-| :--- | :--- |
-| `docker compose exec relay relay-cli sync` | 立即拉取订阅、校验配置并按需重载 `sing-box`（支持 `--force-reload` / `--no-reload`） |
-| `docker compose exec relay relay-cli status` | 查看进程状态、管理后台、监听端口、当前生效上游、证书与订阅地址 |
-| `docker compose exec relay relay-cli doctor` | 一键 6 项自检（配置语法、进程端口、TLS 证书、订阅鉴权、未鉴权拦截、代理出口 IP） |
-| `docker compose exec relay relay-cli healthcheck` | Docker 健康检查命令（自动兼容 Setup Mode） |
-| `docker compose restart relay` | 重启中转容器 |
-
-> **macOS 宿主机防休眠提醒**：若容器运行在 macOS（Docker Desktop / OrbStack / Colima）上，容器内无法阻止宿主机休眠，请在系统设置中关闭自动睡眠，或在宿主机运行 `caffeinate -s`。
-
-### 4. （可选）非 root 只读根文件系统加固部署
-
-使用独立的 [docker-compose.hardened.yml](docker-compose.hardened.yml) 以非 root 用户（`10001:10001`）与只读根文件系统（`read_only: true`、`cap_drop: [ALL]`、`no-new-privileges:true`、`tmpfs /tmp`）运行。默认 `Dockerfile` 保持 root 运行，确保现有 `0:0` 属主 `./data` 目录与 `docker-compose.tun.yml` 零破坏升级。
-
-从存量 root 属主 `./data` 目录切换前执行一次迁移命令：
+[docker-compose.hardened.yml](docker-compose.hardened.yml) 以 `10001:10001` 非 root 与只读根文件系统（`read_only: true`、`cap_drop: [ALL]`、`no-new-privileges:true`、`tmpfs /tmp`）运行。默认 `Dockerfile` 保持 root，确保现有 `0:0` `./data` 目录零破坏升级。
 
 ```bash
 chown -R 10001:10001 ./data
 docker compose -f docker-compose.hardened.yml up -d
 ```
 
-### 5. （可选）Linux 透明网关 / 旁路由模式（TUN）
+### 3. （可选）Linux 透明网关 / 旁路由模式（TUN）
 
-使用独立的 [docker-compose.tun.yml](docker-compose.tun.yml) 部署，**仅支持 Linux 宿主机**（不支持 Docker Desktop macOS/Windows）。该文件采用 `network_mode: host`、`cap_drop: [ALL]`、`cap_add: [NET_ADMIN]`、`/dev/net/tun`，显式绑定 `ADMIN_HOST=${ADMIN_BIND_IP:-127.0.0.1}` 且不包含 `ports:` 与 `sysctls:`。
-
-Linux 宿主机一次性前置配置（2 行）：
+[docker-compose.tun.yml](docker-compose.tun.yml) **仅限 Linux 宿主机**（`network_mode: host`、`cap_drop: [ALL]`、`cap_add: [NET_ADMIN]`、`/dev/net/tun`、绑定 `ADMIN_HOST=${ADMIN_BIND_IP:-127.0.0.1}`，无 `ports:`/`sysctls:`）。
 
 ```bash
 sudo sysctl -w net.ipv4.ip_forward=1
@@ -168,40 +133,43 @@ sudo iptables -I DOCKER-USER -i rb-tun0 -j ACCEPT && sudo iptables -I DOCKER-USE
 docker compose -f docker-compose.tun.yml up -d
 ```
 
-启动后在后台 **「全局与账密 → 透明网关 (TUN)」** 中将 `dns_mode` 切换为 `custom` 再启用。公网 VPS 请勿随意开启 `tun_auto_route`，以免导致 SSH 失联。
+在 **「全局与账密」** 将 `dns_mode` 切为 `custom` 后再开启 TUN；公网 VPS 请勿随意开启 `tun_auto_route` 以防 SSH 失联。
+
+### 4. 8 家 DNS-01 自动签发与续期 HTTPS 证书
+
+1. 在「全局与账密」填入真实公网域名；
+2. 在「证书与日志」选择 DNS 服务商（`AliDNS`、`Cloudflare`、`腾讯云`、`DNSPod`、`AWS Route53`、`华为云`、`GoDaddy` 或 `Namecheap`）并保存凭据；
+3. 选择 **Let's Encrypt**（默认）或 **ZeroSSL**，按需勾选泛域名，点击 **「一键签发证书」**；
+4. 自动续期每 12 小时巡检，到期前 30 天续签；签发后可独立开关订阅端与管理端 HTTPS。
+
+```bash
+./scripts/docker-issue-cert.sh --wildcard --ca zerossl --force
+```
+
+### 5. 容器常用运维命令
+
+| 命令 | 说明 |
+| :--- | :--- |
+| `docker compose exec relay relay-cli sync` | 立即拉取订阅、校验配置并按需重载 `sing-box` |
+| `docker compose exec relay relay-cli status` | 查看进程状态、管理后台、监听端口、生效上游、证书与订阅地址 |
+| `docker compose exec relay relay-cli doctor` | 一键 **7 项体检**（配置、端口、TLS、鉴权、未鉴权 404、出口 IP、TUN） |
+| `docker compose exec relay relay-cli reset-2fa` | 紧急重置 TOTP 两步验证 |
+| `docker compose exec relay relay-cli healthcheck` | 容器健康检查命令（自动兼容 Setup Mode） |
 
 ---
 
-## 方式二：跨平台裸金属部署（无需 Docker，Linux / macOS）
+## 方式二：跨平台裸金属部署（Linux / macOS，无需 Docker）
 
-复用同一套订阅解析引擎、Web 配置控制台与 `supervisor`，通过 [scripts/baremetal.sh](scripts/baremetal.sh) 在 **Linux（`systemd`）** 或 **macOS（`launchd` + `caffeinate`）** 上直接运行：
-
-```bash
-# 1. 创建 .venv、安装 requirements.txt、下载对应平台/架构的 sing-box 并初始化目录
-./scripts/baremetal.sh install
-
-# 2. 前台试运行
-./scripts/baremetal.sh run
-
-# 3. 安装并启动系统常驻服务（Linux: systemd，macOS: launchd + caffeinate）
-./scripts/baremetal.sh install-service
-```
-
-裸金属默认安全策略：
-- Web 管理后台默认仅监听 `ADMIN_HOST=127.0.0.1`（`ADMIN_PORT=20890`），可在 `data/baremetal.env` 中按需调整。
-- 进程 PID、状态与滚动日志默认隔离在 `RELAY_RUNTIME_DIR`（默认 `data/.runtime`），避免污染 `/tmp`。
-- 如需限制局域网 `mixed` 端口监听地址，可在 `settings.json` 中设置可选字段 `lan_listen`（默认 `0.0.0.0`）。
-
-常用运维命令：
+通过 [scripts/baremetal.sh](scripts/baremetal.sh) 直接运行同一套引擎与控制台：
 
 ```bash
-./scripts/baremetal.sh status            # 查看状态与订阅地址
-./scripts/baremetal.sh doctor            # 6 项自检
-./scripts/baremetal.sh sync --reload     # 手动同步订阅并重载
-./scripts/baremetal.sh logs 200          # 实时查看滚动日志
-./scripts/baremetal.sh restart           # 重启常驻服务（另支持 start / stop）
-./scripts/baremetal.sh uninstall-service # 卸载常驻服务
+./scripts/baremetal.sh install          # 创建 .venv、安装依赖、下载 sing-box
+./scripts/baremetal.sh run              # 前台试运行
+./scripts/baremetal.sh install-service  # 注册 Linux systemd / macOS launchd + caffeinate
+./scripts/baremetal.sh doctor           # 7 项体检
 ```
+
+默认将管理后台绑定至 `127.0.0.1:20890`，运行时 PID/状态/日志隔离于 `data/.runtime`。
 
 ---
 
@@ -210,61 +178,68 @@ docker compose -f docker-compose.tun.yml up -d
 | 端口（默认） | 协议 / 用途 | 是否映射公网 | 说明 |
 | :--- | :--- | :--- | :--- |
 | **TCP `20820`** | VLESS + Reality + Vision | **必须映射** | 公网代理唯一主入口，全部地区共用 |
-| **UDP `20821`** | Hysteria2（QUIC/HTTP3） | **按需映射** | 默认关闭；安装 TLS 证书后在「全局与账密」开启，并取消注释 Compose 中的 UDP 映射 |
-| **TCP `20880`** | 订阅 HTTP/HTTPS 服务 | **按需映射** | 仅需在公网刷新客户端订阅时映射 |
-| `20890` | Web 配置控制台 | **严禁直接暴露公网** | 默认仅绑定 `127.0.0.1`；内网访问按需改为局域网 IP |
-| `20891` | 内部 `clash_api` | **仅限回环** | 严格绑定 `127.0.0.1` 并启用随机 Bearer 密钥（`clash_api.json`）；设为 `0` 可关闭 |
-| `20810–20819` | 局域网 `mixed`（HTTP/SOCKS5） | **严禁映射** | 仅限局域网内设备使用 |
+| **UDP `20821`** | Hysteria2（QUIC/HTTP3） | **按需映射** | 默认关闭；需先有 TLS 证书并取消注释 UDP 映射。开启 `mport` 端口跳跃时请使用控制台生成的宿主机 `iptables`/`ip6tables`/`nftables` DNAT 规则（**切勿**在 Docker Compose 映射万级 UDP 端口段；bridge 模式注意 `userland-proxy: false`） |
+| **TCP `20822`** | VLESS + WebSocket | **按需映射** | 默认关闭；独立 TLS 或 `127.0.0.1` 反代模式 |
+| **TCP `20823`** | AnyTLS | **按需映射** | 默认关闭；需先安装 TLS 证书 |
+| **UDP `20824`** | TUIC v5 | **按需映射** | 默认关闭；需先安装 TLS 证书 |
+| **TCP `20880`** | 订阅 HTTP/HTTPS 服务 | **按需映射** | 仅需在公网刷新订阅或访问 `/portal/<token>` / `/fed-status` 时映射 |
+| `20890` | Web 配置控制台 | **严禁直接暴露公网** | 默认仅绑定 `127.0.0.1`；建议走局域网 / VPN / 可信反代 SSO |
+| `127.0.0.1:20891` | 内部 `clash_api` | **仅限回环** | 启用随机 Bearer 密钥（`clash_api.json`）；设为 `0` 可关闭 |
+| `20810–20819` | 局域网 `mixed`（HTTP/SOCKS5） | **严禁映射** | 仅限可信局域网内设备使用 |
 
 ---
 
-## 关键环境变量与目录说明
+## 关键环境变量
 
 | 变量 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `RELAY_DATA_DIR` | `/data`（容器）/ `./data`（裸金属） | 持久化数据目录 |
-| `RELAY_RUNTIME_DIR` | `/tmp`（容器）/ `data/.runtime`（裸金属） | 运行时 PID、状态 JSON 与滚动日志目录 |
+| `RELAY_DATA_DIR` | `/data` / `./data` | 持久化数据目录 |
+| `RELAY_RUNTIME_DIR` | `/tmp` / `data/.runtime` | 运行时 PID、状态 JSON 与滚动日志目录 |
 | `SING_BOX_VERSION` | `1.14.9` | 构建镜像或裸金属安装时的 `sing-box` 版本 |
 | `PUBLIC_VLESS_PORT` | `20820` | 公网 VLESS-Reality TCP 端口 |
-| `PUBLIC_HY2_PORT` | `20821` | 可选 Hysteria2 UDP 端口（需与 `settings.json` 及 Compose 映射一致） |
-| `SUB_PORT` | `20880` | 订阅服务端口 |
-| `ADMIN_ENABLED` | `true` | 是否启用内置 Web 配置控制台 |
-| `ADMIN_HOST` | `0.0.0.0`（容器内）/ `127.0.0.1`（裸金属） | Web 后台进程监听地址 |
-| `ADMIN_BIND_IP` | `127.0.0.1` | Docker Compose 宿主机端口绑定地址（后台） |
-| `LAN_BIND_IP` | `127.0.0.1` | Docker Compose 宿主机端口绑定地址（局域网代理） |
-| `ADMIN_PORT` | `20890` | Web 配置控制台端口 |
-| `ADMIN_PASSWORD` | 空（自动生成） | 固定管理后台密码；留空则写入 `data/admin_password.txt` |
-| `ALLOW_PRIVATE_WEBHOOK` | `false` | 仅在确需向内网/私有地址推送 Webhook 告警时设为 `true` |
-| `UPDATE_CHECK_ENABLED` | `true` | 设为 `false` 可禁用管理后台对 GitHub Releases 的更新检查 |
+| `PUBLIC_HY2_PORT` / `PUBLIC_WS_PORT` | `20821` / `20822` | 可选 Hy2 UDP 与 VLESS+WS TCP 端口 |
+| `PUBLIC_ANYTLS_PORT` / `PUBLIC_TUIC_PORT` | `20823` / `20824` | 可选 AnyTLS TCP 与 TUIC v5 UDP 端口 |
+| `SUB_PORT` / `ADMIN_PORT` | `20880` / `20890` | 订阅服务与 Web 后台端口 |
+| `ADMIN_ENABLED` | `true` | 是否启用内置 Web 控制台 |
+| `ADMIN_HOST` | `0.0.0.0`（容器）/ `127.0.0.1` | Web 后台进程监听地址 |
+| `ADMIN_BIND_IP` / `LAN_BIND_IP` | `127.0.0.1` | Docker Compose 宿主机绑定地址 |
+| `ADMIN_PASSWORD` | 空（自动生成） | 固定管理密码；留空写入 `data/admin_password.txt` |
+| `ADMIN_TRUSTED_PROXIES` | 空 | 可信反代 CIDR（切勿填入 Cloudflare 公网回源 IP 段） |
+| `ADMIN_SSO_USER_HEADER` / `ADMIN_SSO_ALLOWED_USERS` | 空 | Fail-Closed 反代 SSO 请求头与允许用户白名单 |
+| `ADMIN_SSO_TRUST_PROTO` / `ADMIN_SSO_DISABLE_PASSWORD_LOGIN` | `false` | 可选信任 `X-Forwarded-Proto` 与仅 SSO 登录模式 |
+| `ALLOW_PRIVATE_WEBHOOK` / `ALLOW_PRIVATE_BACKUP` | `false` | 按需允许内网/私有目标（元数据与后台/clash 端口永久封禁） |
+| `ALLOW_PUBLIC_ADMIN_IN_TUN_MODE` | `false` | 强制允许 TUN 模式下 `ADMIN_HOST=0.0.0.0` |
+| `UPDATE_CHECK_ENABLED` | `true` | 设为 `false` 禁用 GitHub Releases 更新检查 |
 | `GHCR_OWNER` / `IMAGE_TAG` | `alioth1017` / `latest` | 仅 [docker-compose.ghcr.yml](docker-compose.ghcr.yml) 使用 |
 
 ---
 
-## 测试与自动化发布
-
-### 运行测试
+## 测试与 CI
 
 ```bash
-# 宿主机单元测试（若未安装 PyYAML / segno 或 sing-box，对应断言会自动跳过）
-python3 -m unittest discover -s tests -v
+# 静态检查、类型校验与 JS 单测
+uvx ruff check app scripts tests
+uvx --with types-PyYAML mypy
+node --test tests/wg_import.test.mjs
+python3 scripts/extract_changelog.py --validate
 
-# 容器内完整单元测试（含 Clash YAML、SVG 二维码与 Linux sing-box check）
+# 容器内全量单元测试（真实 sing-box v1.14.9、PyYAML、segno）
 docker run --rm --entrypoint python3 -v "$PWD:/app" -w /app relay-box:local -W default -m unittest discover -s tests -v
+
+# 双 pass E2E（标准 + 10001:10001 只读加固模式）
+python3 tests/e2e_smoke.py --image relay-box:local
 ```
 
-### CI 与 GHCR 多架构镜像发布
-
-- **CI**（[.github/workflows/ci.yml](.github/workflows/ci.yml)）：推送 `main` 或发起 PR 时自动执行 Python / Shell / JS 语法检查、Compose 配置校验、Docker 镜像构建与容器内全量单元测试。
-- **自动发布镜像**（[.github/workflows/docker-publish.yml](.github/workflows/docker-publish.yml)）：推送 `v*` 语义化标签（会自动注入 `RELAY_VERSION` 并创建 GitHub Release）或在 Actions 页面手动触发，会自动构建并推送 `linux/amd64` + `linux/arm64` 镜像至 `ghcr.io/<owner>/relay-box`。首次发布后请在 GitHub **Packages → `relay-box` → Package settings** 将可见性设为 **Public**。
+- **CI**（[.github/workflows/ci.yml](.github/workflows/ci.yml)）：自动运行 `ruff`、`mypy`（37 个核心源文件）、`py_compile`、JS 语法与 `node --test tests/wg_import.test.mjs`、全部 4 份 Compose 校验、容器内单测，以及基于**锁定版本 Playwright Chromium** 的无头浏览器回归门禁（`tests/ui_smoke.py`）。
+- **自动发布**（[.github/workflows/docker-publish.yml](.github/workflows/docker-publish.yml)）：推送 `v*` 标签自动构建推送 `linux/amd64` + `linux/arm64` 镜像至 `ghcr.io/<owner>/relay-box` 并创建 GitHub Release。
 
 ---
 
 ## 安全与 Git 提交说明
 
 以下包含密钥、虚拟环境或运行状态的文件/目录已被 `.gitignore` 排除，**切勿提交到远程仓库**：
-- `.env`、`.venv/`、`data/*`（仅保留 `data/settings.example.json`、`data/alidns.env.example` 与 `data/baremetal.env.example`）
-- `data/baremetal.env`、`data/.runtime/`
-- `admin.json`、`admin_lockout.json`、`admin_password.txt`、`alidns.env`、`dns_creds.json`、`notifications.json`、`clash_api.json`、`metrics.db`、`metrics.db-wal`、`metrics.db-shm`、`auth.json`、`public_inbound.json`、`config.json`、`sub.txt`、`sub_clash.yaml`、`sub_singbox.json`、`share_links.txt`、`tls_state.json`、`settings.json`、`certs/`、`acme/`、`cache/`、`subs/`、`logs/`、`bin/`
+- `.env`、`.venv/`、`data/*`（仅保留 `data/*.example.*`）
+- `admin.json`、`admin_lockout.json`、`admin_password.txt`、`revoked_sessions.json`、`totp.json`、`alidns.env`、`dns_creds.json`、`notifications.json`、`backup_sync.json`、`clash_api.json`、`metrics.db*`、`auth.json`、`public_inbound.json`、`config.json`、`sub.txt`、`sub_clash.yaml`、`sub_singbox.json`、`sub_surge.conf`、`sub_loon.conf`、`share_links.txt`、`tls_state.json`、`settings.json`、`tg_bot_offset.json`、`federation/`、`certs/`、`acme/`、`cache/`、`subs/`、`logs/`、`bin/`
 
 ---
 

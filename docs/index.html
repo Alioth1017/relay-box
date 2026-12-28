@@ -6,10 +6,10 @@
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#0b847a" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#051118" media="(prefers-color-scheme: dark)">
-  <title>relay-box: Multi-region sing-box relay &amp; subscription hub</title>
-  <meta name="description" content="Self-hosted sing-box relay gateway with concurrent multi-protocol parsing, VLESS + Reality / Hysteria2 routing, detour exit chaining, 8-provider DNS-01 HTTPS, live telemetry, and Web Admin.">
-  <meta property="og:title" content="relay-box: Multi-region sing-box relay &amp; subscription hub">
-  <meta property="og:description" content="Self-hosted sing-box relay gateway with concurrent multi-protocol parsing, VLESS + Reality / Hysteria2 routing, detour exit chaining, 8-provider DNS-01 HTTPS, live telemetry, and Web Admin.">
+  <title>relay-box: Multi-region sing-box relay &amp; 6-format subscription hub</title>
+  <meta name="description" content="Self-hosted sing-box relay gateway with 5 public inbounds, Hysteria2 port hopping, WireGuard detour exits, 6-format subscriptions, 8-provider DNS-01 HTTPS, async federation, Telegram Bot ops, and Web Admin.">
+  <meta property="og:title" content="relay-box: Multi-region sing-box relay &amp; 6-format subscription hub">
+  <meta property="og:description" content="Self-hosted sing-box relay gateway with 5 public inbounds, Hysteria2 port hopping, WireGuard detour exits, 6-format subscriptions, 8-provider DNS-01 HTTPS, async federation, Telegram Bot ops, and Web Admin.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://alioth1017.github.io/relay-box/">
   <meta property="og:image" content="https://alioth1017.github.io/relay-box/assets/icon-512.png">
@@ -108,29 +108,30 @@
   </header>
 
   <main id="main">
-    <!-- Hero + Wide Interactive Topology Stage -->
+    <!-- Hero + Wide Interactive 5-Path Topology Stage -->
     <section class="hero" id="top">
       <div class="hero-backdrop" aria-hidden="true"></div>
       <div class="hero-inner">
-        <h1 class="hero-title" data-i18n="hero.title">One host for every region and subscription</h1>
-        <p class="hero-subtitle" data-i18n="hero.subtitle">Self-hosted sing-box relay gateway with VLESS + Reality / Hysteria2 routing, static exit chaining, 8-provider DNS-01 HTTPS, live telemetry with quotas, and a standalone Web Admin console.</p>
+        <h1 class="hero-title" data-i18n="hero.title">One gateway for every region, protocol, and peer</h1>
+        <p class="hero-subtitle" data-i18n="hero.subtitle">Self-hosted sing-box relay with five public protocols, WireGuard exit chaining, 6-format subscriptions, DNS-01 HTTPS, and Telegram Bot ops.</p>
         <div class="hero-cta-row">
           <a class="cta-primary" href="#deploy" data-i18n="hero.cta">Quick deploy</a>
         </div>
 
         <div class="topology-stage" id="topology">
           <div class="tablist topology-tablist" focusgroup="tablist nomemory" aria-label="Relay traffic paths" data-i18n-aria-label="topo.tablist_aria">
-            <button type="button" id="topo-tab-public" class="tab-btn" aria-selected="true" focusgroupstart data-route="public" data-i18n="topo.tab_public">Public VLESS :20820</button>
-            <button type="button" id="topo-tab-lan" class="tab-btn" data-route="lan" data-i18n="topo.tab_lan">LAN mixed :20810+</button>
-            <button type="button" id="topo-tab-sub" class="tab-btn" data-route="sub" data-i18n="topo.tab_sub">Subscription :20880</button>
-            <button type="button" id="topo-tab-admin" class="tab-btn" data-route="admin" data-i18n="topo.tab_admin">Web Admin :20890</button>
+            <button type="button" id="topo-tab-public" class="tab-btn" aria-selected="true" focusgroupstart data-route="public" data-i18n="topo.tab_public">Public Multi-Protocol</button>
+            <button type="button" id="topo-tab-lan" class="tab-btn" data-route="lan" data-i18n="topo.tab_lan">LAN &amp; Linux TUN</button>
+            <button type="button" id="topo-tab-sub" class="tab-btn" data-route="sub" data-i18n="topo.tab_sub">Subs &amp; Federation</button>
+            <button type="button" id="topo-tab-admin" class="tab-btn" data-route="admin" data-i18n="topo.tab_admin">Admin, SSO &amp; 2FA</button>
+            <button type="button" id="topo-tab-ops" class="tab-btn" data-route="ops" data-i18n="topo.tab_ops">Bot Ops &amp; Backup</button>
           </div>
 
           <div class="topology-canvas-wrap">
             <svg
               id="topology-svg"
               class="topology-svg"
-              viewBox="0 0 960 300"
+              viewBox="0 0 980 340"
               role="img"
               aria-labelledby="topology-svg-title"
               data-active-route="public"
@@ -138,9 +139,14 @@
               <title id="topology-svg-title">relay-box network relay topology</title>
               <defs>
                 <linearGradient id="core-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stop-color="#0b5f66"></stop>
-                  <stop offset="100%" stop-color="#0275b4"></stop>
+                  <stop offset="0%" stop-color="#0b5560"></stop>
+                  <stop offset="52%" stop-color="#0a6b78"></stop>
+                  <stop offset="100%" stop-color="#026aa2"></stop>
                 </linearGradient>
+                <radialGradient id="core-glow" cx="50%" cy="50%" r="58%">
+                  <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.22"></stop>
+                  <stop offset="100%" stop-color="var(--accent)" stop-opacity="0"></stop>
+                </radialGradient>
                 <marker id="arrow-active" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                   <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--accent)"></path>
                 </marker>
@@ -149,75 +155,101 @@
                 </marker>
               </defs>
 
-              <!-- Base conduit lines (left -> center) -->
-              <path class="topo-path" data-path="public" d="M 236 58 C 304 58, 310 128, 376 128" marker-end="url(#arrow-muted)"></path>
-              <path class="topo-path" data-path="lan" d="M 236 122 C 304 122, 310 142, 376 142" marker-end="url(#arrow-muted)"></path>
-              <path class="topo-path" data-path="sub" d="M 236 186 C 304 186, 310 158, 376 158" marker-end="url(#arrow-muted)"></path>
-              <path class="topo-path" data-path="admin" d="M 236 248 C 304 248, 310 174, 376 174" marker-end="url(#arrow-muted)"></path>
+              <ellipse class="core-ambient" cx="490" cy="170" rx="164" ry="126" fill="url(#core-glow)"></ellipse>
 
-              <!-- Base conduit lines (center -> right) -->
-              <path class="topo-path" data-path="public lan" d="M 584 128 C 648 128, 654 62, 712 62" marker-end="url(#arrow-muted)"></path>
-              <path class="topo-path" data-path="public lan" d="M 584 142 C 648 142, 654 126, 712 126" marker-end="url(#arrow-muted)"></path>
-              <path class="topo-path" data-path="sub admin" d="M 584 158 C 648 158, 654 190, 712 190" marker-end="url(#arrow-muted)"></path>
-              <path class="topo-path" data-path="admin" d="M 584 174 C 648 174, 654 252, 712 252" marker-end="url(#arrow-muted)"></path>
+              <!-- Conduit lines (left -> center) -->
+              <path class="topo-path" data-path="public" d="M 244 48 C 312 48, 318 134, 384 134" marker-end="url(#arrow-muted)"></path>
+              <path class="topo-path" data-path="lan" d="M 244 109 C 312 109, 318 152, 384 152" marker-end="url(#arrow-muted)"></path>
+              <path class="topo-path" data-path="sub" d="M 244 170 L 384 170" marker-end="url(#arrow-muted)"></path>
+              <path class="topo-path" data-path="admin" d="M 244 231 C 312 231, 318 188, 384 188" marker-end="url(#arrow-muted)"></path>
+              <path class="topo-path" data-path="ops" d="M 244 292 C 312 292, 318 206, 384 206" marker-end="url(#arrow-muted)"></path>
 
-              <!-- Left Column: Clients -->
+              <!-- Conduit lines (center -> right) -->
+              <path class="topo-path" data-path="public lan" d="M 596 134 C 662 134, 668 48, 730 48" marker-end="url(#arrow-muted)"></path>
+              <path class="topo-path" data-path="public lan" d="M 596 152 C 662 152, 668 109, 730 109" marker-end="url(#arrow-muted)"></path>
+              <path class="topo-path" data-path="sub" d="M 596 170 L 730 170" marker-end="url(#arrow-muted)"></path>
+              <path class="topo-path" data-path="admin" d="M 596 188 C 662 188, 668 231, 730 231" marker-end="url(#arrow-muted)"></path>
+              <path class="topo-path" data-path="ops" d="M 596 206 C 662 206, 668 292, 730 292" marker-end="url(#arrow-muted)"></path>
+
+              <!-- Animated pulse overlay lines (only active route, reduced-motion guarded) -->
+              <path class="topo-pulse" data-pulse="public" d="M 244 48 C 312 48, 318 134, 384 134"></path>
+              <path class="topo-pulse" data-pulse="lan" d="M 244 109 C 312 109, 318 152, 384 152"></path>
+              <path class="topo-pulse" data-pulse="sub" d="M 244 170 L 384 170"></path>
+              <path class="topo-pulse" data-pulse="admin" d="M 244 231 C 312 231, 318 188, 384 188"></path>
+              <path class="topo-pulse" data-pulse="ops" d="M 244 292 C 312 292, 318 206, 384 206"></path>
+              <path class="topo-pulse" data-pulse="public lan" d="M 596 134 C 662 134, 668 48, 730 48"></path>
+              <path class="topo-pulse" data-pulse="public lan" d="M 596 152 C 662 152, 668 109, 730 109"></path>
+              <path class="topo-pulse" data-pulse="sub" d="M 596 170 L 730 170"></path>
+              <path class="topo-pulse" data-pulse="admin" d="M 596 188 C 662 188, 668 231, 730 231"></path>
+              <path class="topo-pulse" data-pulse="ops" d="M 596 206 C 662 206, 668 292, 730 292"></path>
+
+              <!-- Left Column: Sources -->
               <g class="topo-node" data-node="public">
-                <rect x="24" y="34" width="212" height="48" rx="10"></rect>
-                <text x="40" y="55" class="node-title" data-i18n="svg.client_public">Public clients</text>
-                <text x="40" y="72" class="node-meta mono">VLESS + Reality / Hy2</text>
+                <rect x="20" y="24" width="224" height="48" rx="10"></rect>
+                <text x="36" y="45" class="node-title" data-i18n="svg.client_public">Public clients</text>
+                <text x="36" y="62" class="node-meta mono">Reality · Hy2+mport · WS</text>
               </g>
               <g class="topo-node" data-node="lan">
-                <rect x="24" y="98" width="212" height="48" rx="10"></rect>
-                <text x="40" y="119" class="node-title" data-i18n="svg.client_lan">LAN devices</text>
-                <text x="40" y="136" class="node-meta mono">mixed HTTP/S5 :20810+</text>
+                <rect x="20" y="85" width="224" height="48" rx="10"></rect>
+                <text x="36" y="106" class="node-title" data-i18n="svg.client_lan">LAN &amp; Linux TUN</text>
+                <text x="36" y="123" class="node-meta mono">mixed :20810+ / rb-tun0</text>
               </g>
               <g class="topo-node" data-node="sub">
-                <rect x="24" y="162" width="212" height="48" rx="10"></rect>
-                <text x="40" y="183" class="node-title" data-i18n="svg.client_sub">v2rayN / Mobile</text>
-                <text x="40" y="200" class="node-meta mono">HTTPS Token :20880</text>
+                <rect x="20" y="146" width="224" height="48" rx="10"></rect>
+                <text x="36" y="167" class="node-title" data-i18n="svg.client_sub">6-format clients &amp; peers</text>
+                <text x="36" y="184" class="node-meta mono">HTTPS :20880 · /portal · /fed</text>
               </g>
               <g class="topo-node" data-node="admin">
-                <rect x="24" y="224" width="212" height="48" rx="10"></rect>
-                <text x="40" y="245" class="node-title" data-i18n="svg.client_admin">Admin browser</text>
-                <text x="40" y="262" class="node-meta mono">127.0.0.1 :20890</text>
+                <rect x="20" y="207" width="224" height="48" rx="10"></rect>
+                <text x="36" y="228" class="node-title" data-i18n="svg.client_admin">Admin browser / SSO</text>
+                <text x="36" y="245" class="node-meta mono">127.0.0.1:20890 · TOTP 2FA</text>
+              </g>
+              <g class="topo-node" data-node="ops">
+                <rect x="20" y="268" width="224" height="48" rx="10"></rect>
+                <text x="36" y="289" class="node-title" data-i18n="svg.client_ops">Telegram DM / Backup</text>
+                <text x="36" y="306" class="node-meta mono">bot allowlist · WebDAV / S3</text>
               </g>
 
               <!-- Center Core: relay-box -->
               <g class="topo-core">
-                <rect class="core-halo" x="370" y="72" width="220" height="156" rx="18"></rect>
-                <rect class="core-box" x="376" y="78" width="208" height="144" rx="14" fill="url(#core-grad)"></rect>
-                <image href="./assets/icon.svg" x="458" y="96" width="44" height="44"></image>
-                <text x="480" y="164" text-anchor="middle" class="core-title">relay-box</text>
-                <text x="480" y="186" text-anchor="middle" class="core-sub mono">sing-box v1.14.9</text>
-                <text x="480" y="206" text-anchor="middle" class="core-sub mono" id="svg-core-port">:20820 · UUID routing</text>
+                <rect class="core-halo" x="378" y="90" width="224" height="160" rx="20"></rect>
+                <rect class="core-box" x="384" y="96" width="212" height="148" rx="15" fill="url(#core-grad)"></rect>
+                <image href="./assets/icon.svg" x="468" y="114" width="44" height="44"></image>
+                <text x="490" y="184" text-anchor="middle" class="core-title">relay-box</text>
+                <text x="490" y="205" text-anchor="middle" class="core-sub mono">sing-box v1.14.9</text>
+                <text x="490" y="225" text-anchor="middle" class="core-sub mono" id="svg-core-port">:20820-:20824 · 5 inbounds</text>
               </g>
 
-              <!-- Right Column: Upstreams & Engine -->
+              <!-- Right Column: Destinations & Engines -->
               <g class="topo-node" data-node="public lan">
-                <rect x="712" y="38" width="224" height="48" rx="10"></rect>
-                <text x="728" y="59" class="node-title" data-i18n="svg.right_upstreams">Region upstreams</text>
-                <text x="728" y="76" class="node-meta mono">AnyTLS / VLESS / Hy2 / SS</text>
+                <rect x="730" y="24" width="230" height="48" rx="10"></rect>
+                <text x="746" y="45" class="node-title" data-i18n="svg.right_upstreams">Upstreams &amp; WG exits</text>
+                <text x="746" y="62" class="node-meta mono">AnyTLS · VLESS · Hy2 · WG</text>
               </g>
               <g class="topo-node" data-node="public lan">
-                <rect x="712" y="102" width="224" height="48" rx="10"></rect>
-                <text x="728" y="123" class="node-title" data-i18n="svg.right_cache">Cache &amp; urltest</text>
-                <text x="728" y="140" class="node-meta mono">cache/&lt;tag&gt;.json · urltest</text>
+                <rect x="730" y="85" width="230" height="48" rx="10"></rect>
+                <text x="746" y="106" class="node-title" data-i18n="svg.right_cache">Failover &amp; split DNS</text>
+                <text x="746" y="123" class="node-meta mono">route_rules · .srs · resolve</text>
               </g>
-              <g class="topo-node" data-node="sub admin">
-                <rect x="712" y="166" width="224" height="48" rx="10"></rect>
-                <text x="728" y="187" class="node-title" data-i18n="svg.right_acme">8-provider DNS-01 HTTPS</text>
-                <text x="728" y="204" class="node-meta mono">acme.sh · LE / ZeroSSL</text>
+              <g class="topo-node" data-node="sub">
+                <rect x="730" y="146" width="230" height="48" rx="10"></rect>
+                <text x="746" y="167" class="node-title" data-i18n="svg.right_sub">6-format hub &amp; mesh</text>
+                <text x="746" y="184" class="node-meta mono">16-peer async · IPv6 /64 audit</text>
               </g>
               <g class="topo-node" data-node="admin">
-                <rect x="712" y="228" width="224" height="48" rx="10"></rect>
-                <text x="728" y="249" class="node-title" data-i18n="svg.right_guard">Validation &amp; rollback</text>
-                <text x="728" y="266" class="node-meta mono">sing-box check · sync_lock</text>
+                <rect x="730" y="207" width="230" height="48" rx="10"></rect>
+                <text x="746" y="228" class="node-title" data-i18n="svg.right_acme">8-DNS ACME, 2FA &amp; SSO</text>
+                <text x="746" y="245" class="node-meta mono">revoked_sessions · sync_lock</text>
+              </g>
+              <g class="topo-node" data-node="ops">
+                <rect x="730" y="268" width="230" height="48" rx="10"></rect>
+                <text x="746" y="289" class="node-title" data-i18n="svg.right_ops">Encrypted backup &amp; audit</text>
+                <text x="746" y="306" class="node-meta mono">AES-256-CBC · Expat · Audit</text>
               </g>
             </svg>
           </div>
 
-          <p class="topology-caption" id="topology-caption" aria-live="polite" data-i18n="topo.desc_public">Single public TCP port 20820 (VLESS + Reality + Vision) routes each client UUID to its assigned region or auto urltest group, avoiding multiple open ports.</p>
+          <p class="topology-caption" id="topology-caption" aria-live="polite" data-i18n="topo.desc_public">Five optional public protocols (VLESS + Reality, Hysteria2 with mport hopping, WS, AnyTLS, and TUIC v5) isolate every subscription by credential and guard direct rules against private-IP DNS bypass.</p>
         </div>
       </div>
     </section>
@@ -225,25 +257,33 @@
     <!-- Capabilities Editorial Grid -->
     <section class="section reveal" id="capabilities">
       <div class="container">
-        <h2 class="section-title" data-i18n="cap.title">Built for unattended, reliable operation</h2>
-        <p class="section-desc" data-i18n="cap.desc">Subscription parsing, syntax checks, certificate renewal, and security boundaries live inside one compact service so you never hand-edit JSON.</p>
+        <h2 class="section-title" data-i18n="cap.title">Everything needed for unattended relay operations</h2>
+        <p class="section-desc" data-i18n="cap.desc">Parsing, routing, certificate automation, two-way bot control, and defense-in-depth hardening run inside one compact service with zero external databases.</p>
 
         <div class="editorial-grid">
           <article class="editorial-item">
-            <h3 data-i18n="cap.1_title">Concurrent aggregation, routing &amp; exit chaining</h3>
-            <p data-i18n="cap.1_body">Prefetches Base64, URI, Clash YAML, and sing-box JSON feeds concurrently with cache fallback. Chain regions through static socks/http exit nodes, route domains for auto traffic, and switch top_n candidates online.</p>
+            <h3 data-i18n="cap.1_title">Five public protocols and Hy2 port hopping</h3>
+            <p data-i18n="cap.1_body">Serve VLESS + Reality, Hysteria2 with single-range mport hopping and IPv4/IPv6 firewall templates, VLESS + WS, AnyTLS, TUIC v5, or an opt-in Linux TUN gateway with zero manual JSON.</p>
           </article>
           <article class="editorial-item">
-            <h3 data-i18n="cap.2_title">VLESS + Reality, optional Hysteria2 &amp; quotas</h3>
-            <p data-i18n="cap.2_body">Expose single-port TCP 20820 plus optional UDP 20821 (Hysteria2) with isolated credentials. Auto-adapt subscription format by User-Agent, enforce expiry and monthly traffic caps via sqlite3 WAL, and auto-revoke on breach.</p>
+            <h3 data-i18n="cap.2_title">WireGuard exit chaining and scoped routing</h3>
+            <p data-i18n="cap.2_body">Paste standard WireGuard .conf profiles purely client-side to chain static exits, combine 9 .srs rule-sets with per-subscription route_rule_ids, and compile structured sub_custom_rules across four client formats.</p>
           </article>
           <article class="editorial-item">
-            <h3 data-i18n="cap.3_title">8-provider DNS-01 HTTPS &amp; Webhook alerts</h3>
-            <p data-i18n="cap.3_body">Bundles acme.sh for AliDNS, Cloudflare, Tencent, DNSPod, Route53, Huawei, GoDaddy, and Namecheap with auto-renewal and separate HTTPS toggles. SSRF-safe alerts support Telegram, Bark, Feishu, WeCom, DingTalk, and Webhooks.</p>
+            <h3 data-i18n="cap.3_title">Six-format subscriptions and async federation</h3>
+            <p data-i18n="cap.3_body">Auto-adapt feeds for v2rayN, Clash, sing-box, Surge, Loon, and Shadowrocket with expiry, traffic quotas, IPv6 /64 online IP audits, read-only /portal pages, and 16-peer async federation.</p>
           </article>
           <article class="editorial-item">
-            <h3 data-i18n="cap.4_title">Hardened security defaults out of the box</h3>
-            <p data-i18n="cap.4_body">Binds admin to 127.0.0.1:20890 and clash_api to loopback 20891 with random secrets, HttpOnly SameSite=Strict cookies, CSRF, brute-force lockout, private/CGNAT IP rejection on public inbounds, cap_drop: ALL, and redacted logs.</p>
+            <h3 data-i18n="cap.4_title">Live SVG topology and Telegram Bot ops</h3>
+            <p data-i18n="cap.4_body">Inspect live throughput, region failover history, and candidate latency right in the console. Run DM-only /status, /doctor, /usage, and /sync commands via Telegram with strict numeric allowlists and redacted replies.</p>
+          </article>
+          <article class="editorial-item">
+            <h3 data-i18n="cap.5_title">8-provider DNS-01 HTTPS and encrypted restore</h3>
+            <p data-i18n="cap.5_body">Issue and auto-renew wildcard certificates across eight DNS APIs with separate subscription and admin HTTPS switches. Browse, pull, and preview WebDAV or S3 AES-256-CBC backups using explicit passphrase confirmation.</p>
+          </article>
+          <article class="editorial-item">
+            <h3 data-i18n="cap.6_title">Hardened non-root runtime and strict SSO</h3>
+            <p data-i18n="cap.6_body">Protect access with TOTP 2FA, fail-closed reverse-proxy SSO, persisted session revocations, dynamic SSRF guards, and an optional non-root read-only Compose file (UID 10001, cap_drop: ALL).</p>
           </article>
         </div>
       </div>
@@ -253,14 +293,14 @@
     <section class="section section-tinted reveal" id="console">
       <div class="container">
         <h2 class="section-title" data-i18n="console.title">Zero-JSON Web Admin console</h2>
-        <p class="section-desc" data-i18n="console.desc">Enters Setup Mode automatically on first boot. Five focused views handle onboarding, parse previews, custom subscriptions, TLS automation, and logs in English or Chinese.</p>
+        <p class="section-desc" data-i18n="console.desc">Five focused views cover live topology, upstream parsing, multi-format distribution, DNS-01 TLS, Telegram Bot ops, and encrypted backup restore in English or Chinese.</p>
 
         <div class="tabs-shell" data-tabs-group="console">
           <div class="tablist" focusgroup="tablist nomemory" aria-label="Web Admin console views" data-i18n-aria-label="console.tablist_aria">
             <button type="button" id="c-tab-dash" class="tab-btn" aria-selected="true" focusgroupstart data-i18n="console.tab_dash">Dashboard &amp; Doctor</button>
-            <button type="button" id="c-tab-regions" class="tab-btn" data-i18n="console.tab_regions">Regions &amp; Subs</button>
-            <button type="button" id="c-tab-subs" class="tab-btn" data-i18n="console.tab_subs">Custom Subscriptions</button>
-            <button type="button" id="c-tab-tls" class="tab-btn" data-i18n="console.tab_tls">TLS &amp; HTTPS</button>
+            <button type="button" id="c-tab-regions" class="tab-btn" data-i18n="console.tab_regions">Regions &amp; Routing</button>
+            <button type="button" id="c-tab-subs" class="tab-btn" data-i18n="console.tab_subs">Subs &amp; Federation</button>
+            <button type="button" id="c-tab-tls" class="tab-btn" data-i18n="console.tab_tls">TLS, SSO &amp; Bot Ops</button>
             <button type="button" id="c-tab-logs" class="tab-btn" data-i18n="console.tab_logs">Logs &amp; Backup</button>
           </div>
 
@@ -270,21 +310,21 @@
               <div class="panel-frame">
                 <div class="mock-chrome">
                   <span class="mock-url mono">http://127.0.0.1:20890</span>
-                  <span class="mock-view-name" data-i18n="console.mock_dash_title">Overview dashboard and 6-step Doctor check</span>
+                  <span class="mock-view-name" data-i18n="console.mock_dash_title">Live topology, traffic trends, and 7-step Doctor check</span>
                 </div>
                 <div class="mock-body">
                   <div class="mock-kv-grid">
                     <div class="mock-kv">
                       <span class="mock-label" data-i18n="mock.dash_k1">Live telemetry</span>
-                      <strong class="mock-val mono">↑ 1.2 MB/s · ↓ 8.4 MB/s · 24 conns</strong>
+                      <strong class="mock-val mono">↑ 1.8 MB/s · ↓ 12.6 MB/s · 31 conns</strong>
                     </div>
                     <div class="mock-kv">
                       <span class="mock-label" data-i18n="mock.dash_k2">Public entry</span>
-                      <strong class="mock-val mono">:20820 Reality · :20821 Hy2</strong>
+                      <strong class="mock-val mono">:20820 Reality · :20821 Hy2 · :20823 AnyTLS</strong>
                     </div>
                     <div class="mock-kv">
-                      <span class="mock-label" data-i18n="mock.dash_k3">TLS certificate</span>
-                      <strong class="mock-val" data-i18n="mock.dash_v3">Let's Encrypt, 68 days left</strong>
+                      <span class="mock-label" data-i18n="mock.dash_k3">TLS &amp; Fleet</span>
+                      <strong class="mock-val" data-i18n="mock.dash_v3">Let's Encrypt, 82 days · 3 peers online</strong>
                     </div>
                   </div>
                   <div class="mock-list" aria-label="Doctor checks">
@@ -294,120 +334,121 @@
                     <div class="mock-row"><span class="mono">4</span><span data-i18n="mock.doc_4">Token-authenticated subscription fetch</span><span class="mock-ok" data-i18n="mock.pass">Pass</span></div>
                     <div class="mock-row"><span class="mono">5</span><span data-i18n="mock.doc_5">Unauthenticated path 404 blocking</span><span class="mock-ok" data-i18n="mock.pass">Pass</span></div>
                     <div class="mock-row"><span class="mono">6</span><span data-i18n="mock.doc_6">LAN proxy egress IP probe</span><span class="mock-ok" data-i18n="mock.pass">Pass</span></div>
+                    <div class="mock-row"><span class="mono">7</span><span data-i18n="mock.doc_7">Linux TUN capability and DNS gate</span><span class="mock-ok" data-i18n="mock.pass">Pass</span></div>
                   </div>
                 </div>
               </div>
             </div>
 
-            <!-- Panel 2: Regions -->
+            <!-- Panel 2: Regions & Routing -->
             <div role="tabpanel" aria-labelledby="c-tab-regions" hidden>
               <div class="panel-frame">
                 <div class="mock-chrome">
                   <span class="mock-url mono">http://127.0.0.1:20890/#regions</span>
-                  <span class="mock-view-name" data-i18n="console.mock_reg_title">Region subscriptions and live parse preview</span>
+                  <span class="mock-view-name" data-i18n="console.mock_reg_title">Node Inspector, WireGuard import, and smart routing</span>
                 </div>
                 <div class="mock-body">
                   <div class="mock-list">
                     <div class="mock-row mock-row-wide">
-                      <strong class="mono">auto</strong>
-                      <span class="mono muted">:20810</span>
-                      <span data-i18n="mock.reg_auto">urltest auto latency (reuses all regions)</span>
-                    </div>
-                    <div class="mock-row mock-row-wide">
                       <strong class="mono">jp</strong>
-                      <span class="mono muted">:20811</span>
-                      <span class="mono">(JP|东京|大阪) · anytls &gt; vless &gt; hy2</span>
-                    </div>
-                    <div class="mock-row mock-row-wide">
-                      <strong class="mono">sg</strong>
-                      <span class="mono muted">:20812</span>
-                      <span class="mono">(SG|新加坡) · exclude: (到期|剩余)</span>
+                      <span class="mono muted">:20811 · top_n=2</span>
+                      <span data-i18n="mock.reg_jp">Node Inspector: Pin/Block, candidate delay probe, failover remarks</span>
                     </div>
                     <div class="mock-row mock-row-wide">
                       <strong class="mono">us</strong>
-                      <span class="mono muted">:20813</span>
-                      <span class="mono">top_n=2 · detour: res-us</span>
+                      <span class="mono muted">:20812 · detour</span>
+                      <span data-i18n="mock.reg_us">WireGuard .conf paste import (client-side, strips PreUp/PostUp)</span>
+                    </div>
+                    <div class="mock-row mock-row-wide">
+                      <strong class="mono">rules</strong>
+                      <span class="mono muted">9 .srs presets</span>
+                      <span data-i18n="mock.reg_rules">Scoped direct DNS resolve guard + private/CGNAT/NAT64 reject</span>
+                    </div>
+                    <div class="mock-row mock-row-wide">
+                      <strong class="mono">client</strong>
+                      <span class="mono muted">sub_custom_rules</span>
+                      <span data-i18n="mock.reg_custom">Up to 100 structured rules compiled to Clash, sing-box, Surge, Loon</span>
                     </div>
                   </div>
-                  <p class="mock-footnote" data-i18n="mock.reg_note">Runs sing-box check under a cross-process sync_lock before saving, and rolls back atomically on error without dropping active traffic.</p>
+                  <p class="mock-footnote" data-i18n="mock.reg_note">Every save validates with sing-box check under a cross-process sync_lock and rolls back atomically on error without dropping active traffic.</p>
                 </div>
               </div>
             </div>
 
-            <!-- Panel 3: Custom Subscriptions -->
+            <!-- Panel 3: Subscriptions & Federation -->
             <div role="tabpanel" aria-labelledby="c-tab-subs" hidden>
               <div class="panel-frame">
                 <div class="mock-chrome">
                   <span class="mock-url mono">http://127.0.0.1:20890/#export</span>
-                  <span class="mock-view-name" data-i18n="console.mock_sub_title">Default feed and strongly isolated subscriptions</span>
+                  <span class="mock-view-name" data-i18n="console.mock_sub_title">Six-format feeds, quotas, and async federation</span>
                 </div>
                 <div class="mock-body">
                   <div class="mock-list">
                     <div class="mock-row mock-row-wide">
                       <strong data-i18n="mock.sub_default">Default combined feed</strong>
-                      <span class="mono muted">auto, jp, sg, us</span>
-                      <span class="mono">/sub/&lt;token&gt;</span>
+                      <span class="mono muted">6 formats · QR</span>
+                      <span class="mono">/sub/&lt;token&gt; · /portal/&lt;token&gt;</span>
                     </div>
                     <div class="mock-row mock-row-wide">
                       <strong data-i18n="mock.sub_team">Team shared feed</strong>
                       <span class="mono muted">jp, sg · 12.4 / 100 GB</span>
-                      <span data-i18n="mock.sub_active">Active · Userinfo &amp; QR</span>
+                      <span data-i18n="mock.sub_active">Scoped route_rule_ids · IPv6 /64 IP audit</span>
                     </div>
                     <div class="mock-row mock-row-wide">
-                      <strong data-i18n="mock.sub_guest">Guest temporary feed</strong>
-                      <span class="mono muted">us · exp 2027-01-31</span>
-                      <span data-i18n="mock.sub_paused">Auto-pauses on expiry/cap</span>
+                      <strong data-i18n="mock.sub_fed">Federation mesh</strong>
+                      <span class="mono muted">3 / 16 peers</span>
+                      <span data-i18n="mock.sub_fed_state">Async 202 sync · anti-resurrection · /fed-status</span>
                     </div>
                   </div>
-                  <p class="mock-footnote" data-i18n="mock.sub_note">Each custom subscription uses a unique VLESS UUID. Destructive key and token rotation controls stay collapsed by default to avoid accidental outages.</p>
+                  <p class="mock-footnote" data-i18n="mock.sub_note">Each custom subscription uses isolated credentials and inherits or selects specific routing rules. Blocking rules automatically cover every regional inbound user.</p>
                 </div>
               </div>
             </div>
 
-            <!-- Panel 4: TLS & HTTPS -->
+            <!-- Panel 4: TLS, SSO & Bot Ops -->
             <div role="tabpanel" aria-labelledby="c-tab-tls" hidden>
               <div class="panel-frame">
                 <div class="mock-chrome">
                   <span class="mock-url mono">http://127.0.0.1:20890/#tls</span>
-                  <span class="mock-view-name" data-i18n="console.mock_tls_title">8-provider DNS-01 issuance &amp; independent HTTPS</span>
+                  <span class="mock-view-name" data-i18n="console.mock_tls_title">DNS-01 HTTPS, access security, and Telegram Bot ops</span>
                 </div>
                 <div class="mock-body">
                   <div class="mock-kv-grid">
                     <div class="mock-kv">
-                      <span class="mock-label" data-i18n="mock.tls_k1">CA and SAN options</span>
-                      <strong class="mock-val" data-i18n="mock.tls_v1">Let's Encrypt / ZeroSSL, optional wildcard</strong>
+                      <span class="mock-label" data-i18n="mock.tls_k1">CA and DNS providers</span>
+                      <strong class="mock-val" data-i18n="mock.tls_v1">8 DNS APIs, LE / ZeroSSL, wildcard</strong>
                     </div>
                     <div class="mock-kv">
-                      <span class="mock-label" data-i18n="mock.tls_k2">Auto-renewal schedule</span>
-                      <strong class="mock-val" data-i18n="mock.tls_v2">Checks every 12h, renews within 30 days</strong>
+                      <span class="mock-label" data-i18n="mock.tls_k2">Admin security</span>
+                      <strong class="mock-val" data-i18n="mock.tls_v2">TOTP 2FA, proxy SSO, 128 KiB revocation</strong>
                     </div>
                     <div class="mock-kv">
-                      <span class="mock-label" data-i18n="mock.tls_k3">Hot reload interval</span>
-                      <strong class="mock-val" data-i18n="mock.tls_v3">sub_server reloads certs every 5s</strong>
+                      <span class="mock-label" data-i18n="mock.tls_k3">Telegram Bot ops</span>
+                      <strong class="mock-val" data-i18n="mock.tls_v3">DM allowlist, dedicated token option</strong>
                     </div>
                   </div>
                   <div class="mock-list">
-                    <div class="mock-row"><span class="mono">sub</span><span data-i18n="mock.tls_sw1">Enable HTTPS for subscriptions (separate toggle)</span><span class="mock-ok" data-i18n="mock.enabled">On</span></div>
-                    <div class="mock-row"><span class="mono">ui</span><span data-i18n="mock.tls_sw2">Enable HTTPS for Web Admin (opt-in after issue)</span><span class="mock-ok" data-i18n="mock.optional">Opt-in</span></div>
-                    <div class="mock-row"><span class="mono">pem</span><span data-i18n="mock.tls_sw3">Manual PEM upload (fullchain / privkey)</span><span class="mock-ok" data-i18n="mock.supported">Ready</span></div>
+                    <div class="mock-row"><span class="mono">sub</span><span data-i18n="mock.tls_sw1">Independent HTTPS toggles for subscriptions &amp; Web Admin</span><span class="mock-ok" data-i18n="mock.enabled">On</span></div>
+                    <div class="mock-row"><span class="mono">bot</span><span data-i18n="mock.tls_sw2">/status, /doctor, /usage, /sync, /help (zero-secret plain text)</span><span class="mock-ok" data-i18n="mock.optional">Opt-in</span></div>
+                    <div class="mock-row"><span class="mono">alert</span><span data-i18n="mock.tls_sw3">6 SSRF-safe channels with pinned-IP HTTPS and cooldowns</span><span class="mock-ok" data-i18n="mock.supported">Ready</span></div>
                   </div>
                 </div>
               </div>
             </div>
 
-            <!-- Panel 5: Logs & Backup -->
+            <!-- Panel 5: Logs & Encrypted Backup -->
             <div role="tabpanel" aria-labelledby="c-tab-logs" hidden>
               <div class="panel-frame">
                 <div class="mock-chrome">
-                  <span class="mock-url mono">http://127.0.0.1:20890/#tls</span>
-                  <span class="mock-view-name" data-i18n="console.mock_log_title">Redacted log stream and backup restore</span>
+                  <span class="mock-url mono">http://127.0.0.1:20890/#global</span>
+                  <span class="mock-view-name" data-i18n="console.mock_log_title">Redacted SSE logs, audit history, and remote backup restore</span>
                 </div>
                 <div class="mock-body">
                   <pre class="mock-log mono"><code>[supervisor] Synced /data/config.json (LAN auth users: 1)
 [sub_server] 192.0.2.10 GET /sub/&lt;redacted&gt; -&gt; 200
-[sub_server] 192.0.2.44 GET / -&gt; 404
-[acme] Next renewal check scheduled in 12h (valid: 68d left)</code></pre>
-                  <p class="mock-footnote" data-i18n="mock.log_note">Live logs redact subscription tokens and secrets automatically with keyword filtering. JSON backup restore keeps admin HTTPS state synchronized.</p>
+[backup_sync] WebDAV PROPFIND listed 4 encrypted snapshots (&lt;= 10 MiB)
+[audit] tg:123456789 telegram_sync -&gt; OK (0 secrets leaked)</code></pre>
+                  <p class="mock-footnote" data-i18n="mock.log_note">SSE log streams stop immediately on tab switch, logout, or session revocation. Remote WebDAV and S3 backups require explicit passphrase entry before preview or atomic restore.</p>
                 </div>
               </div>
             </div>
@@ -419,14 +460,16 @@
     <!-- Deployment Workbench & Protocol Coverage -->
     <section class="section reveal" id="deploy">
       <div class="container">
-        <h2 class="section-title" data-i18n="deploy.title">Deploy in minutes on Docker or bare metal</h2>
-        <p class="section-desc" data-i18n="deploy.desc">Use multi-arch linux/amd64 and linux/arm64 GHCR images, or install directly as a Linux systemd or macOS launchd service with scripts/baremetal.sh.</p>
+        <h2 class="section-title" data-i18n="deploy.title">Deploy your way with safe defaults</h2>
+        <p class="section-desc" data-i18n="deploy.desc">Choose multi-arch GHCR images, non-root read-only hardening, Linux TUN transparent gateway mode, one-line setup, or cross-platform bare metal.</p>
 
         <div class="tabs-shell" data-tabs-group="deploy">
           <div class="tablist" focusgroup="tablist nomemory" aria-label="Deployment method" data-i18n-aria-label="deploy.tablist_aria">
             <button type="button" id="d-tab-ghcr" class="tab-btn" aria-selected="true" focusgroupstart data-i18n="deploy.tab_ghcr">Docker (GHCR)</button>
-            <button type="button" id="d-tab-local" class="tab-btn" data-i18n="deploy.tab_local">Docker (Local build)</button>
-            <button type="button" id="d-tab-bare" class="tab-btn" data-i18n="deploy.tab_bare">Linux / macOS Bare-metal</button>
+            <button type="button" id="d-tab-hardened" class="tab-btn" data-i18n="deploy.tab_hardened">Hardened Non-Root</button>
+            <button type="button" id="d-tab-tun" class="tab-btn" data-i18n="deploy.tab_tun">Linux TUN Gateway</button>
+            <button type="button" id="d-tab-install" class="tab-btn" data-i18n="deploy.tab_install">One-Line Installer</button>
+            <button type="button" id="d-tab-bare" class="tab-btn" data-i18n="deploy.tab_bare">Bare-metal</button>
           </div>
 
           <div class="tab-panels-stack">
@@ -454,12 +497,12 @@ cat data/admin_password.txt</code></pre>
               </div>
             </div>
 
-            <div role="tabpanel" aria-labelledby="d-tab-local" hidden>
+            <div role="tabpanel" aria-labelledby="d-tab-hardened" hidden>
               <div class="panel-frame code-panel">
                 <div class="code-header">
-                  <span class="code-label mono">docker-compose.yml</span>
+                  <span class="code-label mono">docker-compose.hardened.yml</span>
                   <span class="copy">
-                    <button type="button" class="copy-button" command="--copy" commandfor="code-local" aria-label="Copy local build commands" data-i18n-aria-label="copy.local">
+                    <button type="button" class="copy-button" command="--copy" commandfor="code-hardened" aria-label="Copy hardened deploy commands" data-i18n-aria-label="copy.hardened">
                       <svg class="icon-svg icon-copy" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <rect x="9" y="9" width="13" height="13" rx="2"></rect>
                         <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
@@ -471,10 +514,57 @@ cat data/admin_password.txt</code></pre>
                     <span class="copy-tip" role="status"></span>
                   </span>
                 </div>
-                <pre class="code-block mono" tabindex="0"><code id="code-local">cp .env.example .env
-docker compose up -d --build
-docker compose exec relay relay-cli doctor</code></pre>
-                <p class="code-note" data-i18n="deploy.note_local">Bundles sing-box v1.14.9 and acme.sh v3.1.0 with zero docker.sock access and cap_drop: ALL enabled by default.</p>
+                <pre class="code-block mono" tabindex="0"><code id="code-hardened">chown -R 10001:10001 ./data
+docker compose -f docker-compose.hardened.yml up -d</code></pre>
+                <p class="code-note" data-i18n="deploy.note_hardened">Runs as UID/GID 10001 with read_only: true, cap_drop: [ALL], no-new-privileges:true, and tmpfs /tmp. Verified in E2E smoke tests.</p>
+              </div>
+            </div>
+
+            <div role="tabpanel" aria-labelledby="d-tab-tun" hidden>
+              <div class="panel-frame code-panel">
+                <div class="code-header">
+                  <span class="code-label mono">docker-compose.tun.yml</span>
+                  <span class="copy">
+                    <button type="button" class="copy-button" command="--copy" commandfor="code-tun" aria-label="Copy Linux TUN deploy commands" data-i18n-aria-label="copy.tun">
+                      <svg class="icon-svg icon-copy" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                      </svg>
+                      <svg class="icon-svg icon-check" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M20 6 9 17l-5-5"></path>
+                      </svg>
+                    </button>
+                    <span class="copy-tip" role="status"></span>
+                  </span>
+                </div>
+                <pre class="code-block mono" tabindex="0"><code id="code-tun">sudo sysctl -w net.ipv4.ip_forward=1
+sudo iptables -I DOCKER-USER -i rb-tun0 -j ACCEPT &amp;&amp; sudo iptables -I DOCKER-USER -o rb-tun0 -j ACCEPT
+docker compose -f docker-compose.tun.yml up -d</code></pre>
+                <p class="code-note" data-i18n="deploy.note_tun">Linux hosts only. Uses network_mode: host, cap_add: [NET_ADMIN], /dev/net/tun, and requires dns_mode="custom" before activation.</p>
+              </div>
+            </div>
+
+            <div role="tabpanel" aria-labelledby="d-tab-install" hidden>
+              <div class="panel-frame code-panel">
+                <div class="code-header">
+                  <span class="code-label mono">scripts/install.sh</span>
+                  <span class="copy">
+                    <button type="button" class="copy-button" command="--copy" commandfor="code-install" aria-label="Copy installer commands" data-i18n-aria-label="copy.install">
+                      <svg class="icon-svg icon-copy" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                      </svg>
+                      <svg class="icon-svg icon-check" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M20 6 9 17l-5-5"></path>
+                      </svg>
+                    </button>
+                    <span class="copy-tip" role="status"></span>
+                  </span>
+                </div>
+                <pre class="code-block mono" tabindex="0"><code id="code-install">bash scripts/install.sh --mode docker
+# Or bare-metal Linux systemd / macOS launchd:
+bash scripts/install.sh --mode baremetal</code></pre>
+                <p class="code-note" data-i18n="deploy.note_install">Also includes ready-to-use NAS and panel templates under deploy/ for 1Panel, CasaOS, Synology, and Unraid.</p>
               </div>
             </div>
 
@@ -507,20 +597,20 @@ docker compose exec relay relay-cli doctor</code></pre>
         <!-- Supported Formats & Protocols Summary -->
         <div class="protocol-summary">
           <div class="protocol-col">
-            <h3 data-i18n="proto.formats_title">Subscription formats</h3>
-            <p data-i18n="proto.formats_body">Base64 share links (URL-safe and padding-tolerant), plain URI lists, native sing-box JSON, Clash / Mihomo YAML, and local file:// paths.</p>
+            <h3 data-i18n="proto.formats_title">Six downstream formats</h3>
+            <p data-i18n="proto.formats_body">v2rayN Base64, Clash / Mihomo YAML, sing-box 1.14 JSON, Surge 5+, Loon, and Shadowrocket with User-Agent auto-detection and ETag caching.</p>
           </div>
           <div class="protocol-col">
-            <h3 data-i18n="proto.outbound_title">Outbound &amp; routing</h3>
-            <p class="mono" data-i18n="proto.outbound_body">anytls, vless, hysteria2, tuic, trojan, vmess, shadowsocks + static socks/http detour exits &amp; domain route_rules</p>
+            <h3 data-i18n="proto.outbound_title">Outbound and exit protocols</h3>
+            <p class="mono" data-i18n="proto.outbound_body">anytls, vless, hysteria2 (+mport), tuic, trojan, vmess, shadowsocks + socks/http/wireguard/uri exits</p>
           </div>
           <div class="protocol-col">
-            <h3 data-i18n="proto.public_title">Public inbound</h3>
-            <p data-i18n="proto.public_body">VLESS + Reality + Vision (TCP 20820) and optional Hysteria2 (UDP 20821), isolated per subscription.</p>
+            <h3 data-i18n="proto.public_title">Public inbounds</h3>
+            <p data-i18n="proto.public_body">VLESS + Reality (20820), optional Hysteria2 (20821 + mport), WS (20822), AnyTLS (20823), TUIC v5 (20824), and Linux TUN.</p>
           </div>
           <div class="protocol-col">
-            <h3 data-i18n="proto.lan_title">LAN inbound</h3>
-            <p data-i18n="proto.lan_body">Authenticated mixed (HTTP + SOCKS5) ports per region, restrictable via lan_listen.</p>
+            <h3 data-i18n="proto.lan_title">LAN inbound and quality gates</h3>
+            <p data-i18n="proto.lan_body">Authenticated mixed (HTTP + SOCKS5) per region, verified by ruff, mypy (37 files), node --test, dual-pass E2E, and Playwright CI.</p>
           </div>
         </div>
       </div>
@@ -529,8 +619,8 @@ docker compose exec relay relay-cli doctor</code></pre>
     <!-- Ports & Firewall Responsive Table -->
     <section class="section section-tinted reveal" id="ports">
       <div class="container">
-        <h2 class="section-title" data-i18n="ports.title">Clear port boundaries by default</h2>
-        <p class="section-desc" data-i18n="ports.desc">Designed for a minimal attack surface: only the single public entry port is required externally, while admin and LAN proxies stay private.</p>
+        <h2 class="section-title" data-i18n="ports.title">Minimal attack surface by default</h2>
+        <p class="section-desc" data-i18n="ports.desc">Only the primary public entry port is required externally. Optional protocols stay disabled until enabled, while admin, API, and LAN proxies remain private.</p>
 
         <div tabindex="0" role="region" aria-labelledby="ports-caption" class="table-wrapper">
           <table class="ports-table" id="ports-table">
@@ -548,31 +638,55 @@ docker compose exec relay relay-cli doctor</code></pre>
                 <th scope="row" class="mono">TCP 20820</th>
                 <td data-i18n="ports.r1_proto">VLESS + Reality + Vision</td>
                 <td class="expose-required" data-i18n="ports.r1_expose">Required</td>
-                <td data-i18n="ports.r1_note">Single public proxy entry shared by all regions</td>
+                <td data-i18n="ports.r1_note">Primary single-port entry shared by all regions</td>
               </tr>
               <tr>
                 <th scope="row" class="mono">UDP 20821</th>
-                <td data-i18n="ports.r5_proto">Hysteria2 (optional QUIC/H3)</td>
+                <td data-i18n="ports.r5_proto">Hysteria2 (QUIC/H3 + mport)</td>
                 <td class="expose-optional" data-i18n="ports.r5_expose">Optional</td>
-                <td data-i18n="ports.r5_note">Off by default; requires TLS cert and uncommenting UDP mapping</td>
+                <td data-i18n="ports.r5_note">Requires TLS cert; use host DNAT templates for mport (never map wide ranges in Compose)</td>
+              </tr>
+              <tr>
+                <th scope="row" class="mono">TCP 20822</th>
+                <td data-i18n="ports.r6_proto">VLESS + WebSocket (CDN)</td>
+                <td class="expose-optional" data-i18n="ports.r6_expose">Optional</td>
+                <td data-i18n="ports.r6_note">Standalone TLS or 127.0.0.1 reverse-proxy mode</td>
+              </tr>
+              <tr>
+                <th scope="row" class="mono">TCP 20823</th>
+                <td data-i18n="ports.r7_proto">AnyTLS</td>
+                <td class="expose-optional" data-i18n="ports.r7_expose">Optional</td>
+                <td data-i18n="ports.r7_note">Off by default; requires TLS certificate</td>
+              </tr>
+              <tr>
+                <th scope="row" class="mono">UDP 20824</th>
+                <td data-i18n="ports.r8_proto">TUIC v5</td>
+                <td class="expose-optional" data-i18n="ports.r8_expose">Optional</td>
+                <td data-i18n="ports.r8_note">Off by default; requires TLS certificate</td>
               </tr>
               <tr>
                 <th scope="row" class="mono">TCP 20880</th>
                 <td data-i18n="ports.r2_proto">Subscription HTTP/HTTPS server</td>
                 <td class="expose-optional" data-i18n="ports.r2_expose">Optional</td>
-                <td data-i18n="ports.r2_note">Expose only when refreshing v2rayN or mobile feeds remotely</td>
+                <td data-i18n="ports.r2_note">Expose only for remote feeds, /portal, or /fed-status</td>
               </tr>
               <tr>
                 <th scope="row" class="mono">20890</th>
                 <td data-i18n="ports.r3_proto">Web Admin console</td>
                 <td class="expose-deny" data-i18n="ports.r3_expose">Never expose</td>
-                <td data-i18n="ports.r3_note">Binds to 127.0.0.1 by default; use LAN IP or VPN for remote access</td>
+                <td data-i18n="ports.r3_note">Defaults to 127.0.0.1; use LAN, VPN, or trusted proxy SSO</td>
+              </tr>
+              <tr>
+                <th scope="row" class="mono">127.0.0.1:20891</th>
+                <td data-i18n="ports.r9_proto">Internal clash_api</td>
+                <td class="expose-deny" data-i18n="ports.r9_expose">Loopback only</td>
+                <td data-i18n="ports.r9_note">Random Bearer secret (clash_api.json); set 0 to disable</td>
               </tr>
               <tr>
                 <th scope="row" class="mono">20810-20819</th>
                 <td data-i18n="ports.r4_proto">LAN mixed (HTTP/SOCKS5)</td>
                 <td class="expose-deny" data-i18n="ports.r4_expose">Never expose</td>
-                <td data-i18n="ports.r4_note">For trusted LAN clients only with username/password auth</td>
+                <td data-i18n="ports.r4_note">Trusted LAN clients only with username/password auth</td>
               </tr>
             </tbody>
           </table>
