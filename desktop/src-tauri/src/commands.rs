@@ -34,7 +34,7 @@ pub struct AppState {
     pub keychain: Arc<dyn SecretStore>,
     pub ui: Mutex<LocalUiState>,
     pub quitting: AtomicBool,
-    pub shutdown_done: AtomicBool,
+    pub shutdown_done: Mutex<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -259,7 +259,8 @@ impl AppState {
     }
 
     pub async fn graceful_shutdown(&self) {
-        if self.shutdown_done.swap(true, Ordering::SeqCst) {
+        let mut done = self.shutdown_done.lock().await;
+        if *done {
             return;
         }
         let _ = self.sysproxy.disable();
@@ -269,6 +270,7 @@ impl AppState {
         }
         self.supervisor.shutdown().await;
         self.core.shutdown().await;
+        *done = true;
     }
 }
 
@@ -952,7 +954,9 @@ pub async fn node_remove(
         }
         save_config(&state.paths.nodes_file, &cfg).map_err(|e| e.to_string())?;
     }
-    let _ = state.keychain.delete_secret(&node_id);
+    let kc = Arc::clone(&state.keychain);
+    let nid = node_id.clone();
+    let _ = tokio::task::spawn_blocking(move || kc.delete_secret(&nid)).await;
     state.remote.remove_node(&node_id).await;
     Ok(json!({ "removed": true }))
 }
@@ -976,12 +980,22 @@ pub async fn node_login(
 
     let mut keychain_error: Option<String> = None;
     if remember_in_keychain.unwrap_or(false) {
-        match state.keychain.set_secret(&node_id, &password) {
-            Ok(()) => {
-                if let Ok(updated) = state.set_node_saved_credential(&node_id, true).await {
-                    node = updated;
+        let kc = Arc::clone(&state.keychain);
+        let nid = node_id.clone();
+        let pw = password.clone();
+        let save_res = tokio::task::spawn_blocking(move || kc.set_secret(&nid, &pw))
+            .await
+            .map_err(|e| format!("keychain task failed: {e}"))
+            .and_then(|r| r);
+        match save_res {
+            Ok(()) => match state.set_node_saved_credential(&node_id, true).await {
+                Ok(updated) => node = updated,
+                Err(err) => {
+                    keychain_error = Some(format!(
+                        "Saved credential in OS Keychain, but failed to update node metadata: {err}"
+                    ));
                 }
-            }
+            },
             Err(err) => {
                 keychain_error = Some(err);
             }
@@ -1003,7 +1017,12 @@ pub async fn node_unlock_from_keychain(
     totp_code: Option<String>,
 ) -> Result<Value, String> {
     let node = state.find_node(&node_id).await?;
-    let secret = match state.keychain.get_secret(&node_id)? {
+    let kc = Arc::clone(&state.keychain);
+    let nid = node_id.clone();
+    let secret = match tokio::task::spawn_blocking(move || kc.get_secret(&nid))
+        .await
+        .map_err(|e| format!("keychain task failed: {e}"))??
+    {
         Some(s) => s,
         None => {
             let _ = state.set_node_saved_credential(&node_id, false).await;
@@ -1024,7 +1043,11 @@ pub async fn node_forget_keychain(
     node_id: String,
 ) -> Result<Value, String> {
     let _ = state.find_node(&node_id).await?;
-    state.keychain.delete_secret(&node_id)?;
+    let kc = Arc::clone(&state.keychain);
+    let nid = node_id.clone();
+    tokio::task::spawn_blocking(move || kc.delete_secret(&nid))
+        .await
+        .map_err(|e| format!("keychain task failed: {e}"))??;
     let updated = state.set_node_saved_credential(&node_id, false).await?;
     let view = state.build_node_view(&updated).await;
     Ok(json!({ "ok": true, "node": view }))

@@ -243,11 +243,26 @@ fn populate_region_submenu<R: Runtime>(
         .build(app)?;
     submenu.append(&auto)?;
 
+    let mut seen_tags = std::collections::HashSet::new();
     for r in &view.regions {
-        let label = if let Some(ms) = r.delay_ms {
-            format!("{} ({ms} ms)", r.remark)
+        if r.tag.is_empty() || !seen_tags.insert(r.tag.as_str()) {
+            continue;
+        }
+        let clean_remark: String = r
+            .remark
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(64)
+            .collect();
+        let display_name = if clean_remark.is_empty() {
+            r.tag.clone()
         } else {
-            r.remark.clone()
+            clean_remark
+        };
+        let label = if let Some(ms) = r.delay_ms {
+            format!("{display_name} ({ms} ms)")
+        } else {
+            display_name
         };
         let id = format!("{MENU_REGION_TAG_PREFIX}{}", r.tag);
         let item = CheckMenuItemBuilder::with_id(id, label)
@@ -264,13 +279,17 @@ fn populate_region_submenu<R: Runtime>(
 }
 
 fn region_signature(view: &LocalStateView) -> String {
-    let mut parts = Vec::with_capacity(view.regions.len() + 2);
-    parts.push(view.routing_mode.clone());
-    parts.push(view.active_region.clone());
-    for r in &view.regions {
-        parts.push(format!("{}:{}:{:?}", r.tag, r.remark, r.delay_ms));
-    }
-    parts.join("|")
+    let items: Vec<(&str, &str, Option<u64>)> = view
+        .regions
+        .iter()
+        .map(|r| (r.tag.as_str(), r.remark.as_str(), r.delay_ms))
+        .collect();
+    serde_json::to_string(&(
+        view.routing_mode.as_str(),
+        view.active_region.as_str(),
+        items,
+    ))
+    .unwrap_or_default()
 }
 
 fn handle_menu_event(app: &AppHandle, state: Arc<AppState>, menu_id: String) {

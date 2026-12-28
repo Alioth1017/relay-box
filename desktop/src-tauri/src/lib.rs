@@ -67,8 +67,8 @@ pub fn run() {
             None,
         ));
 
-    if updater::is_updater_configured() {
-        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    if let Some(pk) = updater::configured_pubkey() {
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().pubkey(pk).build());
     }
 
     let app = builder
@@ -92,7 +92,7 @@ pub fn run() {
                 keychain: Arc::new(OsKeychainStore::new()),
                 ui: Mutex::new(LocalUiState::default()),
                 quitting: AtomicBool::new(false),
-                shutdown_done: AtomicBool::new(false),
+                shutdown_done: Mutex::new(false),
             });
 
             app.manage(Arc::clone(&state));

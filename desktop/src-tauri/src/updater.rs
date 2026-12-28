@@ -237,15 +237,17 @@ pub fn parse_updater_manifest(
         None
     };
 
-    let update_available = is_newer_version(current_version, &latest_version);
+    let latest_clean = latest_version.trim().trim_start_matches(['v', 'V']);
+    let current_clean = current_version.trim().trim_start_matches(['v', 'V']);
+    let update_available = is_newer_version(current_clean, latest_clean);
     let message = if update_available {
         if download_url.is_some() {
-            format!("Update available: v{latest_version} (current v{current_version}).")
+            format!("Update available: v{latest_clean} (current v{current_clean}).")
         } else {
-            format!("Update v{latest_version} found, but no package is listed for {platform_key}.")
+            format!("Update v{latest_clean} found, but no package is listed for {platform_key}.")
         }
     } else {
-        format!("You are up to date (v{current_version}).")
+        format!("You are up to date (v{current_clean}).")
     };
 
     Ok(UpdaterCheckResult {
