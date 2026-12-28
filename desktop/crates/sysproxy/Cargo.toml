@@ -1,8 +1,8 @@
 [package]
 name = "relay-box-sysproxy"
-version = "3.0.0"
-edition = "2021"
-license = "MIT"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 description = "Cross-platform system proxy management with transactional backup and crash recovery"
 
 [dependencies]

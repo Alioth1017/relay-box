@@ -1,0 +1,101 @@
+name: Desktop CI
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "desktop/**"
+      - "app/**"
+      - "requirements.txt"
+      - ".github/workflows/desktop-ci.yml"
+  pull_request:
+    paths:
+      - "desktop/**"
+      - "app/**"
+      - "requirements.txt"
+      - ".github/workflows/desktop-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  desktop-ui-check:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Check desktop UI syntax
+        run: |
+          for f in desktop/ui/*.mjs; do
+            node --check "$f"
+          done
+
+      - name: Check desktop i18n parity
+        run: |
+          node --input-type=module - <<'JS'
+          import { MESSAGES } from "./desktop/ui/i18n.mjs";
+          const en = Object.keys(MESSAGES["en"] || {}).sort();
+          const zh = Object.keys(MESSAGES["zh-CN"] || {}).sort();
+          const missEn = zh.filter((k) => !en.includes(k));
+          const missZh = en.filter((k) => !zh.includes(k));
+          if (missEn.length || missZh.length || !en.length) {
+            console.error({ en: en.length, zh: zh.length, missEn, missZh });
+            process.exit(1);
+          }
+          console.log(`desktop i18n parity OK (${en.length}/${zh.length})`);
+          JS
+
+      - name: Enforce zero innerHTML in desktop UI
+        run: |
+          if grep -rnE '\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b' desktop/ui/; then
+            echo "ERROR: Unsafe HTML sink found in desktop/ui/"
+            exit 1
+          fi
+          echo "desktop UI XSS sink check OK"
+
+  rust-workspace:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-14, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libxdo-dev
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+
+      - name: Cache Cargo workspace
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop -> target
+
+      - name: Format check
+        run: cargo fmt --manifest-path desktop/Cargo.toml --all --check
+
+      - name: Clippy lint check
+        run: cargo clippy --manifest-path desktop/Cargo.toml --workspace --all-targets -- -D warnings
+
+      - name: Run workspace unit tests
+        run: cargo test --manifest-path desktop/Cargo.toml --workspace

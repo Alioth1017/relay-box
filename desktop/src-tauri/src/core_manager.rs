@@ -1,0 +1,750 @@
+use std::collections::VecDeque;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
+
+use relay_box_ipc::{CoreMode, TunCapabilities};
+use serde::Serialize;
+use serde_json::json;
+use tauri::{AppHandle, Emitter};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::process::{Child, Command};
+use tokio::sync::Mutex;
+use tokio::task::JoinHandle;
+
+use crate::config::{constant_time_eq, random_hex_token_32, redact_line};
+
+const MAX_LOG_LINES: usize = 500;
+const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
+const MAX_HTTP_BODY_BYTES: usize = 64 * 1024;
+const HTTP_IO_TIMEOUT: Duration = Duration::from_secs(5);
+const STOP_GRACEFUL_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[cfg(windows)]
+struct JobObjectGuard(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+unsafe impl Send for JobObjectGuard {}
+
+#[cfg(windows)]
+impl JobObjectGuard {
+    fn create_kill_on_close() -> Option<Self> {
+        use windows_sys::Win32::System::JobObjects::{
+            CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+        unsafe {
+            let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if handle.is_null() {
+                return None;
+            }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = SetInformationJobObject(
+                handle,
+                JobObjectExtendedLimitInformation,
+                std::ptr::addr_of!(info).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            if ok == 0 {
+                windows_sys::Win32::Foundation::CloseHandle(handle);
+                return None;
+            }
+            Some(Self(handle))
+        }
+    }
+
+    fn assign(&self, child: &Child) {
+        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+        if let Some(raw_handle) = child.raw_handle() {
+            unsafe {
+                let _ = AssignProcessToJobObject(self.0, raw_handle as _);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for JobObjectGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+struct ManagedCore {
+    mode: CoreMode,
+    child: Option<Child>,
+    pid: Option<u32>,
+    last_error: Option<String>,
+    #[cfg(windows)]
+    _job: Option<JobObjectGuard>,
+}
+
+impl Default for ManagedCore {
+    fn default() -> Self {
+        Self {
+            mode: CoreMode::Stopped,
+            child: None,
+            pid: None,
+            last_error: None,
+            #[cfg(windows)]
+            _job: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CoreStatusPayload {
+    pub running: bool,
+    pub pid: Option<u32>,
+    pub mode: &'static str,
+}
+
+/// Returns the M1 TUN capability report (privileged helper lands in M2).
+pub fn default_tun_capabilities() -> TunCapabilities {
+    let platform_ok = cfg!(any(
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "windows"
+    ));
+    TunCapabilities {
+        capable: false,
+        platform_ok,
+        dev_tun_ok: false,
+        cap_net_admin_ok: false,
+        helper_installed: false,
+        reason: "Privileged TUN helper will be installed in M2".to_string(),
+    }
+}
+
+/// Single owner of the local `sing-box` child process and its loopback control server.
+#[derive(Clone)]
+pub struct CoreManager {
+    inner: Arc<CoreManagerInner>,
+}
+
+struct CoreManagerInner {
+    data_dir: PathBuf,
+    runtime_dir: PathBuf,
+    sing_box_bin: StdMutex<Option<PathBuf>>,
+    token: String,
+    port: u16,
+    state: Mutex<ManagedCore>,
+    logs: Arc<StdMutex<VecDeque<String>>>,
+    app_handle: StdMutex<Option<AppHandle>>,
+    server_task: StdMutex<Option<JoinHandle<()>>>,
+}
+
+impl CoreManager {
+    pub async fn start_server(
+        data_dir: PathBuf,
+        runtime_dir: PathBuf,
+        sing_box_bin: Option<PathBuf>,
+    ) -> Result<Self, std::io::Error> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let port = listener.local_addr()?.port();
+        let token = random_hex_token_32();
+        let inner = Arc::new(CoreManagerInner {
+            data_dir,
+            runtime_dir,
+            sing_box_bin: StdMutex::new(sing_box_bin),
+            token,
+            port,
+            state: Mutex::new(ManagedCore::default()),
+            logs: Arc::new(StdMutex::new(VecDeque::with_capacity(MAX_LOG_LINES))),
+            app_handle: StdMutex::new(None),
+            server_task: StdMutex::new(None),
+        });
+
+        let mgr = Self {
+            inner: Arc::clone(&inner),
+        };
+        let task_mgr = mgr.clone();
+        let handle = tokio::spawn(async move {
+            loop {
+                match listener.accept().await {
+                    Ok((stream, _peer)) => {
+                        let req_mgr = task_mgr.clone();
+                        tokio::spawn(async move {
+                            let _ = handle_http_connection(stream, req_mgr).await;
+                        });
+                    }
+                    Err(_) => {
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                }
+            }
+        });
+        if let Ok(mut slot) = inner.server_task.lock() {
+            *slot = Some(handle);
+        }
+        Ok(mgr)
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.inner.port)
+    }
+
+    pub fn token(&self) -> &str {
+        &self.inner.token
+    }
+
+    pub fn set_app_handle(&self, handle: AppHandle) {
+        if let Ok(mut slot) = self.inner.app_handle.lock() {
+            *slot = Some(handle);
+        }
+    }
+
+    pub fn set_sing_box_bin(&self, path: Option<PathBuf>) {
+        if let Ok(mut slot) = self.inner.sing_box_bin.lock() {
+            *slot = path;
+        }
+    }
+
+    pub fn push_log(&self, raw_line: &str) {
+        let trimmed = raw_line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            return;
+        }
+        let clean = redact_line(trimmed);
+        if let Ok(mut buf) = self.inner.logs.lock() {
+            if buf.len() >= MAX_LOG_LINES {
+                buf.pop_front();
+            }
+            buf.push_back(clean.clone());
+        }
+        append_relay_log(&self.inner.runtime_dir, &clean);
+        if let Ok(slot) = self.inner.app_handle.lock() {
+            if let Some(handle) = slot.as_ref() {
+                let _ = handle.emit("local-log", json!({ "line": clean }));
+            }
+        }
+    }
+
+    pub fn get_logs(&self, limit: usize) -> Vec<String> {
+        let clamped = limit.clamp(1, MAX_LOG_LINES);
+        match self.inner.logs.lock() {
+            Ok(buf) => {
+                let skip = buf.len().saturating_sub(clamped);
+                buf.iter().skip(skip).cloned().collect()
+            }
+            Err(_) => Vec::new(),
+        }
+    }
+
+    pub async fn status(&self) -> CoreStatusPayload {
+        let mut st = self.inner.state.lock().await;
+        reconcile_child(&mut st);
+        let running = st.pid.is_some();
+        let mode_str = match st.mode {
+            CoreMode::User if running => "user",
+            CoreMode::HelperTun if running => "helper_tun",
+            _ => "stopped",
+        };
+        CoreStatusPayload {
+            running,
+            pid: st.pid,
+            mode: mode_str,
+        }
+    }
+
+    pub async fn last_error(&self) -> Option<String> {
+        self.inner.state.lock().await.last_error.clone()
+    }
+
+    pub async fn start_singbox(&self) -> Result<CoreStatusPayload, (u16, String)> {
+        let mut st = self.inner.state.lock().await;
+        reconcile_child(&mut st);
+        if let Some(pid) = st.pid {
+            return Ok(CoreStatusPayload {
+                running: true,
+                pid: Some(pid),
+                mode: "user",
+            });
+        }
+
+        let bin = self
+            .inner
+            .sing_box_bin
+            .lock()
+            .ok()
+            .and_then(|s| s.clone())
+            .filter(|p| p.is_file());
+        let Some(sing_box_bin) = bin else {
+            let msg = "sing-box binary not found on disk".to_string();
+            st.last_error = Some(msg.clone());
+            return Err((503, msg));
+        };
+
+        let config_path = self.inner.data_dir.join("config.json");
+        if !config_path.is_file() {
+            let msg = format!("config.json not found at {}", config_path.display());
+            st.last_error = Some(msg.clone());
+            return Err((400, msg));
+        }
+
+        let mut cmd = Command::new(&sing_box_bin);
+        cmd.arg("run")
+            .arg("-c")
+            .arg(&config_path)
+            .arg("--disable-color")
+            .current_dir(&self.inner.data_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(err) => {
+                let msg = format!("failed to spawn sing-box: {err}");
+                st.last_error = Some(msg.clone());
+                return Err((500, msg));
+            }
+        };
+
+        #[cfg(windows)]
+        let job = {
+            let j = JobObjectGuard::create_kill_on_close();
+            if let Some(ref guard) = j {
+                guard.assign(&child);
+            }
+            j
+        };
+
+        if let Some(stdout) = child.stdout.take() {
+            let mgr = self.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stdout).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    mgr.push_log(&format!("[sing-box] {line}"));
+                }
+            });
+        }
+        if let Some(stderr) = child.stderr.take() {
+            let mgr = self.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    mgr.push_log(&format!("[sing-box] {line}"));
+                }
+            });
+        }
+
+        let pid = child.id();
+        st.child = Some(child);
+        st.pid = pid;
+        st.mode = CoreMode::User;
+        st.last_error = None;
+        #[cfg(windows)]
+        {
+            st._job = job;
+        }
+        self.push_log(&format!(
+            "[desktop] sing-box core started (user mode, pid={})",
+            pid.unwrap_or(0)
+        ));
+        Ok(CoreStatusPayload {
+            running: true,
+            pid,
+            mode: "user",
+        })
+    }
+
+    pub async fn stop_singbox(&self) -> CoreStatusPayload {
+        let mut st = self.inner.state.lock().await;
+        if let Some(mut child) = st.child.take() {
+            terminate_child(&mut child).await;
+            self.push_log("[desktop] sing-box core stopped");
+        }
+        st.pid = None;
+        st.mode = CoreMode::Stopped;
+        #[cfg(windows)]
+        {
+            st._job = None;
+        }
+        CoreStatusPayload {
+            running: false,
+            pid: None,
+            mode: "stopped",
+        }
+    }
+
+    pub async fn restart_singbox(&self) -> Result<CoreStatusPayload, (u16, String)> {
+        let _ = self.stop_singbox().await;
+        self.start_singbox().await
+    }
+
+    pub async fn shutdown(&self) {
+        let _ = self.stop_singbox().await;
+        if let Ok(mut slot) = self.inner.server_task.lock() {
+            if let Some(handle) = slot.take() {
+                handle.abort();
+            }
+        }
+    }
+}
+
+fn reconcile_child(st: &mut ManagedCore) {
+    if let Some(child) = st.child.as_mut() {
+        match child.try_wait() {
+            Ok(Some(_exit)) => {
+                st.child = None;
+                st.pid = None;
+                st.mode = CoreMode::Stopped;
+                #[cfg(windows)]
+                {
+                    st._job = None;
+                }
+            }
+            Ok(None) => {
+                st.pid = child.id();
+            }
+            Err(_) => {
+                st.child = None;
+                st.pid = None;
+                st.mode = CoreMode::Stopped;
+            }
+        }
+    } else {
+        st.pid = None;
+        st.mode = CoreMode::Stopped;
+    }
+}
+
+async fn terminate_child(child: &mut Child) {
+    if let Ok(Some(_)) = child.try_wait() {
+        return;
+    }
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        if let Ok(raw_pid) = i32::try_from(pid) {
+            // SAFETY: sends SIGTERM only to the child process we spawned.
+            unsafe {
+                libc::kill(raw_pid, libc::SIGTERM);
+            }
+        }
+        if tokio::time::timeout(STOP_GRACEFUL_TIMEOUT, child.wait())
+            .await
+            .is_ok()
+        {
+            return;
+        }
+    }
+    let _ = child.kill().await;
+    let _ = tokio::time::timeout(STOP_GRACEFUL_TIMEOUT, child.wait()).await;
+}
+
+fn append_relay_log(runtime_dir: &Path, line: &str) {
+    if fs::create_dir_all(runtime_dir).is_err() {
+        return;
+    }
+    let path = runtime_dir.join("relay.log");
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    if let Ok(mut fh) = opts.open(path) {
+        let _ = writeln!(fh, "{line}");
+    }
+}
+
+async fn handle_http_connection(mut stream: TcpStream, mgr: CoreManager) -> std::io::Result<()> {
+    let mut reader = BufReader::new(&mut stream);
+    let mut header_bytes = 0usize;
+    let mut request_line = String::new();
+    let n = tokio::time::timeout(HTTP_IO_TIMEOUT, reader.read_line(&mut request_line))
+        .await
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;
+    if n == 0 {
+        return Ok(());
+    }
+    header_bytes += n;
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let raw_path = parts.next().unwrap_or("");
+    let path = raw_path.split('?').next().unwrap_or(raw_path);
+
+    let mut auth_header: Option<String> = None;
+    let mut duplicate_auth = false;
+    let mut content_length: usize = 0;
+
+    loop {
+        let mut line = String::new();
+        let read = tokio::time::timeout(HTTP_IO_TIMEOUT, reader.read_line(&mut line))
+            .await
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;
+        if read == 0 {
+            break;
+        }
+        header_bytes += read;
+        if header_bytes > MAX_HTTP_HEADER_BYTES {
+            write_json_response(
+                reader.into_inner(),
+                431,
+                "Request Header Fields Too Large",
+                &json!({"error": "headers too large"}),
+            )
+            .await?;
+            return Ok(());
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((name, val)) = trimmed.split_once(':') {
+            let lower = name.trim().to_ascii_lowercase();
+            let v = val.trim();
+            if lower == "authorization" {
+                if auth_header.is_some() {
+                    duplicate_auth = true;
+                } else {
+                    auth_header = Some(v.to_string());
+                }
+            } else if lower == "content-length" {
+                content_length = v.parse::<usize>().unwrap_or(usize::MAX);
+            }
+        }
+    }
+
+    if content_length > MAX_HTTP_BODY_BYTES {
+        write_json_response(
+            reader.into_inner(),
+            413,
+            "Payload Too Large",
+            &json!({"error": "body too large"}),
+        )
+        .await?;
+        return Ok(());
+    }
+    if content_length > 0 {
+        let mut discard = vec![0u8; content_length];
+        tokio::time::timeout(HTTP_IO_TIMEOUT, reader.read_exact(&mut discard))
+            .await
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;
+    }
+
+    let authorized = if duplicate_auth {
+        false
+    } else if let Some(raw_auth) = auth_header.as_deref() {
+        let mut split = raw_auth.splitn(2, ' ');
+        let scheme = split.next().unwrap_or("");
+        let presented = split.next().unwrap_or("").trim();
+        scheme.eq_ignore_ascii_case("bearer")
+            && !presented.is_empty()
+            && constant_time_eq(presented.as_bytes(), mgr.token().as_bytes())
+    } else {
+        false
+    };
+
+    let sock = reader.into_inner();
+    if !authorized {
+        write_json_response(sock, 401, "Unauthorized", &json!({"error": "unauthorized"})).await?;
+        return Ok(());
+    }
+
+    match (method, path) {
+        ("POST", "/singbox/start") => match mgr.start_singbox().await {
+            Ok(status) => write_json_response(sock, 200, "OK", &status).await,
+            Err((code, msg)) => {
+                let reason = match code {
+                    400 => "Bad Request",
+                    503 => "Service Unavailable",
+                    _ => "Internal Server Error",
+                };
+                write_json_response(sock, code, reason, &json!({"error": msg})).await
+            }
+        },
+        ("POST", "/singbox/restart") => match mgr.restart_singbox().await {
+            Ok(status) => write_json_response(sock, 200, "OK", &status).await,
+            Err((code, msg)) => {
+                let reason = match code {
+                    400 => "Bad Request",
+                    503 => "Service Unavailable",
+                    _ => "Internal Server Error",
+                };
+                write_json_response(sock, code, reason, &json!({"error": msg})).await
+            }
+        },
+        ("POST", "/singbox/stop") => {
+            let status = mgr.stop_singbox().await;
+            write_json_response(sock, 200, "OK", &status).await
+        }
+        ("GET", "/singbox/status") => {
+            let status = mgr.status().await;
+            write_json_response(sock, 200, "OK", &status).await
+        }
+        ("GET", "/tun/capability") => {
+            let caps = default_tun_capabilities();
+            write_json_response(sock, 200, "OK", &caps).await
+        }
+        (
+            _,
+            "/singbox/start" | "/singbox/restart" | "/singbox/stop" | "/singbox/status"
+            | "/tun/capability",
+        ) => {
+            write_json_response(
+                sock,
+                405,
+                "Method Not Allowed",
+                &json!({"error": "method_not_allowed"}),
+            )
+            .await
+        }
+        _ => write_json_response(sock, 404, "Not Found", &json!({"error": "not_found"})).await,
+    }
+}
+
+async fn write_json_response<T: Serialize>(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    body: &T,
+) -> std::io::Result<()> {
+    let payload = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        payload.len()
+    );
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(&payload).await?;
+    stream.flush().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn test_dirs(label: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "relay-box-core-mgr-test-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        let data = root.join("data");
+        let run = root.join("run");
+        fs::create_dir_all(&data).expect("mkdir data");
+        fs::create_dir_all(&run).expect("mkdir run");
+        (root, data, run)
+    }
+
+    #[tokio::test]
+    async fn control_server_enforces_bearer_auth_and_schemas() {
+        let (root, data, run) = test_dirs("auth");
+        let mgr = CoreManager::start_server(data, run, None)
+            .await
+            .expect("start server");
+        let client = reqwest::Client::new();
+        let base = mgr.url();
+
+        // Missing token -> 401
+        let resp = client
+            .get(format!("{base}/singbox/status"))
+            .send()
+            .await
+            .expect("request");
+        assert_eq!(resp.status(), 401);
+
+        // Wrong token -> 401
+        let resp = client
+            .get(format!("{base}/singbox/status"))
+            .bearer_auth("wrong-token")
+            .send()
+            .await
+            .expect("request");
+        assert_eq!(resp.status(), 401);
+
+        // Valid token -> /singbox/status
+        let resp = client
+            .get(format!("{base}/singbox/status"))
+            .bearer_auth(mgr.token())
+            .send()
+            .await
+            .expect("request");
+        assert_eq!(resp.status(), 200);
+        let status_json: serde_json::Value = resp.json().await.expect("json");
+        assert_eq!(status_json["running"], false);
+        assert_eq!(status_json["mode"], "stopped");
+        assert!(status_json["pid"].is_null());
+
+        // Valid token -> /tun/capability
+        let resp = client
+            .get(format!("{base}/tun/capability"))
+            .bearer_auth(mgr.token())
+            .send()
+            .await
+            .expect("request");
+        assert_eq!(resp.status(), 200);
+        let caps: TunCapabilities = resp.json().await.expect("caps json");
+        assert!(!caps.capable);
+        assert!(!caps.helper_installed);
+        assert!(caps.reason.contains("M2"));
+
+        // Missing sing-box binary -> clean 503 JSON (no panic)
+        let resp = client
+            .post(format!("{base}/singbox/start"))
+            .bearer_auth(mgr.token())
+            .send()
+            .await
+            .expect("request");
+        assert_eq!(resp.status(), 503);
+
+        // Wrong method -> 405, unknown path -> 404
+        let resp = client
+            .get(format!("{base}/singbox/start"))
+            .bearer_auth(mgr.token())
+            .send()
+            .await
+            .expect("request");
+        assert_eq!(resp.status(), 405);
+
+        let resp = client
+            .get(format!("{base}/nope"))
+            .bearer_auth(mgr.token())
+            .send()
+            .await
+            .expect("request");
+        assert_eq!(resp.status(), 404);
+
+        mgr.shutdown().await;
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn log_ring_buffer_is_bounded_and_redacted() {
+        let (root, data, run) = test_dirs("logs");
+        let mgr = CoreManager::start_server(data, run, None)
+            .await
+            .expect("start server");
+        for i in 0..550 {
+            mgr.push_log(&format!("line {i} Bearer secret-{i}"));
+        }
+        let lines = mgr.get_logs(500);
+        assert_eq!(lines.len(), 500);
+        assert!(lines[0].contains("line 50"));
+        assert!(!lines[0].contains("secret-50"));
+        assert!(lines[0].contains("[REDACTED]"));
+
+        mgr.shutdown().await;
+        let _ = fs::remove_dir_all(&root);
+    }
+}
