@@ -153,9 +153,9 @@ def run_ui_smoke(image: str) -> None:
             expect(page.locator("#login-view")).to_be_hidden()
 
             # 2. Switch language & theme
-            page.click('[data-set-lang="en"]')
+            page.click('#btn-lang-toggle [data-set-lang="en"]')
             expect(page.locator("html")).to_have_attribute("lang", "en")
-            page.click('[data-set-lang="zh-CN"]')
+            page.click('#btn-lang-toggle [data-set-lang="zh-CN"]')
             expect(page.locator("html")).to_have_attribute("lang", "zh-CN")
             page.click('[data-set-theme="dark"]')
             page.click('[data-set-theme="light"]')

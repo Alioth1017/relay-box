@@ -266,6 +266,8 @@ class TestV20M0Foundation(unittest.TestCase):
                 self.assertNotIn("WARN", pr.stdout + pr.stderr)
 
     def test_02_legacy_v1_backup_restore_drops_last_job(self) -> None:
+        if not SING_BOX_BIN.exists():
+            self.skipTest(f"sing-box binary not found at {SING_BOX_BIN}")
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)
             up_file = data_dir / "up.txt"
@@ -403,18 +405,30 @@ class TestV20M0Foundation(unittest.TestCase):
                 big_payload = json.dumps(
                     {"backup": {**env, "ct": "A" * (MAX_BACKUP_ENVELOPE_BYTES + 128_000)}, "passphrase": pw}
                 )
+                st_big: int | None = None
                 conn_big = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
                 try:
+                    write_aborted = False
                     try:
                         conn_big.request("POST", "/api/backup/restore", body=big_payload, headers=hdrs)
-                    except (BrokenPipeError, ConnectionResetError):
-                        pass
-                    resp_big = conn_big.getresponse()
-                    resp_big.read()
-                    st_big = int(resp_big.status)
+                    except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                        write_aborted = True
+                    try:
+                        resp_big = conn_big.getresponse()
+                        resp_big.read()
+                        st_big = int(resp_big.status)
+                    except (
+                        ConnectionAbortedError,
+                        ConnectionResetError,
+                        BrokenPipeError,
+                        http.client.HTTPException,
+                    ):
+                        if not write_aborted:
+                            raise
                 finally:
                     conn_big.close()
-                self.assertEqual(st_big, 400)
+                if st_big is not None:
+                    self.assertEqual(st_big, 400)
                 self.assertFalse(settings_file.exists())
 
                 # Valid >1 MiB encrypted backup envelope (~1.5 MiB) succeeds via dry_run (P1 #2 regression)

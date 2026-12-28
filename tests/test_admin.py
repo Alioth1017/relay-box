@@ -1607,6 +1607,9 @@ sys.exit(0)
             sub_srv.server_close()
 
     def test_security_pass2_redirects_auth_and_backup(self) -> None:
+        if not self.sb_bin.exists():
+            self.skipTest(f"sing-box binary not found at {self.sb_bin}")
+
         import http.client
         import ssl
 

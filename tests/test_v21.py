@@ -1056,6 +1056,8 @@ class TestV21RemoteBackupSecurity(unittest.TestCase):
                 _validate_s3_prefix(bad_p)
 
     def test_13_remote_restore_shared_gates_and_telegram_unsupported(self) -> None:
+        if not SING_BOX_BIN.exists():
+            self.skipTest(f"sing-box binary not found at {SING_BOX_BIN}")
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)
             # 1) Telegram returns supported: false
@@ -1251,6 +1253,8 @@ class TestV21RemoteBackupSecurity(unittest.TestCase):
             self.assertEqual(req_mock.call_args.args[1], "https://93.184.216.34/backups/backup-1.enc.json")
 
     def test_14_unified_audit_actor_sso_and_xff(self) -> None:
+        if not SING_BOX_BIN.exists():
+            self.skipTest(f"sing-box binary not found at {SING_BOX_BIN}")
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)
             up_file = data_dir / "up.txt"
