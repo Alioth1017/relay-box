@@ -551,6 +551,7 @@
       "confirm.title": "确认执行操作",
       "confirm.cancel": "取消",
       "confirm.ok": "确认执行",
+      "confirm.discard_leave": "放弃更改",
 
       // Toasts & Errors
       "copy.ok": "已复制{label}",
@@ -1467,6 +1468,7 @@
       "confirm.title": "Confirm Action",
       "confirm.cancel": "Cancel",
       "confirm.ok": "Confirm",
+      "confirm.discard_leave": "Discard Changes",
 
       // Toasts & Errors
       "copy.ok": "Copied {label}",

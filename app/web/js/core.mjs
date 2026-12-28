@@ -431,15 +431,18 @@ function runDeduped(key, fn) {
   return p;
 }
 
-function confirmAction(title, message) {
+function confirmAction(title, message, { confirmText } = {}) {
   const dialog = $("#confirm-dialog");
+  const okBtn = $("#confirm-dialog-ok");
   $("#confirm-dialog-title").textContent = title;
   $("#confirm-dialog-message").textContent = message;
+  if (okBtn) okBtn.textContent = confirmText || t("confirm.ok");
   return new Promise((resolve) => {
     const onClose = () => {
       const val = dialog.returnValue;
       dialog.returnValue = "";
       dialog.removeEventListener("close", onClose);
+      if (okBtn) okBtn.textContent = t("confirm.ok");
       resolve(val === "confirm");
     };
     dialog.addEventListener("close", onClose);

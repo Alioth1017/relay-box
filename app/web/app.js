@@ -266,11 +266,17 @@ function bindShellEvents() {
   const requestTabSwitch = async (targetTab) => {
     if (targetTab === state.activeTab) return;
     if (state.activeTab === "regions" && state.regionsDirty) {
-      const ok = await confirmAction(t("regions.unsaved_leave_title"), t("regions.unsaved_leave_body"));
+      const ok = await confirmAction(t("regions.unsaved_leave_title"), t("regions.unsaved_leave_body"), {
+        confirmText: t("confirm.discard_leave"),
+      });
       if (!ok) return;
+      loadSettings().catch(() => {});
     } else if (state.activeTab === "global" && state.globalDirty) {
-      const ok = await confirmAction(t("regions.unsaved_leave_title"), t("global.unsaved_leave_body"));
+      const ok = await confirmAction(t("regions.unsaved_leave_title"), t("global.unsaved_leave_body"), {
+        confirmText: t("confirm.discard_leave"),
+      });
       if (!ok) return;
+      loadSettings().catch(() => {});
     }
     switchTab(targetTab);
   };
