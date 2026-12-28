@@ -336,10 +336,59 @@ class TestM0BuilderDesktop(unittest.TestCase):
             self.assertIn({"inbound": ["in-auto"], "outbound": "desktop-out"}, cfg["route"]["rules"])
             self.assertIn({"inbound": ["in-tun"], "outbound": "desktop-out"}, cfg["route"]["rules"])
 
+            # clash_mode rules appear immediately after sniff / hijack-dns and before route_rules
+            rules = cfg["route"]["rules"]
+            direct_rule = {"clash_mode": "direct", "outbound": "direct"}
+            global_rule = {"clash_mode": "global", "outbound": "desktop-out"}
+            self.assertEqual(rules[0], {"action": "sniff", "timeout": "300ms"})
+            self.assertEqual(rules[1], {"inbound": [TUN_INBOUND_TAG], "protocol": "dns", "action": "hijack-dns"})
+            self.assertEqual(rules[2], direct_rule)
+            self.assertEqual(rules[3], global_rule)
+            first_user_rule_idx = next(
+                i for i, r in enumerate(rules) if r.get("rule_set")
+            )
+            self.assertLess(rules.index(global_rule), first_user_rule_idx)
+
             # CN Direct rule_set has download_detour="auto"
             self.assertEqual(len(cfg["route"]["rule_set"]), 2)
             for rs in cfg["route"]["rule_set"]:
                 self.assertEqual(rs["download_detour"], "auto")
+
+    def test_desktop_clash_mode_rules_without_tun_and_absent_in_server_mode(self) -> None:
+        desktop_cfg = validate_settings_dict(desktop_settings_template())
+        desktop_cfg["tun_enabled"] = False
+        cfg_desktop = build_config(
+            [{"username": "relay", "password": "secret"}],
+            {"us": _sample_node()},
+            _sample_public_cfg(),
+            desktop_cfg["regions"],
+            desktop_cfg,
+            ["auto", "us"],
+        )
+        desktop_rules = cfg_desktop["route"]["rules"]
+        self.assertEqual(desktop_rules[0], {"action": "sniff", "timeout": "300ms"})
+        self.assertEqual(desktop_rules[1], {"clash_mode": "direct", "outbound": "direct"})
+        self.assertEqual(desktop_rules[2], {"clash_mode": "global", "outbound": "desktop-out"})
+        first_user_rule_idx = next(
+            i for i, r in enumerate(desktop_rules) if r.get("rule_set")
+        )
+        self.assertLess(2, first_user_rule_idx)
+
+        server_raw = default_settings_template()
+        server_raw["regions"][0]["sub_url"] = "https://example.com/sub"
+        server_cfg = validate_settings_dict(server_raw)
+        cfg_server = build_config(
+            [{"username": "relay", "password": "secret"}],
+            {"us": _sample_node()},
+            _sample_public_cfg("relay.example.com"),
+            server_cfg["regions"],
+            server_cfg,
+            ["auto", "us"],
+        )
+        self.assertFalse(
+            any("clash_mode" in r for r in cfg_server["route"]["rules"]),
+            "Server mode must not emit clash_mode rules",
+        )
 
     def test_load_or_create_public_inbound_skips_reality_when_disabled(self) -> None:
         settings = validate_settings_dict(desktop_settings_template())

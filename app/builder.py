@@ -753,6 +753,13 @@ def build_config(
         route_rules.append(
             {"inbound": [TUN_INBOUND_TAG], "protocol": "dns", "action": "hijack-dns"}
         )
+    if desktop_client_mode:
+        route_rules.extend(
+            [
+                {"clash_mode": "direct", "outbound": "direct"},
+                {"clash_mode": "global", "outbound": "desktop-out"},
+            ]
+        )
     if public_inbounds:
         if bool(settings.get("public_resolve_private_block", False)):
             route_rules.append({"inbound": list(public_inbounds), "action": "resolve"})
