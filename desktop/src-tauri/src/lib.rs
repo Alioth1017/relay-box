@@ -18,6 +18,15 @@ use crate::remote::RemoteManager;
 use crate::supervisor::SupervisorManager;
 
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    {
+        // Block same-UID ptrace injection against the desktop binary.
+        // SAFETY: prctl(PR_SET_DUMPABLE, 0, ...) takes simple integer arguments.
+        unsafe {
+            libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
+        }
+    }
+
     remote::install_default_crypto_provider();
 
     let paths = DesktopPaths::resolve().expect("resolve desktop data paths");
@@ -80,6 +89,9 @@ pub fn run() {
             commands::local_set_routing_mode,
             commands::local_set_system_proxy,
             commands::local_set_tun,
+            commands::helper_status,
+            commands::helper_install,
+            commands::helper_uninstall,
             commands::local_get_logs,
             commands::open_full_console,
             commands::node_probe_cert,

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/ipc", "crates/sysproxy", "src-tauri"]
+members = ["crates/ipc", "crates/sysproxy", "helper", "src-tauri"]
 resolver = "2"
 
 [workspace.package]

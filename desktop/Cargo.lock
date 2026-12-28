@@ -2665,6 +2665,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "relay-box-helper"
+version = "3.0.0"
+dependencies = [
+ "hex",
+ "libc",
+ "relay-box-ipc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+ "tokio",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "relay-box-ipc"
 version = "3.0.0"
 dependencies = [

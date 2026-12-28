@@ -1,0 +1,37 @@
+[package]
+name = "relay-box-helper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Privileged TUN helper daemon for relay-box desktop"
+
+[lib]
+name = "relay_box_helper"
+path = "src/lib.rs"
+
+[[bin]]
+name = "relay-box-helper"
+path = "src/main.rs"
+
+[dependencies]
+hex = "0.4"
+relay-box-ipc = { path = "../crates/ipc" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "1"
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }

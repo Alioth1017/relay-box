@@ -996,6 +996,14 @@ h3 {
   flex-wrap: wrap;
 }
 
+.toggle-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  flex-wrap: wrap;
+}
+
 .switch {
   border: 0;
   padding: 0;

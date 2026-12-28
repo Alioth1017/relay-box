@@ -73,6 +73,7 @@ const state = {
   theme: "auto",
   lang: "en",
   busyLocal: false,
+  busyHelper: false,
   logsOpen: false,
   logs: [],
   doctorByNode: new Map(),
@@ -189,6 +190,41 @@ function previewInvoke(cmd, args) {
       }
       previewState.local.tun_enabled = Boolean(args.enabled);
       return structuredClone(previewState.local);
+    case "helper_status":
+      return {
+        ...structuredClone(previewState.local.tun_capability),
+        socket_path: "/var/run/relay-box/helper.sock",
+        install_supported: true
+      };
+    case "helper_install":
+      previewState.local.tun_capability = {
+        capable: true,
+        platform_ok: true,
+        dev_tun_ok: true,
+        cap_net_admin_ok: true,
+        helper_installed: true,
+        reason: ""
+      };
+      return {
+        ...structuredClone(previewState.local.tun_capability),
+        socket_path: "/var/run/relay-box/helper.sock",
+        install_supported: true
+      };
+    case "helper_uninstall":
+      previewState.local.tun_enabled = false;
+      previewState.local.tun_capability = {
+        capable: false,
+        platform_ok: true,
+        dev_tun_ok: false,
+        cap_net_admin_ok: false,
+        helper_installed: false,
+        reason: "Privileged TUN helper is not installed."
+      };
+      return {
+        ...structuredClone(previewState.local.tun_capability),
+        socket_path: "/var/run/relay-box/helper.sock",
+        install_supported: true
+      };
     case "local_get_logs":
       return {
         lines: [
@@ -533,7 +569,10 @@ function renderLocalView() {
   const driver = detectTunDriver();
   const tunCap = local.tun_capability || {};
   const tunCapable = Boolean(tunCap.capable);
+  const helperInstalled = Boolean(tunCap.helper_installed);
   const tunBadge = $("tun-badge");
+  const helperPill = $("tun-helper-pill");
+  const helperBtn = $("btn-helper-action");
   const tunCard = $("tun-card");
   const tunBtn = $("toggle-tun");
   tunCard.classList.toggle("is-disabled", !tunCapable);
@@ -548,6 +587,26 @@ function renderLocalView() {
     const reason = tunCap.reason || tr("local.tun_helper_hint");
     $("tun-desc").textContent = reason;
     tunCard.setAttribute("title", reason);
+  }
+  if (helperPill) {
+    if (helperInstalled && tunCapable) {
+      helperPill.textContent = tr("local.helper_ready");
+      helperPill.className = "pill pill-xs pill-ok-soft";
+    } else if (helperInstalled) {
+      helperPill.textContent = tr("local.helper_installed");
+      helperPill.className = "pill pill-xs pill-accent";
+    } else {
+      helperPill.textContent = tr("local.helper_not_installed");
+      helperPill.className = "pill pill-xs pill-warn-soft";
+    }
+  }
+  if (helperBtn) {
+    helperBtn.disabled = state.busyHelper || state.busyLocal;
+    if (state.busyHelper) {
+      helperBtn.textContent = helperInstalled ? tr("local.helper_uninstalling") : tr("local.helper_installing");
+    } else {
+      helperBtn.textContent = helperInstalled ? tr("local.helper_uninstall") : tr("local.helper_install");
+    }
   }
   tunBtn.setAttribute("aria-checked", String(Boolean(local.tun_enabled)));
   tunBtn.disabled = state.busyLocal || (!tunCapable && !local.tun_enabled);
@@ -777,6 +836,24 @@ async function onToggleTun() {
     showToast(next ? tr("toast.tun_on") : tr("toast.tun_off"), "ok");
   } catch (err) {
     showToast(tr("toast.error_prefix", { msg: extractErrorMessage(err) }), "danger");
+  }
+}
+
+async function onHelperAction() {
+  if (state.busyHelper || !state.data?.local) return;
+  const installed = Boolean(state.data.local.tun_capability?.helper_installed);
+  state.busyHelper = true;
+  render();
+  try {
+    const cmd = installed ? "helper_uninstall" : "helper_install";
+    await ipcCall(cmd);
+    await refreshState();
+    showToast(installed ? tr("toast.helper_uninstalled") : tr("toast.helper_installed"), "ok");
+  } catch (err) {
+    showToast(tr("toast.error_prefix", { msg: extractErrorMessage(err) }), "danger");
+  } finally {
+    state.busyHelper = false;
+    render();
   }
 }
 
@@ -1099,6 +1176,7 @@ function bindEvents() {
 
   $("toggle-sysproxy").addEventListener("click", onToggleSysProxy);
   $("toggle-tun").addEventListener("click", onToggleTun);
+  $("btn-helper-action")?.addEventListener("click", onHelperAction);
 
   $("btn-logs-toggle").addEventListener("click", () => {
     state.logsOpen = !state.logsOpen;

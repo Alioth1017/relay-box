@@ -210,8 +210,12 @@
               <div class="toggle-title-row">
                 <h2 data-i18n="local.tun_title">TUN Virtual NIC</h2>
                 <span class="pill pill-xs" id="tun-badge">TUN</span>
+                <span class="pill pill-xs pill-warn-soft" id="tun-helper-pill" data-i18n="local.helper_not_installed">Not Installed</span>
               </div>
               <p class="muted" id="tun-desc">Transparent L3 capture for all apps and UDP traffic</p>
+              <div class="toggle-meta-row">
+                <button type="button" id="btn-helper-action" class="btn btn-secondary btn-sm" data-i18n="local.helper_install">Install Helper</button>
+              </div>
             </div>
             <button type="button" id="toggle-tun" class="switch" role="switch" aria-checked="false" aria-labelledby="toggle-tun-label">
               <span id="toggle-tun-label" class="visually-hidden" data-i18n="local.tun_title">TUN Virtual NIC</span>

@@ -1,7 +1,10 @@
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use relay_box_ipc::TunCapabilities;
 use relay_box_sysproxy::{default_bypass_list, SysProxyGuard, SystemProxyConfig};
+use reqwest::redirect::Policy;
 use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
@@ -14,9 +17,9 @@ use crate::config::{
     validate_remote_url, validate_spki_pin, validate_sub_url, DesktopConfig, DesktopPaths,
     DesktopPrefs, RemoteNodeConfig,
 };
-use crate::core_manager::{default_tun_capabilities, CoreManager};
+use crate::core_manager::CoreManager;
 use crate::remote::{probe_remote_cert, CertProbeResult, RemoteManager, RemoteNodeStatus};
-use crate::supervisor::SupervisorManager;
+use crate::supervisor::{extract_session_cookie, SupervisorManager};
 
 pub struct AppState {
     pub paths: DesktopPaths,
@@ -85,6 +88,18 @@ pub struct RemoteNodeView {
     pub pinned_spki_sha256: String,
     pub connected: bool,
     pub status: Option<RemoteNodeStatus>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HelperStatusPayload {
+    pub capable: bool,
+    pub platform_ok: bool,
+    pub dev_tun_ok: bool,
+    pub cap_net_admin_ok: bool,
+    pub helper_installed: bool,
+    pub reason: String,
+    pub socket_path: String,
+    pub install_supported: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -161,6 +176,8 @@ impl AppState {
             core_err
         };
 
+        let tun_capability = self.core.query_tun_capabilities().await;
+
         LocalStateView {
             running: core_status.running,
             setup_mode,
@@ -173,7 +190,7 @@ impl AppState {
             regions,
             system_proxy_enabled: ui.system_proxy_enabled && self.sysproxy.is_active(),
             tun_enabled: ui.tun_enabled,
-            tun_capability: default_tun_capabilities(),
+            tun_capability,
             up_bps,
             down_bps,
             active_conns,
@@ -377,16 +394,360 @@ pub async fn local_set_system_proxy(
     Ok(state.build_local_view().await)
 }
 
+async fn update_tun_setting_via_admin(state: &AppState, enabled: bool) -> Result<(), String> {
+    if !state.supervisor.is_running().await {
+        state.supervisor.start().await?;
+    }
+    let (port, code) = state.supervisor.request_exchange_code().await?;
+    let client = reqwest::Client::builder()
+        .redirect(Policy::none())
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("failed to build loopback HTTP client: {e}"))?;
+
+    let ex_url = format!("http://127.0.0.1:{port}/api/desktop/exchange?code={code}");
+    let ex_resp = client
+        .get(&ex_url)
+        .send()
+        .await
+        .map_err(|e| format!("local desktop exchange failed: {e}"))?;
+    let cookie = extract_session_cookie(ex_resp.headers())
+        .ok_or_else(|| "missing relay_session cookie from desktop exchange".to_string())?;
+    let cookie_hdr = format!("relay_session={cookie}");
+
+    let me_url = format!("http://127.0.0.1:{port}/api/me");
+    let me_json: Value = client
+        .get(&me_url)
+        .header("Cookie", &cookie_hdr)
+        .send()
+        .await
+        .map_err(|e| format!("local /api/me failed: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("invalid /api/me JSON: {e}"))?;
+    let csrf = me_json
+        .get("csrf_token")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "missing csrf_token from local /api/me".to_string())?;
+
+    let settings_url = format!("http://127.0.0.1:{port}/api/settings");
+    let get_resp = client
+        .get(&settings_url)
+        .header("Cookie", &cookie_hdr)
+        .send()
+        .await
+        .map_err(|e| format!("local GET /api/settings failed: {e}"))?;
+    if !get_resp.status().is_success() {
+        return Err(format!(
+            "local GET /api/settings returned HTTP {}",
+            get_resp.status()
+        ));
+    }
+    let body: Value = get_resp
+        .json()
+        .await
+        .map_err(|e| format!("invalid /api/settings JSON: {e}"))?;
+    let mut settings = body
+        .get("settings")
+        .cloned()
+        .ok_or_else(|| "missing settings object in GET /api/settings".to_string())?;
+    let obj = settings
+        .as_object_mut()
+        .ok_or_else(|| "settings payload is not an object".to_string())?;
+    obj.insert("tun_enabled".to_string(), Value::Bool(enabled));
+
+    let put_resp = client
+        .put(&settings_url)
+        .header("Cookie", &cookie_hdr)
+        .header("X-CSRF-Token", csrf)
+        .json(&json!({ "settings": settings }))
+        .send()
+        .await
+        .map_err(|e| format!("local PUT /api/settings failed: {e}"))?;
+    if !put_resp.status().is_success() {
+        let status = put_resp.status();
+        let err_body: Value = put_resp.json().await.unwrap_or_default();
+        let detail = err_body
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("failed to update tun_enabled setting");
+        return Err(format!("TUN update failed (HTTP {status}): {detail}"));
+    }
+    Ok(())
+}
+
+fn locate_staged_helper_bin(app: &AppHandle) -> Option<PathBuf> {
+    let exe_name = if cfg!(windows) {
+        "relay-box-helper.exe"
+    } else {
+        "relay-box-helper"
+    };
+    if let Ok(current_exe) = std::env::current_exe() {
+        if let Some(dir) = current_exe.parent() {
+            let sibling = dir.join(exe_name);
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+    }
+    if let Ok(res_dir) = app.path().resource_dir() {
+        let bin_dir = res_dir.join("binaries");
+        let direct = bin_dir.join(exe_name);
+        if direct.is_file() {
+            return Some(direct);
+        }
+        if let Ok(entries) = std::fs::read_dir(&bin_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("relay-box-helper"))
+                {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    if cfg!(debug_assertions) {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        if let Some(desktop_dir) = manifest_dir.parent() {
+            for profile in ["debug", "release"] {
+                let candidate = desktop_dir.join("target").join(profile).join(exe_name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn locate_staged_singbox_bin(app: &AppHandle) -> Option<PathBuf> {
+    if let Ok(current_exe) = std::env::current_exe() {
+        if let Some(dir) = current_exe.parent() {
+            let sibling = dir.join("sing-box");
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+    }
+    if let Ok(res_dir) = app.path().resource_dir() {
+        let direct = res_dir.join("binaries").join("sing-box");
+        if direct.is_file() {
+            return Some(direct);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn shell_single_quote(raw: &str) -> String {
+    format!("'{}'", raw.replace('\'', "'\\''"))
+}
+
+#[cfg(target_os = "macos")]
+fn applescript_escape(raw: &str) -> String {
+    raw.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+#[tauri::command]
+pub async fn helper_status(state: State<'_, Arc<AppState>>) -> Result<HelperStatusPayload, String> {
+    let caps = state.core.query_tun_capabilities().await;
+    Ok(HelperStatusPayload {
+        capable: caps.capable,
+        platform_ok: caps.platform_ok,
+        dev_tun_ok: caps.dev_tun_ok,
+        cap_net_admin_ok: caps.cap_net_admin_ok,
+        helper_installed: caps.helper_installed,
+        reason: caps.reason,
+        socket_path: state
+            .core
+            .helper_socket_path()
+            .to_string_lossy()
+            .into_owned(),
+        install_supported: cfg!(any(target_os = "macos", target_os = "linux")),
+    })
+}
+
+#[tauri::command]
+pub async fn helper_install(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<HelperStatusPayload, String> {
+    let helper_src = locate_staged_helper_bin(&app).ok_or_else(|| {
+        "relay-box-helper binary is not built or staged yet. Build with `cargo build --bin relay-box-helper` first."
+            .to_string()
+    })?;
+
+    #[cfg(target_os = "macos")]
+    {
+        let helper_dest = "/Library/Application Support/RelayBox/bin/relay-box-helper";
+        let singbox_dest = "/Library/Application Support/RelayBox/bin/sing-box";
+        let plist_dest = "/Library/LaunchDaemons/io.github.alioth1017.relay-box-helper.plist";
+        let sock = "/var/run/relay-box/helper.sock";
+        let mut script = format!(
+            "mkdir -p '/Library/Application Support/RelayBox/bin' '/var/run/relay-box' && \
+             install -o root -g wheel -m 0755 {} {} && ",
+            shell_single_quote(&helper_src.to_string_lossy()),
+            shell_single_quote(helper_dest),
+        );
+        if let Some(sb_src) = locate_staged_singbox_bin(&app) {
+            script.push_str(&format!(
+                "install -o root -g wheel -m 0755 {} {} && ",
+                shell_single_quote(&sb_src.to_string_lossy()),
+                shell_single_quote(singbox_dest),
+            ));
+        }
+        script.push_str(&format!(
+            "{} --print-manifest --socket {} > {} && \
+             chown root:wheel {} && chmod 0644 {} && \
+             (launchctl bootout system/io.github.alioth1017.relay-box-helper 2>/dev/null || true) && \
+             launchctl bootstrap system {}",
+            shell_single_quote(helper_dest),
+            shell_single_quote(sock),
+            shell_single_quote(plist_dest),
+            shell_single_quote(plist_dest),
+            shell_single_quote(plist_dest),
+            shell_single_quote(plist_dest),
+        ));
+        let osa = format!(
+            "do shell script \"{}\" with administrator privileges",
+            applescript_escape(&script)
+        );
+        let status = tokio::process::Command::new("osascript")
+            .arg("-e")
+            .arg(osa)
+            .status()
+            .await
+            .map_err(|e| format!("failed to launch osascript: {e}"))?;
+        if !status.success() {
+            return Err("helper installation was cancelled or failed".to_string());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let helper_src_str = helper_src.to_string_lossy().into_owned();
+        let script = "set -e; \
+            groupadd -f relay-box; \
+            id -u _relaybox >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin -g relay-box _relaybox; \
+            install -d -m 0755 /usr/local/lib/relay-box; \
+            install -o root -g root -m 0755 \"$1\" /usr/local/lib/relay-box/relay-box-helper; \
+            /usr/local/lib/relay-box/relay-box-helper --print-manifest | awk '/^# relay-box-helper\\.service$/{f=\"/etc/systemd/system/relay-box-helper.service\";next}/^# relay-box-helper\\.socket$/{f=\"/etc/systemd/system/relay-box-helper.socket\";next}f{print > f}'; \
+            systemctl daemon-reload; \
+            systemctl enable --now relay-box-helper.socket relay-box-helper.service";
+        let status = tokio::process::Command::new("pkexec")
+            .arg("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .arg("relay-box-install")
+            .arg(helper_src_str)
+            .status()
+            .await
+            .map_err(|e| format!("failed to launch pkexec: {e}"))?;
+        if !status.success() {
+            return Err("helper installation via pkexec was cancelled or failed".to_string());
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let _ = &state;
+        return Err(format!(
+            "Run an elevated Administrator shell to install {} as the relay-box helper service.",
+            helper_src.display()
+        ));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = tokio::time::sleep(Duration::from_millis(300)).await;
+        helper_status(state).await
+    }
+}
+
+#[tauri::command]
+pub async fn helper_uninstall(
+    state: State<'_, Arc<AppState>>,
+) -> Result<HelperStatusPayload, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let script = "(launchctl bootout system/io.github.alioth1017.relay-box-helper 2>/dev/null || true) && \
+            rm -f '/Library/LaunchDaemons/io.github.alioth1017.relay-box-helper.plist' \
+            '/Library/Application Support/RelayBox/bin/relay-box-helper' \
+            '/var/run/relay-box/helper.sock'";
+        let osa = format!(
+            "do shell script \"{}\" with administrator privileges",
+            applescript_escape(script)
+        );
+        let status = tokio::process::Command::new("osascript")
+            .arg("-e")
+            .arg(osa)
+            .status()
+            .await
+            .map_err(|e| format!("failed to launch osascript: {e}"))?;
+        if !status.success() {
+            return Err("helper uninstall was cancelled or failed".to_string());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let script = "set -e; \
+            systemctl disable --now relay-box-helper.service relay-box-helper.socket 2>/dev/null || true; \
+            rm -f /etc/systemd/system/relay-box-helper.service /etc/systemd/system/relay-box-helper.socket /usr/local/lib/relay-box/relay-box-helper; \
+            systemctl daemon-reload";
+        let status = tokio::process::Command::new("pkexec")
+            .arg("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .status()
+            .await
+            .map_err(|e| format!("failed to launch pkexec: {e}"))?;
+        if !status.success() {
+            return Err("helper uninstall via pkexec was cancelled or failed".to_string());
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let _ = &state;
+        return Err(
+            "Run an elevated Administrator shell to stop and remove relay-box-helper.exe."
+                .to_string(),
+        );
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        state.ui.lock().await.tun_enabled = false;
+        helper_status(state).await
+    }
+}
+
 #[tauri::command]
 pub async fn local_set_tun(
     state: State<'_, Arc<AppState>>,
     enabled: bool,
 ) -> Result<LocalStateView, String> {
     if enabled {
-        let caps = default_tun_capabilities();
-        return Err(caps.reason);
+        let caps = state.core.query_tun_capabilities().await;
+        if !caps.capable {
+            return Err(if caps.reason.is_empty() {
+                "Privileged TUN helper is not installed or capable".to_string()
+            } else {
+                caps.reason
+            });
+        }
     }
-    state.ui.lock().await.tun_enabled = false;
+    if state.supervisor.is_setup_mode() {
+        return Err("Please paste a subscription URL first".to_string());
+    }
+    update_tun_setting_via_admin(&state, enabled).await?;
+    state.ui.lock().await.tun_enabled = enabled;
     Ok(state.build_local_view().await)
 }
 

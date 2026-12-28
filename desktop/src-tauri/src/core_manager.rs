@@ -6,9 +6,10 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use relay_box_ipc::{CoreMode, TunCapabilities};
+use relay_box_ipc::framing::{read_json_frame, write_json_frame};
+use relay_box_ipc::{CoreMode, HelperRequest, HelperResponse, TunCapabilities};
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -23,6 +24,8 @@ const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HTTP_BODY_BYTES: usize = 64 * 1024;
 const HTTP_IO_TIMEOUT: Duration = Duration::from_secs(5);
 const STOP_GRACEFUL_TIMEOUT: Duration = Duration::from_secs(5);
+const HELPER_QUERY_TIMEOUT: Duration = Duration::from_millis(2500);
+const HELPER_ACTION_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[cfg(windows)]
 struct JobObjectGuard(windows_sys::Win32::Foundation::HANDLE);
@@ -106,7 +109,18 @@ pub struct CoreStatusPayload {
     pub mode: &'static str,
 }
 
-/// Returns the M1 TUN capability report (privileged helper lands in M2).
+/// Default OS-native IPC path for the privileged `relay-box-helper` daemon.
+pub fn default_helper_socket_path() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        PathBuf::from("/var/run/relay-box/helper.sock")
+    } else if cfg!(target_os = "windows") {
+        PathBuf::from(r"\\.\pipe\relay-box-helper-v1")
+    } else {
+        PathBuf::from("/run/relay-box/helper.sock")
+    }
+}
+
+/// Returns the fallback TUN capability report when the privileged helper is unreachable.
 pub fn default_tun_capabilities() -> TunCapabilities {
     let platform_ok = cfg!(any(
         target_os = "macos",
@@ -119,8 +133,94 @@ pub fn default_tun_capabilities() -> TunCapabilities {
         dev_tun_ok: false,
         cap_net_admin_ok: false,
         helper_installed: false,
-        reason: "Privileged TUN helper will be installed in M2".to_string(),
+        reason: "Privileged TUN helper is not installed or not running".to_string(),
     }
+}
+
+/// Returns `true` if the `sing-box` JSON config defines at least one `tun` inbound.
+pub fn config_has_tun_inbound(raw_json: &str) -> bool {
+    let Ok(val) = serde_json::from_str::<Value>(raw_json) else {
+        return false;
+    };
+    val.get("inbounds")
+        .and_then(Value::as_array)
+        .is_some_and(|inbounds| {
+            inbounds.iter().any(|item| {
+                item.as_object().is_some_and(|obj| {
+                    obj.iter().any(|(k, v)| {
+                        k.eq_ignore_ascii_case("type")
+                            && v.as_str().is_some_and(|t| t.eq_ignore_ascii_case("tun"))
+                    })
+                })
+            })
+        })
+}
+
+/// Strip `reuse_addr` keys from `inbounds[*]` before passing a TUN config to the
+/// privileged helper sanitizer, leaving `<data_dir>/config.json` untouched on disk.
+pub fn strip_inbound_reuse_addr(raw_json: &str) -> Result<String, String> {
+    let mut val: Value =
+        serde_json::from_str(raw_json).map_err(|e| format!("invalid config.json: {e}"))?;
+    if let Some(inbounds) = val.get_mut("inbounds").and_then(Value::as_array_mut) {
+        for item in inbounds.iter_mut() {
+            if let Some(obj) = item.as_object_mut() {
+                let keys_to_remove: Vec<String> = obj
+                    .keys()
+                    .filter(|k| k.eq_ignore_ascii_case("reuse_addr"))
+                    .cloned()
+                    .collect();
+                for key in keys_to_remove {
+                    obj.remove(&key);
+                }
+            }
+        }
+    }
+    serde_json::to_string(&val).map_err(|e| format!("failed to serialize sanitized config: {e}"))
+}
+
+/// Send one length-prefixed request over OS-native IPC to the privileged helper.
+pub async fn send_helper_request(
+    socket_path: &Path,
+    request: &HelperRequest,
+    timeout: Duration,
+) -> Result<HelperResponse, String> {
+    tokio::time::timeout(timeout, send_helper_request_inner(socket_path, request))
+        .await
+        .map_err(|_| format!("helper IPC timed out after {}ms", timeout.as_millis()))?
+}
+
+#[cfg(unix)]
+async fn send_helper_request_inner(
+    socket_path: &Path,
+    request: &HelperRequest,
+) -> Result<HelperResponse, String> {
+    let mut stream = tokio::net::UnixStream::connect(socket_path)
+        .await
+        .map_err(|e| format!("helper IPC connect failed ({}): {e}", socket_path.display()))?;
+    write_json_frame(&mut stream, request)
+        .await
+        .map_err(|e| format!("helper IPC write failed: {e}"))?;
+    read_json_frame(&mut stream)
+        .await
+        .map_err(|e| format!("helper IPC read failed: {e}"))
+}
+
+#[cfg(windows)]
+async fn send_helper_request_inner(
+    socket_path: &Path,
+    request: &HelperRequest,
+) -> Result<HelperResponse, String> {
+    use tokio::net::windows::named_pipe::ClientOptions;
+
+    let mut client = ClientOptions::new()
+        .open(socket_path)
+        .map_err(|e| format!("helper pipe open failed ({}): {e}", socket_path.display()))?;
+    write_json_frame(&mut client, request)
+        .await
+        .map_err(|e| format!("helper pipe write failed: {e}"))?;
+    read_json_frame(&mut client)
+        .await
+        .map_err(|e| format!("helper pipe read failed: {e}"))
 }
 
 /// Single owner of the local `sing-box` child process and its loopback control server.
@@ -133,6 +233,7 @@ struct CoreManagerInner {
     data_dir: PathBuf,
     runtime_dir: PathBuf,
     sing_box_bin: StdMutex<Option<PathBuf>>,
+    helper_socket_path: StdMutex<PathBuf>,
     token: String,
     port: u16,
     state: Mutex<ManagedCore>,
@@ -154,6 +255,7 @@ impl CoreManager {
             data_dir,
             runtime_dir,
             sing_box_bin: StdMutex::new(sing_box_bin),
+            helper_socket_path: StdMutex::new(default_helper_socket_path()),
             token,
             port,
             state: Mutex::new(ManagedCore::default()),
@@ -207,6 +309,65 @@ impl CoreManager {
         }
     }
 
+    pub fn helper_socket_path(&self) -> PathBuf {
+        self.inner
+            .helper_socket_path
+            .lock()
+            .map(|p| p.clone())
+            .unwrap_or_else(|_| default_helper_socket_path())
+    }
+
+    pub fn set_helper_socket_path(&self, path: PathBuf) {
+        if let Ok(mut slot) = self.inner.helper_socket_path.lock() {
+            *slot = path;
+        }
+    }
+
+    pub async fn query_tun_capabilities(&self) -> TunCapabilities {
+        let socket_path = self.helper_socket_path();
+        match send_helper_request(
+            &socket_path,
+            &HelperRequest::GetCapabilities,
+            HELPER_QUERY_TIMEOUT,
+        )
+        .await
+        {
+            Ok(HelperResponse::Ok {
+                capabilities: Some(caps),
+                ..
+            }) => caps,
+            Ok(HelperResponse::Error { message, .. }) => TunCapabilities {
+                capable: false,
+                platform_ok: cfg!(any(
+                    target_os = "macos",
+                    target_os = "linux",
+                    target_os = "windows"
+                )),
+                dev_tun_ok: false,
+                cap_net_admin_ok: false,
+                helper_installed: true,
+                reason: message,
+            },
+            Ok(HelperResponse::Ok { .. }) => TunCapabilities {
+                capable: false,
+                platform_ok: cfg!(any(
+                    target_os = "macos",
+                    target_os = "linux",
+                    target_os = "windows"
+                )),
+                dev_tun_ok: false,
+                cap_net_admin_ok: false,
+                helper_installed: true,
+                reason: "Helper returned empty capability report".to_string(),
+            },
+            Err(err) => {
+                let mut caps = default_tun_capabilities();
+                caps.reason = format!("Privileged TUN helper unavailable: {err}");
+                caps
+            }
+        }
+    }
+
     pub fn push_log(&self, raw_line: &str) {
         let trimmed = raw_line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
@@ -239,18 +400,88 @@ impl CoreManager {
     }
 
     pub async fn status(&self) -> CoreStatusPayload {
-        let mut st = self.inner.state.lock().await;
-        reconcile_child(&mut st);
-        let running = st.pid.is_some();
-        let mode_str = match st.mode {
-            CoreMode::User if running => "user",
-            CoreMode::HelperTun if running => "helper_tun",
-            _ => "stopped",
+        let check_helper = {
+            let mut st = self.inner.state.lock().await;
+            if st.mode == CoreMode::HelperTun {
+                true
+            } else {
+                reconcile_child(&mut st);
+                let running = st.pid.is_some();
+                return CoreStatusPayload {
+                    running,
+                    pid: st.pid,
+                    mode: if running { "user" } else { "stopped" },
+                };
+            }
         };
+
+        if check_helper {
+            let socket_path = self.helper_socket_path();
+            let helper_resp = send_helper_request(
+                &socket_path,
+                &HelperRequest::GetStatus,
+                HELPER_QUERY_TIMEOUT,
+            )
+            .await;
+            let mut st = self.inner.state.lock().await;
+            if st.mode != CoreMode::HelperTun {
+                reconcile_child(&mut st);
+                let running = st.pid.is_some();
+                return CoreStatusPayload {
+                    running,
+                    pid: st.pid,
+                    mode: if running { "user" } else { "stopped" },
+                };
+            }
+            match helper_resp {
+                Ok(HelperResponse::Ok {
+                    core: Some(core), ..
+                }) if core.running => {
+                    st.pid = core.pid;
+                    st.last_error = core.last_error;
+                    return CoreStatusPayload {
+                        running: true,
+                        pid: core.pid,
+                        mode: "helper_tun",
+                    };
+                }
+                Ok(HelperResponse::Ok { core, .. }) => {
+                    st.mode = CoreMode::Stopped;
+                    st.pid = None;
+                    st.last_error = core.and_then(|c| c.last_error);
+                    return CoreStatusPayload {
+                        running: false,
+                        pid: None,
+                        mode: "stopped",
+                    };
+                }
+                Ok(HelperResponse::Error { message, .. }) => {
+                    st.mode = CoreMode::Stopped;
+                    st.pid = None;
+                    st.last_error = Some(message);
+                    return CoreStatusPayload {
+                        running: false,
+                        pid: None,
+                        mode: "stopped",
+                    };
+                }
+                Err(err) => {
+                    st.mode = CoreMode::Stopped;
+                    st.pid = None;
+                    st.last_error = Some(err);
+                    return CoreStatusPayload {
+                        running: false,
+                        pid: None,
+                        mode: "stopped",
+                    };
+                }
+            }
+        }
+
         CoreStatusPayload {
-            running,
-            pid: st.pid,
-            mode: mode_str,
+            running: false,
+            pid: None,
+            mode: "stopped",
         }
     }
 
@@ -259,6 +490,101 @@ impl CoreManager {
     }
 
     pub async fn start_singbox(&self) -> Result<CoreStatusPayload, (u16, String)> {
+        let config_path = self.inner.data_dir.join("config.json");
+        let raw_cfg = if config_path.is_file() {
+            match fs::read_to_string(&config_path) {
+                Ok(content) => Some(content),
+                Err(err) => {
+                    let msg = format!("failed to read config.json: {err}");
+                    self.inner.state.lock().await.last_error = Some(msg.clone());
+                    return Err((500, msg));
+                }
+            }
+        } else {
+            None
+        };
+
+        if let Some(ref cfg_text) = raw_cfg {
+            if config_has_tun_inbound(cfg_text) {
+                let sanitized = strip_inbound_reuse_addr(cfg_text).map_err(|msg| {
+                    let m = msg.clone();
+                    (400, m)
+                })?;
+
+                // Stop any running unprivileged User child before handing off to HelperTun.
+                {
+                    let mut st = self.inner.state.lock().await;
+                    if let Some(mut child) = st.child.take() {
+                        terminate_child(&mut child).await;
+                        self.push_log("[desktop] stopped user-mode sing-box for TUN handoff");
+                    }
+                    st.pid = None;
+                    #[cfg(windows)]
+                    {
+                        st._job = None;
+                    }
+                }
+
+                let socket_path = self.helper_socket_path();
+                let resp = send_helper_request(
+                    &socket_path,
+                    &HelperRequest::StartTun {
+                        config_json: sanitized,
+                    },
+                    HELPER_ACTION_TIMEOUT,
+                )
+                .await
+                .map_err(|err| {
+                    let msg = format!("failed to start TUN via helper: {err}");
+                    (503, msg)
+                })?;
+
+                let mut st = self.inner.state.lock().await;
+                return match resp {
+                    HelperResponse::Ok { core, .. } => {
+                        let pid = core.and_then(|c| c.pid);
+                        st.mode = CoreMode::HelperTun;
+                        st.pid = pid;
+                        st.last_error = None;
+                        self.push_log(&format!(
+                            "[desktop] sing-box core started (helper_tun mode, pid={})",
+                            pid.unwrap_or(0)
+                        ));
+                        Ok(CoreStatusPayload {
+                            running: true,
+                            pid,
+                            mode: "helper_tun",
+                        })
+                    }
+                    HelperResponse::Error { code, message } => {
+                        st.mode = CoreMode::Stopped;
+                        st.pid = None;
+                        st.last_error = Some(message.clone());
+                        let http_code =
+                            if matches!(code.as_str(), "config_rejected" | "config_check_failed") {
+                                400
+                            } else {
+                                503
+                            };
+                        Err((http_code, message))
+                    }
+                };
+            }
+        }
+
+        // Non-TUN config: ensure any active HelperTun instance is stopped before spawning User mode.
+        let need_stop_helper = self.inner.state.lock().await.mode == CoreMode::HelperTun;
+        if need_stop_helper {
+            let socket_path = self.helper_socket_path();
+            let _ =
+                send_helper_request(&socket_path, &HelperRequest::StopTun, HELPER_ACTION_TIMEOUT)
+                    .await;
+            let mut st = self.inner.state.lock().await;
+            st.mode = CoreMode::Stopped;
+            st.pid = None;
+            self.push_log("[desktop] stopped helper_tun sing-box before switching to user mode");
+        }
+
         let mut st = self.inner.state.lock().await;
         reconcile_child(&mut st);
         if let Some(pid) = st.pid {
@@ -282,8 +608,7 @@ impl CoreManager {
             return Err((503, msg));
         };
 
-        let config_path = self.inner.data_dir.join("config.json");
-        if !config_path.is_file() {
+        if raw_cfg.is_none() {
             let msg = format!("config.json not found at {}", config_path.display());
             st.last_error = Some(msg.clone());
             return Err((400, msg));
@@ -364,6 +689,23 @@ impl CoreManager {
     }
 
     pub async fn stop_singbox(&self) -> CoreStatusPayload {
+        let mode = self.inner.state.lock().await.mode;
+        if mode == CoreMode::HelperTun {
+            let socket_path = self.helper_socket_path();
+            let _ =
+                send_helper_request(&socket_path, &HelperRequest::StopTun, HELPER_ACTION_TIMEOUT)
+                    .await;
+            let mut st = self.inner.state.lock().await;
+            st.pid = None;
+            st.mode = CoreMode::Stopped;
+            self.push_log("[desktop] sing-box core stopped (helper_tun)");
+            return CoreStatusPayload {
+                running: false,
+                pid: None,
+                mode: "stopped",
+            };
+        }
+
         let mut st = self.inner.state.lock().await;
         if let Some(mut child) = st.child.take() {
             terminate_child(&mut child).await;
@@ -676,7 +1018,7 @@ async fn handle_http_connection(mut stream: TcpStream, mgr: CoreManager) -> std:
             write_json_response(sock, 200, "OK", &status).await
         }
         ("GET", "/tun/capability") => {
-            let caps = default_tun_capabilities();
+            let caps = mgr.query_tun_capabilities().await;
             write_json_response(sock, 200, "OK", &caps).await
         }
         (
@@ -772,7 +1114,8 @@ mod tests {
         assert_eq!(status_json["mode"], "stopped");
         assert!(status_json["pid"].is_null());
 
-        // Valid token -> /tun/capability
+        // Valid token -> /tun/capability (live query against nonexistent test socket)
+        mgr.set_helper_socket_path(root.join("missing-helper.sock"));
         let resp = client
             .get(format!("{base}/tun/capability"))
             .bearer_auth(mgr.token())
@@ -783,7 +1126,7 @@ mod tests {
         let caps: TunCapabilities = resp.json().await.expect("caps json");
         assert!(!caps.capable);
         assert!(!caps.helper_installed);
-        assert!(caps.reason.contains("M2"));
+        assert!(!caps.reason.is_empty());
 
         // Missing sing-box binary -> clean 503 JSON (no panic)
         let resp = client
@@ -832,5 +1175,31 @@ mod tests {
 
         mgr.shutdown().await;
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn strip_inbound_reuse_addr_removes_only_inbound_reuse_addr_keys() {
+        let raw = r#"{
+            "log": { "level": "info" },
+            "inbounds": [
+                { "type": "mixed", "tag": "in-auto", "listen": "127.0.0.1", "listen_port": 21810, "reuse_addr": true },
+                { "type": "tun", "tag": "in-tun", "address": ["172.19.0.1/30"], "REUSE_ADDR": false }
+            ],
+            "outbounds": [
+                { "type": "direct", "tag": "direct" }
+            ]
+        }"#;
+        assert!(config_has_tun_inbound(raw));
+
+        let stripped = strip_inbound_reuse_addr(raw).expect("strip reuse_addr");
+        let val: Value = serde_json::from_str(&stripped).expect("parse stripped");
+        assert!(val["inbounds"][0].get("reuse_addr").is_none());
+        assert_eq!(val["inbounds"][0]["listen_port"], 21810);
+        assert!(val["inbounds"][1].get("REUSE_ADDR").is_none());
+        assert_eq!(val["inbounds"][1]["type"], "tun");
+        assert_eq!(val["log"]["level"], "info");
+
+        let no_tun = r#"{ "inbounds": [ { "type": "mixed", "listen_port": 21810 } ] }"#;
+        assert!(!config_has_tun_inbound(no_tun));
     }
 }
