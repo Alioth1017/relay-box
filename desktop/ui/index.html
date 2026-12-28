@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#0b847a" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#07131a" media="(prefers-color-scheme: dark)">
+  <title>relay-box Desktop</title>
+  <link rel="stylesheet" href="./desktop.css">
+  <script type="module" src="./desktop.mjs"></script>
+</head>
+<body>
+  <div class="desktop-shell">
+    <!-- Left Instance Rail -->
+    <aside class="rail" aria-label="Instances">
+      <div class="rail-brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 128 128" width="32" height="32" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="rb-d-bg" x1="8" y1="4" x2="120" y2="124" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#06202b"/>
+                <stop offset="55%" stop-color="#0b5f66"/>
+                <stop offset="100%" stop-color="#0b8a99"/>
+              </linearGradient>
+              <linearGradient id="rb-d-edge" x1="26" y1="21" x2="102" y2="107" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#ecfeff"/>
+                <stop offset="50%" stop-color="#5eead4"/>
+                <stop offset="100%" stop-color="#38bdf8"/>
+              </linearGradient>
+            </defs>
+            <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#rb-d-bg)"/>
+            <path d="M 68.33 23.5 L 96.91 40 Q 101.24 42.5 101.24 47.5 L 101.24 80.5 Q 101.24 85.5 96.91 88 L 68.33 104.5 Q 64 107 59.67 104.5 L 31.09 88 Q 26.76 85.5 26.76 80.5 L 26.76 47.5 Q 26.76 42.5 31.09 40 L 59.67 23.5 Q 64 21 68.33 23.5 Z" stroke="url(#rb-d-edge)" stroke-width="5" stroke-linejoin="round"/>
+            <path d="M 38 64 L 60 64 M 60 64 C 72 64 74 50 87 50 M 60 64 C 72 64 74 78 87 78" stroke="#ffffff" stroke-width="7.5" stroke-linecap="round"/>
+            <circle cx="38" cy="64" r="6" fill="#5eead4"/>
+            <circle cx="60" cy="64" r="9.5" fill="#ffffff"/>
+            <circle cx="60" cy="64" r="4.5" fill="#0b847a"/>
+            <circle cx="87" cy="50" r="6" fill="#ffffff"/>
+            <circle cx="87" cy="78" r="6" fill="#ffffff"/>
+          </svg>
+        </span>
+        <div class="brand-copy">
+          <div class="brand-title">relay-box</div>
+          <div class="brand-sub" data-i18n="app.brand_sub">Desktop</div>
+        </div>
+      </div>
+
+      <div class="rail-scroll">
+        <button type="button" id="nav-local" class="rail-item rail-local is-active" aria-current="page">
+          <span class="status-dot" id="rail-local-dot" aria-hidden="true"></span>
+          <span class="rail-item-body">
+            <span class="rail-item-title" data-i18n="nav.local_core">Local Core</span>
+            <span class="rail-item-meta" id="rail-local-meta" data-i18n="nav.local_sub">User mode relay</span>
+          </span>
+          <span class="pill pill-xs" id="rail-local-pill">Rule</span>
+        </button>
+
+        <div class="rail-section-head">
+          <span class="rail-section-label" data-i18n="nav.remote_nodes">Remote Nodes</span>
+          <button type="button" id="btn-open-add-node" class="rail-add-btn" data-i18n-aria-label="nav.add_node_aria">
+            <span aria-hidden="true">+</span>
+            <span data-i18n="nav.add_node">Add</span>
+          </button>
+        </div>
+
+        <ul id="node-list" class="node-list" aria-label="Remote Nodes"></ul>
+        <div id="node-list-empty" class="rail-empty" hidden data-i18n="nav.empty_nodes">No remote nodes yet</div>
+      </div>
+
+      <footer class="rail-footer">
+        <div class="segmented segmented-sm" role="group" data-i18n-aria-label="nav.theme_label" aria-label="Theme">
+          <button type="button" class="seg-btn" data-set-theme="auto" data-i18n="theme.auto">Auto</button>
+          <button type="button" class="seg-btn" data-set-theme="light" data-i18n="theme.light">Light</button>
+          <button type="button" class="seg-btn" data-set-theme="dark" data-i18n="theme.dark">Dark</button>
+        </div>
+        <div class="segmented segmented-sm segmented-lang" role="group" data-i18n-aria-label="nav.lang_label" aria-label="Language">
+          <button type="button" class="seg-btn" data-set-lang="en">EN</button>
+          <button type="button" class="seg-btn" data-set-lang="zh-CN">中文</button>
+        </div>
+      </footer>
+    </aside>
+
+    <!-- Main Stage -->
+    <main class="stage">
+      <div id="preview-banner" class="preview-banner" hidden>
+        <span class="preview-dot" aria-hidden="true"></span>
+        <span data-i18n="preview.banner">Preview mode (read-only demo data — Tauri IPC not detected)</span>
+      </div>
+
+      <!-- Local Core View -->
+      <section id="view-local" class="stage-view">
+        <header class="stage-header">
+          <div class="stage-heading">
+            <div class="title-row">
+              <h1 data-i18n="local.title">Local Core</h1>
+              <span id="local-status-pill" class="pill pill-status">Stopped</span>
+            </div>
+            <p id="local-subtitle" class="muted">Core is stopped. Click Connect to start local routing.</p>
+          </div>
+          <div class="stage-actions">
+            <button type="button" id="btn-local-console" class="btn btn-secondary">
+              <svg class="btn-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M6.5 3.5H3.5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-3"/>
+                <path d="M9.5 2.5h4v4"/>
+                <path d="M7.5 8.5 13.5 2.5"/>
+              </svg>
+              <span data-i18n="local.open_console">Open Full Console</span>
+            </button>
+          </div>
+        </header>
+
+        <div id="local-error-banner" class="callout callout-danger" role="alert" hidden>
+          <span id="local-error-text"></span>
+        </div>
+
+        <!-- First-Run Onboarding Card (setup_mode === true) -->
+        <section id="local-onboarding" class="card onboarding-card" hidden>
+          <div class="onboarding-head">
+            <span class="pill pill-accent" data-i18n="local.hero_setup_badge">First-Run Setup</span>
+            <h2 data-i18n="local.onboarding_title">Welcome to relay-box Desktop</h2>
+            <p class="muted" data-i18n="local.onboarding_desc">Paste your subscription URL to automatically configure local nodes, start sing-box, and connect. No domain, SNI, or TLS setup required.</p>
+          </div>
+          <form id="onboarding-form" class="onboarding-form" novalidate>
+            <label class="field-label" for="onboarding-sub-url" data-i18n="local.sub_url_label">Subscription URL</label>
+            <div class="input-row">
+              <input
+                type="url"
+                id="onboarding-sub-url"
+                class="input mono"
+                autocomplete="off"
+                spellcheck="false"
+                data-i18n-placeholder="local.sub_url_placeholder"
+                placeholder="https://example.com/sub/..."
+                aria-describedby="onboarding-hint"
+              >
+              <button type="button" id="btn-onboarding-paste" class="btn btn-ghost" data-i18n="local.paste_btn">Paste</button>
+              <button type="submit" id="btn-onboarding-connect" class="btn btn-primary btn-lg" data-i18n="local.paste_connect">Paste &amp; Connect</button>
+            </div>
+            <p id="onboarding-hint" class="field-hint" data-i18n="local.sub_url_hint">Supports standard relay-box, Clash, or sing-box subscription links.</p>
+            <p id="onboarding-error" class="field-error" role="alert" hidden></p>
+          </form>
+        </section>
+
+        <!-- Hero Control Bar -->
+        <section id="local-hero" class="card hero-card">
+          <div class="hero-copy">
+            <div class="hero-indicator" id="hero-indicator" aria-hidden="true">
+              <span class="hero-ring"></span>
+              <span class="hero-dot"></span>
+            </div>
+            <div>
+              <h2 id="hero-title">Ready to connect</h2>
+              <p id="hero-desc" class="muted mono tabular">127.0.0.1:21810</p>
+            </div>
+          </div>
+          <button type="button" id="btn-local-toggle" class="btn btn-connect">
+            <svg class="power-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10 2.75v6.5"/>
+              <path d="M5.4 5.65a6.5 6.5 0 1 0 9.2 0"/>
+            </svg>
+            <span id="btn-local-toggle-label" data-i18n="local.connect">Connect</span>
+          </button>
+        </section>
+
+        <!-- Two-Column Quick Controls -->
+        <div id="local-controls" class="grid-2">
+          <section class="card control-card">
+            <div class="card-head">
+              <div>
+                <h2 data-i18n="local.routing_title">Routing Mode</h2>
+                <p class="muted" data-i18n="local.routing_desc">Instant switch via local clash_mode (0 ms)</p>
+              </div>
+            </div>
+            <div class="segmented segmented-full" role="group" data-i18n-aria-label="local.routing_title" aria-label="Routing Mode">
+              <button type="button" class="seg-btn" data-routing-mode="rule" data-i18n="mode.rule_long">Rule (CN Direct)</button>
+              <button type="button" class="seg-btn" data-routing-mode="global" data-i18n="mode.global">Global</button>
+              <button type="button" class="seg-btn" data-routing-mode="direct" data-i18n="mode.direct">Direct</button>
+            </div>
+          </section>
+
+          <section class="card control-card">
+            <div class="card-head">
+              <div>
+                <h2 data-i18n="local.region_title">Region Selector</h2>
+                <p class="muted" data-i18n="local.region_desc">Instant outbound switch via desktop-out (0 ms)</p>
+              </div>
+            </div>
+            <div id="region-pills" class="pill-group" role="group" aria-label="Region Selector"></div>
+          </section>
+        </div>
+
+        <!-- Two Toggle Cards -->
+        <div id="local-toggles" class="grid-2">
+          <article class="card toggle-card">
+            <div class="toggle-copy">
+              <div class="toggle-title-row">
+                <h2 data-i18n="local.sysproxy_title">System Proxy</h2>
+                <span class="pill pill-xs pill-ok-soft" id="sysproxy-guard-pill" data-i18n="local.sysproxy_guard">Crash-guard enabled</span>
+              </div>
+              <p class="muted mono tabular" id="sysproxy-desc">127.0.0.1:21810</p>
+            </div>
+            <button type="button" id="toggle-sysproxy" class="switch" role="switch" aria-checked="false" aria-labelledby="toggle-sysproxy-label">
+              <span id="toggle-sysproxy-label" class="visually-hidden" data-i18n="local.sysproxy_title">System Proxy</span>
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+            </button>
+          </article>
+
+          <article class="card toggle-card" id="tun-card">
+            <div class="toggle-copy">
+              <div class="toggle-title-row">
+                <h2 data-i18n="local.tun_title">TUN Virtual NIC</h2>
+                <span class="pill pill-xs" id="tun-badge">TUN</span>
+              </div>
+              <p class="muted" id="tun-desc">Transparent L3 capture for all apps and UDP traffic</p>
+            </div>
+            <button type="button" id="toggle-tun" class="switch" role="switch" aria-checked="false" aria-labelledby="toggle-tun-label">
+              <span id="toggle-tun-label" class="visually-hidden" data-i18n="local.tun_title">TUN Virtual NIC</span>
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+            </button>
+          </article>
+        </div>
+
+        <!-- Telemetry Strip -->
+        <section class="metrics-strip" aria-label="Telemetry">
+          <div class="metric-card">
+            <span class="metric-label" data-i18n="local.metric_up">Upload Rate</span>
+            <strong class="metric-value tabular" id="metric-up">0 B/s</strong>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label" data-i18n="local.metric_down">Download Rate</span>
+            <strong class="metric-value tabular" id="metric-down">0 B/s</strong>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label" data-i18n="local.metric_conns">Active Connections</span>
+            <strong class="metric-value tabular" id="metric-conns">0</strong>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label" data-i18n="local.metric_port">Active Port</span>
+            <strong class="metric-value mono tabular" id="metric-port">21810</strong>
+          </div>
+        </section>
+
+        <!-- Collapsible Live Logs Drawer -->
+        <section class="card logs-card">
+          <div class="logs-bar">
+            <button type="button" id="btn-logs-toggle" class="logs-toggle" aria-expanded="false" aria-controls="logs-panel">
+              <svg class="chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m6 4 4 4-4 4"/>
+              </svg>
+              <span data-i18n="local.logs_title">Live Core Logs</span>
+              <span class="pill pill-xs tabular" id="logs-count-pill">0 lines</span>
+            </button>
+            <div class="logs-actions" id="logs-actions" hidden>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="logs-autoscroll" checked>
+                <span data-i18n="local.logs_autoscroll">Auto-scroll</span>
+              </label>
+              <button type="button" id="btn-logs-refresh" class="btn btn-ghost btn-sm" data-i18n="local.logs_refresh">Refresh</button>
+              <button type="button" id="btn-logs-clear" class="btn btn-ghost btn-sm" data-i18n="local.logs_clear">Clear</button>
+            </div>
+          </div>
+          <div id="logs-panel" class="logs-panel" hidden>
+            <div id="logs-output" class="logs-output mono" role="log" aria-live="off"></div>
+            <div id="logs-empty" class="logs-empty" data-i18n="local.logs_empty">No log lines yet. Click Refresh or wait for local core activity.</div>
+          </div>
+        </section>
+      </section>
+
+      <!-- Remote Node View -->
+      <section id="view-remote" class="stage-view" hidden>
+        <header class="stage-header">
+          <div class="stage-heading">
+            <div class="title-row">
+              <h1 id="remote-title">Remote Node</h1>
+              <span id="remote-status-pill" class="pill pill-status">Locked</span>
+              <span id="remote-pin-pill" class="pill pill-xs pill-ok-soft" hidden>SPKI Pinned</span>
+            </div>
+            <p id="remote-url" class="muted mono"></p>
+          </div>
+          <div class="stage-actions">
+            <button type="button" id="btn-remote-refresh" class="btn btn-ghost btn-sm" data-i18n="remote.refresh">Refresh</button>
+            <button type="button" id="btn-remote-remove" class="btn btn-danger-ghost btn-sm" data-i18n="remote.remove">Remove</button>
+          </div>
+        </header>
+
+        <div class="card toolbar-card">
+          <button type="button" id="btn-remote-sync" class="btn btn-secondary" data-i18n="remote.sync_now">Sync Now</button>
+          <button type="button" id="btn-remote-doctor" class="btn btn-secondary" data-i18n="remote.run_doctor">Run Doctor</button>
+          <button type="button" id="btn-remote-import" class="btn btn-secondary" data-i18n="remote.import_local">Import to Local</button>
+          <button type="button" id="btn-remote-console" class="btn btn-primary" data-i18n="remote.open_console">Open Console</button>
+        </div>
+
+        <!-- Locked State: Unlock Form -->
+        <section id="remote-unlock" class="card unlock-card" hidden>
+          <h2 data-i18n="remote.unlock_title">Unlock Remote Node</h2>
+          <p class="muted" data-i18n="remote.unlock_desc">Sign in to inspect telemetry, sync subscriptions, or run diagnostics. Your password is kept strictly in memory for this session and never saved to disk.</p>
+          <form id="remote-unlock-form" class="unlock-form" novalidate>
+            <div class="field-group">
+              <label class="field-label" for="remote-password" data-i18n="remote.password_label">Admin Password</label>
+              <div class="input-row">
+                <input
+                  type="password"
+                  id="remote-password"
+                  class="input"
+                  autocomplete="current-password"
+                  data-i18n-placeholder="remote.password_placeholder"
+                  placeholder="Enter remote console password"
+                >
+                <button type="button" id="btn-remote-pw-toggle" class="btn btn-ghost btn-sm" data-i18n="remote.pw_show">Show</button>
+              </div>
+            </div>
+            <div class="field-group field-totp">
+              <label class="field-label" for="remote-totp" data-i18n="remote.totp_label">2FA Code (Optional)</label>
+              <input
+                type="text"
+                id="remote-totp"
+                class="input mono"
+                inputmode="numeric"
+                maxlength="16"
+                autocomplete="one-time-code"
+                data-i18n-placeholder="remote.totp_placeholder"
+                placeholder="123456"
+              >
+            </div>
+            <p id="remote-unlock-error" class="field-error" role="alert" hidden></p>
+            <div class="unlock-actions">
+              <button type="submit" id="btn-remote-unlock" class="btn btn-primary" data-i18n="remote.unlock_btn">Unlock Node</button>
+            </div>
+          </form>
+        </section>
+
+        <!-- Unlocked State: KPI Strip + Doctor Results -->
+        <div id="remote-dashboard" class="stack-md" hidden>
+          <section class="metrics-strip" aria-label="Remote node status">
+            <div class="metric-card">
+              <span class="metric-label" data-i18n="remote.kpi_status">Status</span>
+              <strong class="metric-value" id="remote-kpi-status">—</strong>
+            </div>
+            <div class="metric-card">
+              <span class="metric-label" data-i18n="remote.kpi_regions">Regions</span>
+              <strong class="metric-value tabular" id="remote-kpi-regions">—</strong>
+            </div>
+            <div class="metric-card">
+              <span class="metric-label" data-i18n="remote.kpi_version">Version</span>
+              <strong class="metric-value mono tabular" id="remote-kpi-version">—</strong>
+            </div>
+            <div class="metric-card">
+              <span class="metric-label" data-i18n="remote.kpi_cert">TLS Certificate</span>
+              <strong class="metric-value" id="remote-kpi-cert">—</strong>
+            </div>
+          </section>
+
+          <section id="remote-doctor-card" class="card">
+            <div class="card-head">
+              <h2 data-i18n="remote.doctor_title">Doctor Check Results</h2>
+            </div>
+            <ul id="remote-doctor-list" class="doctor-list"></ul>
+            <p id="remote-doctor-empty" class="muted" data-i18n="remote.doctor_empty">Click Run Doctor to verify remote core health and endpoints.</p>
+          </section>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Add Remote Node Dialog -->
+  <dialog id="add-node-dialog" class="modal" aria-labelledby="add-node-title">
+    <form id="add-node-form" class="modal-body" novalidate>
+      <div class="modal-head">
+        <div>
+          <h2 id="add-node-title" data-i18n="dialog.add_title">Add Remote Node</h2>
+          <p class="muted" data-i18n="dialog.add_desc">Connect to a remote relay-box admin console over HTTPS with optional SPKI certificate pinning.</p>
+        </div>
+        <button type="button" id="btn-close-add-dialog" class="icon-btn" aria-label="Close">×</button>
+      </div>
+
+      <div class="field-group">
+        <label class="field-label" for="add-node-name" data-i18n="dialog.name_label">Node Name</label>
+        <input type="text" id="add-node-name" class="input" maxlength="64" data-i18n-placeholder="dialog.name_placeholder" placeholder="Tokyo VPS">
+      </div>
+
+      <div class="field-group">
+        <label class="field-label" for="add-node-url" data-i18n="dialog.url_label">Admin URL</label>
+        <div class="input-row">
+          <input type="url" id="add-node-url" class="input mono" autocomplete="off" spellcheck="false" data-i18n-placeholder="dialog.url_placeholder" placeholder="https://tokyo.example.com:20890">
+          <button type="button" id="btn-probe-cert" class="btn btn-secondary" data-i18n="dialog.probe_btn">Probe Certificate</button>
+        </div>
+      </div>
+
+      <section id="probe-result" class="probe-card" hidden>
+        <div class="probe-head">
+          <h3 data-i18n="dialog.probe_title">Certificate Details</h3>
+          <span id="probe-trust-badge" class="pill pill-xs">—</span>
+        </div>
+        <dl class="probe-dl">
+          <dt data-i18n="dialog.probe_subject">Subject</dt>
+          <dd id="probe-subject" class="mono">—</dd>
+          <dt data-i18n="dialog.probe_issuer">Issuer</dt>
+          <dd id="probe-issuer" class="mono">—</dd>
+          <dt data-i18n="dialog.probe_expiry">Expires</dt>
+          <dd id="probe-expiry" class="mono tabular">—</dd>
+          <dt data-i18n="dialog.probe_spki">SPKI SHA-256</dt>
+          <dd class="probe-spki-row">
+            <code id="probe-spki" class="probe-spki mono">—</code>
+            <button type="button" id="btn-copy-spki" class="btn btn-ghost btn-sm" data-i18n="dialog.copy_spki">Copy</button>
+          </dd>
+        </dl>
+        <label class="checkbox-card">
+          <input type="checkbox" id="probe-pin-checkbox">
+          <span>
+            <strong data-i18n="dialog.pin_checkbox">Trust &amp; Pin Fingerprint</strong>
+            <small class="muted" data-i18n="dialog.pin_hint">Pins this exact public key fingerprint so future connections detect MITM changes.</small>
+          </span>
+        </label>
+      </section>
+
+      <p id="add-node-error" class="field-error" role="alert" hidden></p>
+
+      <div class="modal-actions">
+        <button type="button" id="btn-cancel-add-node" class="btn btn-ghost" data-i18n="dialog.cancel">Cancel</button>
+        <button type="submit" id="btn-submit-add-node" class="btn btn-primary" data-i18n="dialog.submit_add">Add Node</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Confirm Remove Remote Node Dialog -->
+  <dialog id="confirm-remove-dialog" class="modal modal-sm" aria-labelledby="confirm-remove-title">
+    <div class="modal-body">
+      <div class="modal-head">
+        <h2 id="confirm-remove-title" data-i18n="dialog.remove_title">Remove Remote Node</h2>
+        <button type="button" id="btn-close-remove-dialog" class="icon-btn" aria-label="Close">×</button>
+      </div>
+      <p id="confirm-remove-desc" class="muted"></p>
+      <div class="modal-actions">
+        <button type="button" id="btn-cancel-remove" class="btn btn-ghost" data-i18n="dialog.cancel">Cancel</button>
+        <button type="button" id="btn-confirm-remove" class="btn btn-danger" data-i18n="dialog.remove_confirm">Remove Node</button>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+</body>
+</html>
