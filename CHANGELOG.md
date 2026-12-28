@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v2.2.0] - 2026-12-28
+
 ### Added
 - **Structured Custom Client Rules (`app/settings.py`, `app/sub_exporter.py`, `app/web/js/regions.mjs`)**: Added backward-compatible `sub_custom_rules` (up to 100 rules across `domain`, `domain_suffix`, `domain_keyword`, and `ip_cidr` with `proxy`/`direct`/`reject` policies) compiled safely to Clash/Mihomo, `sing-box` 1.14, Surge, and Loon while keeping `sub_rule_template` strictly `"minimal" | "cn_direct"`. Rejects `domain_regex`, `/0` CIDRs, CRLF/`[MITM]` injection, and Unicode line breaks.
 - **Hysteria2 Port Hopping (`mport`) & Read-Only Firewall Templates (`app/settings.py`, `app/sub_exporter.py`, `app/parsers/`, `app/web/js/regions.mjs`)**: Added single contiguous range config (`public_hy2_mport_enabled`, `public_hy2_mport_start`, `public_hy2_mport_end`, `public_hy2_hop_interval`) with overlap checks across all relay/admin ports, cross-format export (`?mport=start-end` URI, quoted Clash `ports` + integer `hop-interval`, Surge `port-hopping`, `sing-box` colon `server_ports: ["start:end"]` + `"Ns"`, Loon primary port only), round-trip URI/Clash parsing, and client-side IPv4+IPv6 `iptables`/`ip6tables`/`nftables` templates with rollback commands and Docker bridge warnings.
@@ -229,7 +231,8 @@ Major UX and subscription overhaul with isolated multi-subscription exports, opt
 - Embedded Python Web Admin UI, Setup Mode recovery, `relay-cli`, and local file denylist / `ADMIN_PORT` collision guards.
 - Multi-arch Docker image publishing (`linux/amd64`, `linux/arm64` on GHCR), GitHub Actions CI, and cross-platform bare-metal deployment (`systemd` / `launchd`).
 
-[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v2.2.0...HEAD
+[v2.2.0]: https://github.com/Alioth1017/relay-box/compare/v2.1.0...v2.2.0
 [v2.1.0]: https://github.com/Alioth1017/relay-box/compare/v2.0.0...v2.1.0
 [v2.0.0]: https://github.com/Alioth1017/relay-box/compare/v1.2.0...v2.0.0
 [v1.2.0]: https://github.com/Alioth1017/relay-box/compare/v1.1.0...v1.2.0
