@@ -186,6 +186,17 @@ def run_ui_smoke(image: str) -> None:
             assert probe_bodies, "SNI probe request was not sent"
             assert isinstance(probe_bodies[0], dict), f"Double-stringified SNI body: {probe_bodies[0]!r}"
 
+            # Enable Auto-Failover and save so Step 6 failover check returns 200
+            page.locator("#global-advanced-details > summary").click()
+            page.check("#g-failover-enabled")
+            with page.expect_response(
+                lambda r: r.url.endswith("/api/settings") and r.request.method == "PUT"
+            ) as save_global_resp:
+                page.click('#global-form button[type="submit"]')
+            assert save_global_resp.value.status == 200, (
+                f"PUT /api/settings (global) failed: {save_global_resp.value.status}"
+            )
+
             page.locator("#exit-nodes-disclosure > summary").click()
             page.click("#btn-import-wg")
             expect(page.locator("#wg-import-dialog")).to_be_visible()

@@ -481,9 +481,29 @@ pub fn extract_named_pipe_peer(pipe_handle: isize) -> Result<PeerIdentity, PeerA
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    fn sample_prefix() -> &'static str {
+        r"C:\Program Files\relay-box"
+    }
+
+    #[cfg(not(windows))]
+    fn sample_prefix() -> &'static str {
+        "/Applications/relay-box.app"
+    }
+
+    #[cfg(windows)]
+    fn sample_exe() -> &'static str {
+        r"C:\Program Files\relay-box\relay-box-desktop.exe"
+    }
+
+    #[cfg(not(windows))]
+    fn sample_exe() -> &'static str {
+        "/Applications/relay-box.app/Contents/MacOS/relay-box-desktop"
+    }
+
     fn sample_policy() -> PeerPolicy {
         PeerPolicy {
-            allowed_exe_prefixes: vec![PathBuf::from("/Applications/relay-box.app")],
+            allowed_exe_prefixes: vec![PathBuf::from(sample_prefix())],
             allowed_uids: Some(vec![501]),
             min_windows_integrity: DEFAULT_MIN_WINDOWS_INTEGRITY,
             reject_traced: true,
@@ -495,9 +515,7 @@ mod tests {
         PeerIdentity {
             pid: 4242,
             uid: Some(501),
-            exe_path: Some(PathBuf::from(
-                "/Applications/relay-box.app/Contents/MacOS/relay-box-desktop",
-            )),
+            exe_path: Some(PathBuf::from(sample_exe())),
             tracer_pid: Some(0),
             integrity_rid: Some(0x2000),
             user_sid: None,
@@ -558,32 +576,39 @@ mod tests {
 
     #[test]
     fn verify_peer_blocks_python_interpreters() {
-        for exe in [
-            "/Applications/relay-box.app/Contents/MacOS/python",
-            "/Applications/relay-box.app/Contents/MacOS/python3",
-            "/Applications/relay-box.app/Contents/MacOS/python3.12",
-            "/Applications/relay-box.app/Contents/MacOS/python.exe",
-        ] {
+        let base = PathBuf::from(sample_prefix());
+        for name in ["python", "python3", "python3.12", "python.exe"] {
+            let exe = base.join(name);
             let mut p = sample_peer();
-            p.exe_path = Some(PathBuf::from(exe));
+            p.exe_path = Some(exe.clone());
             assert!(
                 matches!(
                     verify_peer_identity(&p, &sample_policy()),
                     Err(PeerAuthError::UntrustedInterpreter(_))
                 ),
-                "expected python rejection for {exe}"
+                "expected python rejection for {}",
+                exe.display()
             );
         }
     }
 
     #[test]
     fn verify_peer_blocks_unauthorized_and_prefix_collision_paths() {
-        for bad in [
+        #[cfg(windows)]
+        let bad_paths = [
+            r"C:\Temp\relay-box-desktop.exe",
+            r"C:\Program Files\relay-box-evil\relay-box-desktop.exe",
+            r"C:\Program Files\relay-box\..\evil\relay-box-desktop.exe",
+            r"relative\relay-box-desktop.exe",
+        ];
+        #[cfg(not(windows))]
+        let bad_paths = [
             "/tmp/relay-box-desktop",
             "/Applications/relay-box.app-evil/relay-box-desktop",
             "/Applications/relay-box.app/../evil/relay-box-desktop",
             "relative/relay-box-desktop",
-        ] {
+        ];
+        for bad in bad_paths {
             let mut p = sample_peer();
             p.exe_path = Some(PathBuf::from(bad));
             assert!(
