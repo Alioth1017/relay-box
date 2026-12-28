@@ -243,7 +243,10 @@ async fn run_quick_connect(state: &AppState, raw_sub_url: &str) -> Result<LocalS
         state.supervisor.start().await?;
     }
     state.supervisor.apply_quick_connect(&sub_url).await?;
-    let _ = state.core.start_singbox().await;
+    if let Err((_, msg)) = state.core.start_singbox().await {
+        state.ui.lock().await.last_error = msg.clone();
+        return Err(msg);
+    }
     state.ui.lock().await.last_error.clear();
     Ok(state.build_local_view().await)
 }

@@ -328,6 +328,7 @@ pub struct SysProxyGuard {
     backup_path: PathBuf,
     backend: Box<dyn ProxyBackend>,
     pid_alive_fn: Box<dyn Fn(u32) -> bool + Send + Sync>,
+    op_lock: std::sync::Mutex<()>,
 }
 
 impl SysProxyGuard {
@@ -342,6 +343,7 @@ impl SysProxyGuard {
             backup_path,
             backend,
             pid_alive_fn: Box::new(is_pid_alive),
+            op_lock: std::sync::Mutex::new(()),
         }
     }
 
@@ -355,12 +357,15 @@ impl SysProxyGuard {
             backup_path,
             backend,
             pid_alive_fn,
+            op_lock: std::sync::Mutex::new(()),
         }
     }
 
-    /// Return `true` when a backup snapshot file currently exists on disk.
+    /// Return `true` when a regular backup snapshot file currently exists on disk.
     pub fn is_active(&self) -> bool {
-        self.backup_path.is_file()
+        fs::symlink_metadata(&self.backup_path)
+            .map(|m| m.file_type().is_file())
+            .unwrap_or(false)
     }
 
     /// Enable (or disable when `cfg.enable == false`) the system proxy.
@@ -371,8 +376,12 @@ impl SysProxyGuard {
     /// snapshot is restored best-effort and the new backup file is removed.
     pub fn enable(&self, cfg: &SystemProxyConfig) -> Result<(), SysProxyError> {
         validate_proxy_config(cfg)?;
+        let _guard = self
+            .op_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if !cfg.enable {
-            let _ = self.disable()?;
+            let _ = self.disable_locked()?;
             return Ok(());
         }
 
@@ -402,9 +411,7 @@ impl SysProxyGuard {
         Ok(())
     }
 
-    /// Restore the saved proxy snapshot and remove the backup file.
-    /// Returns `Ok(false)` when no backup file exists.
-    pub fn disable(&self) -> Result<bool, SysProxyError> {
+    fn disable_locked(&self) -> Result<bool, SysProxyError> {
         let Some(record) = read_backup(&self.backup_path)? else {
             return Ok(false);
         };
@@ -413,9 +420,23 @@ impl SysProxyGuard {
         Ok(true)
     }
 
+    /// Restore the saved proxy snapshot and remove the backup file.
+    /// Returns `Ok(false)` when no backup file exists.
+    pub fn disable(&self) -> Result<bool, SysProxyError> {
+        let _guard = self
+            .op_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.disable_locked()
+    }
+
     /// If a backup exists and its owning PID is no longer alive, restore the
     /// saved snapshot and delete the backup file.
     pub fn recover_if_stale(&self) -> Result<bool, SysProxyError> {
+        let _guard = self
+            .op_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(record) = read_backup(&self.backup_path)? else {
             return Ok(false);
         };

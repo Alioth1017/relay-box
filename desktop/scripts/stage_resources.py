@@ -196,13 +196,23 @@ def safe_extract_tar(archive_path: Path, dest_dir: Path) -> list[Path]:
             elif not (member.isfile() or member.isdir()):
                 raise ValueError(f"Unsupported tar entry type for {member.name!r}")
 
+        def _reject_symlink_parents(path: Path) -> None:
+            cur = path.parent
+            while cur != dest_root and cur != cur.parent:
+                if cur.is_symlink():
+                    raise ValueError(f"Refusing to traverse symlink parent: {cur}")
+                cur = cur.parent
+
+        # Pass 1: extract directories and regular files only.
         for member in members:
             target = _validate_archive_member_path(member.name, dest_root)
+            _reject_symlink_parents(target)
             if member.isdir():
                 target.mkdir(parents=True, exist_ok=True)
                 extracted.append(target)
             elif member.isfile():
                 target.parent.mkdir(parents=True, exist_ok=True)
+                _reject_symlink_parents(target)
                 src = tf.extractfile(member)
                 if src is None:
                     raise ValueError(f"Unable to read tar member: {member.name!r}")
@@ -213,15 +223,26 @@ def safe_extract_tar(archive_path: Path, dest_dir: Path) -> list[Path]:
                     if mode:
                         os.chmod(target, mode)
                 extracted.append(target)
-            elif member.issym():
+
+        # Pass 2: create symlinks and hardlinks with re-validated targets.
+        for member in members:
+            target = _validate_archive_member_path(member.name, dest_root)
+            _reject_symlink_parents(target)
+            if member.issym():
+                _validate_link_target(member.linkname, target, dest_root)
                 target.parent.mkdir(parents=True, exist_ok=True)
+                _reject_symlink_parents(target)
                 if target.exists() or target.is_symlink():
                     target.unlink()
                 os.symlink(member.linkname, target)
                 extracted.append(target)
             elif member.islnk():
                 link_src = _validate_archive_member_path(member.linkname, dest_root)
+                _reject_symlink_parents(link_src)
+                if link_src.is_symlink():
+                    raise ValueError(f"Hardlink source must not be a symlink: {member.linkname!r}")
                 target.parent.mkdir(parents=True, exist_ok=True)
+                _reject_symlink_parents(target)
                 if target.exists() or target.is_symlink():
                     target.unlink()
                 os.link(link_src, target)

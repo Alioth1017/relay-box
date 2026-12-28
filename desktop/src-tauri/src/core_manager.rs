@@ -464,17 +464,69 @@ fn append_relay_log(runtime_dir: &Path, line: &str) {
     }
 }
 
+async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<Option<String>> {
+    use tokio::io::AsyncBufReadExt;
+    let mut buf = Vec::with_capacity(max_bytes.min(256));
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return if buf.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
+            };
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if buf.len().saturating_add(take) > max_bytes {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "header line too large",
+                ));
+            }
+            buf.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            return Ok(Some(String::from_utf8_lossy(&buf).into_owned()));
+        }
+        let len = available.len();
+        if buf.len().saturating_add(len) > max_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "header line too large",
+            ));
+        }
+        buf.extend_from_slice(available);
+        reader.consume(len);
+    }
+}
+
 async fn handle_http_connection(mut stream: TcpStream, mgr: CoreManager) -> std::io::Result<()> {
     let mut reader = BufReader::new(&mut stream);
     let mut header_bytes = 0usize;
-    let mut request_line = String::new();
-    let n = tokio::time::timeout(HTTP_IO_TIMEOUT, reader.read_line(&mut request_line))
-        .await
-        .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;
-    if n == 0 {
-        return Ok(());
-    }
-    header_bytes += n;
+    let request_line = match tokio::time::timeout(
+        HTTP_IO_TIMEOUT,
+        read_bounded_line(&mut reader, MAX_HTTP_HEADER_BYTES),
+    )
+    .await
+    .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))?
+    {
+        Ok(Some(line)) => line,
+        Ok(None) => return Ok(()),
+        Err(_) => {
+            write_json_response(
+                reader.into_inner(),
+                431,
+                "Request Header Fields Too Large",
+                &json!({"error": "headers too large"}),
+            )
+            .await?;
+            return Ok(());
+        }
+    };
+    header_bytes += request_line.len();
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let raw_path = parts.next().unwrap_or("");
@@ -482,17 +534,30 @@ async fn handle_http_connection(mut stream: TcpStream, mgr: CoreManager) -> std:
 
     let mut auth_header: Option<String> = None;
     let mut duplicate_auth = false;
-    let mut content_length: usize = 0;
+    let mut content_length: Option<usize> = None;
+    let mut bad_request = false;
 
     loop {
-        let mut line = String::new();
-        let read = tokio::time::timeout(HTTP_IO_TIMEOUT, reader.read_line(&mut line))
-            .await
-            .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;
-        if read == 0 {
-            break;
-        }
-        header_bytes += read;
+        let remaining = MAX_HTTP_HEADER_BYTES.saturating_sub(header_bytes).max(1);
+        let line =
+            match tokio::time::timeout(HTTP_IO_TIMEOUT, read_bounded_line(&mut reader, remaining))
+                .await
+                .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))?
+            {
+                Ok(Some(l)) => l,
+                Ok(None) => break,
+                Err(_) => {
+                    write_json_response(
+                        reader.into_inner(),
+                        431,
+                        "Request Header Fields Too Large",
+                        &json!({"error": "headers too large"}),
+                    )
+                    .await?;
+                    return Ok(());
+                }
+            };
+        header_bytes += line.len();
         if header_bytes > MAX_HTTP_HEADER_BYTES {
             write_json_response(
                 reader.into_inner(),
@@ -516,13 +581,34 @@ async fn handle_http_connection(mut stream: TcpStream, mgr: CoreManager) -> std:
                 } else {
                     auth_header = Some(v.to_string());
                 }
+            } else if lower == "transfer-encoding" {
+                bad_request = true;
             } else if lower == "content-length" {
-                content_length = v.parse::<usize>().unwrap_or(usize::MAX);
+                if content_length.is_some() {
+                    bad_request = true;
+                } else {
+                    match v.parse::<usize>() {
+                        Ok(n) => content_length = Some(n),
+                        Err(_) => bad_request = true,
+                    }
+                }
             }
         }
     }
 
-    if content_length > MAX_HTTP_BODY_BYTES {
+    if bad_request {
+        write_json_response(
+            reader.into_inner(),
+            400,
+            "Bad Request",
+            &json!({"error": "invalid framing headers"}),
+        )
+        .await?;
+        return Ok(());
+    }
+
+    let body_len = content_length.unwrap_or(0);
+    if body_len > MAX_HTTP_BODY_BYTES {
         write_json_response(
             reader.into_inner(),
             413,
@@ -532,8 +618,8 @@ async fn handle_http_connection(mut stream: TcpStream, mgr: CoreManager) -> std:
         .await?;
         return Ok(());
     }
-    if content_length > 0 {
-        let mut discard = vec![0u8; content_length];
+    if body_len > 0 {
+        let mut discard = vec![0u8; body_len];
         tokio::time::timeout(HTTP_IO_TIMEOUT, reader.read_exact(&mut discard))
             .await
             .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;

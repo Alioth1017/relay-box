@@ -423,7 +423,7 @@ function renderLocalView() {
   const isSetup = Boolean(local.setup_mode);
   const isConnected = Boolean(local.connected);
   const port = local.lan_auto_port || 21810;
-  const modeText = local.core_mode === "tun" ? tr("local.mode_tun") : tr("local.mode_user");
+  const modeText = local.core_mode === "helper_tun" ? tr("local.mode_tun") : tr("local.mode_user");
 
   const statusPill = $("local-status-pill");
   if (state.busyLocal) {
