@@ -100,6 +100,9 @@ jobs:
             artifact_name: desktop-linux-x86_64
             bundles: deb,appimage
             extra_config: ""
+    concurrency:
+      group: ${{ matrix.os == 'macos-latest' && 'macos-hosted-runner' || format('release-{0}-{1}', matrix.name, github.run_id) }}
+      cancel-in-progress: false
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository

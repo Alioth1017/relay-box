@@ -60,10 +60,14 @@ jobs:
           echo "desktop UI XSS sink check OK"
 
   rust-workspace:
+    if: "github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'chore(release): bump version')"
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, macos-latest, windows-latest]
+    concurrency:
+      group: ${{ matrix.os == 'macos-latest' && 'macos-hosted-runner' || format('desktop-ci-{0}-{1}', matrix.os, github.run_id) }}
+      cancel-in-progress: false
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
