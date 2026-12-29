@@ -45,7 +45,7 @@ GUM = _load_manifest_module()
 
 class TestStageResources(unittest.TestCase):
     def test_constants_and_targets(self) -> None:
-        self.assertEqual(SR.SING_BOX_VERSION, "1.14.9")
+        self.assertEqual(SR.SING_BOX_VERSION, "1.14.11")
         self.assertEqual(SR.WINTUN_VERSION, "0.14.1")
         self.assertIn("test", SR.TRIM_STDLIB_DIRS)
         self.assertIn("tkinter", SR.TRIM_STDLIB_DIRS)
@@ -198,7 +198,7 @@ class TestStageResources(unittest.TestCase):
             with redirect_stdout(buf):
                 rc = SR.main(["--target", "aarch64-apple-darwin", "--out-dir", str(out_dir), "--dry-run"])
             self.assertEqual(rc, 0)
-            self.assertIn("sing-box-1.14.9", buf.getvalue())
+            self.assertIn("sing-box-1.14.11", buf.getvalue())
 
             # --check fails when empty
             self.assertEqual(

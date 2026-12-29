@@ -138,6 +138,7 @@ class TestChangelogAndRelease(unittest.TestCase):
             "docs/index.html",
             "desktop/Cargo.toml",
             "desktop/src-tauri/tauri.conf.json",
+            "ios/Config/Version.xcconfig",
         ]
         for rel_path in files:
             target = dest / rel_path
@@ -173,6 +174,13 @@ class TestChangelogAndRelease(unittest.TestCase):
             tauri_conf.write_text(orig_tauri.replace(f'"version": "{cur_ver}"', '"version": "8.8.8"', 1), encoding="utf-8")
             errors = ec.validate_repo_versions(root)
             self.assertTrue(any("desktop/src-tauri/tauri.conf.json version" in e for e in errors), errors)
+            tauri_conf.write_text(orig_tauri, encoding="utf-8")
+
+            ios_ver = root / "ios" / "Config" / "Version.xcconfig"
+            orig_ios = ios_ver.read_text(encoding="utf-8")
+            ios_ver.write_text(orig_ios.replace(f"MARKETING_VERSION = {cur_ver}", "MARKETING_VERSION = 7.7.7", 1), encoding="utf-8")
+            errors = ec.validate_repo_versions(root)
+            self.assertTrue(any("ios/Config/Version.xcconfig MARKETING_VERSION" in e for e in errors), errors)
 
     def test_release_script_dry_run_and_actual_bump(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -216,6 +224,7 @@ class TestChangelogAndRelease(unittest.TestCase):
             self.assertEqual(ec.validate_repo_versions(root), [])
             self.assertIn('version = "99.0.0"', (root / "desktop" / "Cargo.toml").read_text(encoding="utf-8"))
             self.assertIn('"version": "99.0.0"', (root / "desktop" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
+            self.assertIn("MARKETING_VERSION = 99.0.0", (root / "ios" / "Config" / "Version.xcconfig").read_text(encoding="utf-8"))
             lock_path = root / "desktop" / "Cargo.lock"
             if lock_path.is_file():
                 lock_text = lock_path.read_text(encoding="utf-8")

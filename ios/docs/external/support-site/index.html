@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RelayBox Support</title>
+    <style>
+        :root {
+            --primary-color: #007AFF;
+            --background-color: #f5f5f7;
+            --card-background: #ffffff;
+            --text-color: #1d1d1f;
+            --secondary-text: #86868b;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background-color: var(--background-color);
+            color: var(--text-color);
+            line-height: 1.6;
+            margin: 0;
+            padding: 0;
+            -webkit-font-smoothing: antialiased;
+        }
+
+        .container {
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 40px 20px;
+        }
+
+        header {
+            text-align: center;
+            margin-bottom: 60px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+
+        .logo {
+            width: 80px;
+            height: 80px;
+            background-color: var(--primary-color);
+            border-radius: 18px;
+            margin-bottom: 20px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: white;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+        }
+
+        h1 {
+            font-size: 40px;
+            font-weight: 700;
+            margin: 0;
+            color: var(--text-color);
+        }
+
+        .subtitle {
+            font-size: 20px;
+            color: var(--secondary-text);
+            margin-top: 10px;
+            font-weight: 400;
+        }
+
+        section {
+            background: var(--card-background);
+            border-radius: 18px;
+            padding: 40px;
+            margin-bottom: 30px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.04);
+        }
+
+        h2 {
+            font-size: 24px;
+            margin-top: 0;
+            margin-bottom: 24px;
+            color: var(--text-color);
+            font-weight: 600;
+        }
+
+        .contact-info {
+            text-align: center;
+            font-size: 18px;
+            color: var(--secondary-text);
+        }
+        
+        .email-link {
+            display: inline-block;
+            margin-top: 10px;
+            color: var(--primary-color);
+            text-decoration: none;
+            font-weight: 500;
+            font-size: 20px;
+        }
+        
+        .email-link:hover {
+            text-decoration: underline;
+        }
+
+        .faq-list {
+            display: flex;
+            flex-direction: column;
+            gap: 24px;
+        }
+
+        .faq-item {
+            padding-bottom: 24px;
+            border-bottom: 1px solid #f0f0f0;
+        }
+
+        .faq-item:last-child {
+            border-bottom: none;
+            padding-bottom: 0;
+        }
+
+        .question {
+            font-weight: 600;
+            font-size: 18px;
+            margin-bottom: 8px;
+            color: var(--text-color);
+        }
+
+        .answer {
+            color: var(--secondary-text);
+            font-size: 16px;
+            line-height: 1.6;
+        }
+
+        footer {
+            text-align: center;
+            color: var(--secondary-text);
+            font-size: 13px;
+            margin-top: 60px;
+            padding-bottom: 40px;
+        }
+
+        .footer-links {
+            margin-bottom: 16px;
+        }
+
+        .footer-links a {
+            color: var(--secondary-text);
+            text-decoration: none;
+            margin: 0 12px;
+        }
+
+        .footer-links a:hover {
+            color: var(--primary-color);
+        }
+
+        @media (max-width: 600px) {
+            .container {
+                padding: 20px;
+            }
+            
+            h1 {
+                font-size: 32px;
+            }
+
+            section {
+                padding: 24px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <div class="logo">
+                <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M22 2L11 13"></path>
+                    <path d="M22 2L15 22L11 13L2 9L22 2z"></path>
+                </svg>
+            </div>
+            <h1>RelayBox</h1>
+            <div class="subtitle">Support Center</div>
+        </header>
+
+        <section>
+            <h2>Contact Us</h2>
+            <div class="contact-info">
+                <p>For any questions, feature requests, or bug reports, please open an issue on GitHub:</p>
+                <a href="https://github.com/Alioth1017/relaybox-ios/issues" class="email-link">GitHub Issues</a>
+            </div>
+        </section>
+
+        <section>
+            <h2>Frequently Asked Questions (FAQ)</h2>
+            <div class="faq-list">
+                <div class="faq-item">
+                    <div class="question">How to import server configurations?</div>
+                    <div class="answer">Tap the "+" button on the top right of the home page, select "Scan QR Code" or "Import from Clipboard" to quickly add server configurations. We support various common subscription formats.</div>
+                </div>
+
+                <div class="faq-item">
+                    <div class="question">What if the connection fails?</div>
+                    <div class="answer">First, please check if your network connection is normal. Second, tap "Connectivity Test" to check the node status. If it shows all red, please check the configuration information (port, password, encryption method) or contact your service provider.</div>
+                </div>
+
+                <div class="faq-item">
+                    <div class="question">How to customize routing rules?</div>
+                    <div class="answer">Go to the "Config" page, tap on the current configuration file to edit it, or import a remote configuration file. We support adding custom rules such as domains, IP ranges, and more.</div>
+                </div>
+            </div>
+        </section>
+
+        <footer>
+            <div class="footer-links">
+                <a href="privacy.html">Privacy Policy</a>
+                <span style="color: #ccc">|</span>
+                <a href="terms.html">Terms of Service</a>
+            </div>
+            <p>&copy; 2026 RelayBox. All rights reserved.</p>
+        </footer>
+    </div>
+</body>
+</html>

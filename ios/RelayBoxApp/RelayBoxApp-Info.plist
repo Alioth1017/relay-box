@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Allow RelayBox to access your local network for LAN proxy sharing and connectivity checks.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+	</array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>$(APP_BUNDLE_IDENTIFIER).refresh</string>
+	</array>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+    <key>NSCameraUsageDescription</key>
+    <string>Allow RelayBox to access your camera to scan QR codes for importing server configurations.</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>$(APP_BUNDLE_IDENTIFIER).url</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>relaybox</string>
+            </array>
+        </dict>
+    </array>
+	<key>RBAppGroupIdentifier</key>
+	<string>$(APP_GROUP_IDENTIFIER)</string>
+	<key>RBAppStoreID</key>
+	<string>$(APP_STORE_ID)</string>
+	<key>RBKeychainService</key>
+	<string>$(APP_BUNDLE_IDENTIFIER).secrets</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>zh-Hans</string>
+        <string>zh-Hant</string>
+        <string>ja</string>
+        <string>ko</string>
+        <string>es</string>
+        <string>ru</string>
+    </array>
+</dict>
+</plist>

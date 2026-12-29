@@ -126,6 +126,7 @@ jobs:
             -v "${GITHUB_WORKSPACE}/desktop/Cargo.toml:/opt/relay-box/desktop/Cargo.toml:ro" \
             -v "${GITHUB_WORKSPACE}/desktop/Cargo.lock:/opt/relay-box/desktop/Cargo.lock:ro" \
             -v "${GITHUB_WORKSPACE}/desktop/src-tauri/tauri.conf.json:/opt/relay-box/desktop/src-tauri/tauri.conf.json:ro" \
+            -v "${GITHUB_WORKSPACE}/ios/Config/Version.xcconfig:/opt/relay-box/ios/Config/Version.xcconfig:ro" \
             -v "${GITHUB_WORKSPACE}/docs:/opt/relay-box/docs:ro" \
             -v "${GITHUB_WORKSPACE}/deploy:/opt/relay-box/deploy:ro" \
             -v "${GITHUB_WORKSPACE}/CHANGELOG.md:/opt/relay-box/CHANGELOG.md:ro" \

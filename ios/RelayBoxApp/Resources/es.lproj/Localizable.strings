@@ -1,0 +1,407 @@
+/* 
+  Localizable.strings
+  RelayBoxApp
+
+  Spanish Localization
+*/
+
+// Tabs
+"home_tab" = "Inicio";
+"settings_tab" = "Ajustes";
+
+// Home
+"global_routing" = "Enrutamiento Global";
+"rules" = "Reglas";
+"global" = "Global";
+"direct" = "Directo";
+"subscriptions" = "Suscripciones";
+"delete" = "Eliminar";
+"select" = "Seleccionar";
+"edit" = "Editar";
+"connected" = "Conectado";
+"not_connected" = "No Conectado";
+"tap_to_connect" = "Tocar para conectar";
+"tap_to_disconnect" = "Tocar para desconectar";
+
+// Add Options
+"scan_qr_code" = "Escanear Código QR";
+"subscribe_import_url" = "Suscribir / Importar URL";
+"manual_input" = "Entrada Manual";
+"import_config_file" = "Importar Archivo de Configuración";
+"cancel" = "Cancelar";
+
+// Common
+"error" = "Error";
+"ok" = "OK";
+"save" = "Guardar";
+"import" = "Importar";
+"details" = "Detalles";
+"name" = "Nombre";
+"url" = "URL";
+"type" = "Tipo";
+"host" = "Host";
+"port" = "Puerto";
+"password" = "Contraseña";
+"method" = "Algoritmo";
+"remarks" = "Notas";
+
+// Toasts / Alerts
+"added_servers_format" = "%lld servidores añadidos";
+"added_server_success" = "Servidor añadido con éxito";
+"failed_read_file" = "Error al leer el archivo: %@";
+"failed_parse_config" = "Error al analizar la configuración del servidor";
+"invalid_input" = "Entrada inválida";
+
+// Server Edit
+"permission_denied" = "Permiso denegado";
+"enable_background_refresh_settings" = "Por favor, habilita la actualización en segundo plano en la configuración del sistema.";
+"settings" = "Ajustes";
+"add_server" = "Añadir Servidor";
+"edit_server" = "Editar Servidor";
+"shadowsocks" = "Shadowsocks";
+"account" = "Cuenta";
+"authentication" = "Autenticación";
+
+// Import URL
+"url_placeholder" = "URL (http/https/ss)";
+"import_url_title" = "Importar URL";
+
+// Settings
+"general" = "General";
+"background_refresh" = "Actualización en 2o Plano";
+"latency_test" = "Prueba de Latencia";
+"about" = "Acerca de";
+"version" = "Versión";
+"privacy_policy" = "Política de Privacidad";
+"terms_of_service" = "Términos de Servicio";
+"rate_app" = "Calificar en App Store";
+"language" = "Idioma";
+"system_default" = "Predeterminado del Sistema";
+"updated_prefix" = "Actualizado: ";
+"app_name" = "RelayBox";
+
+// Subscriptions
+"add_subscription" = "Añadir Suscripción";
+"edit_subscription" = "Editar Suscripción";
+"update_now" = "Actualizar Ahora";
+"test_latency" = "Prueba de Latencia";
+"timeout" = "Tiempo de espera";
+
+// Connectivity Settings
+"auto_refresh" = "Auto-actualizar";
+"refresh_interval" = "Intervalo de actualización";
+"minutes_suffix" = " min";
+"seconds_suffix" = " s";
+"hours_suffix" = " h";
+"auto_refresh_footer" = "Cuando está habilitado, la prueba de latencia se ejecutará automáticamente en segundo plano (si la aplicación está activa) en el intervalo especificado.";
+
+// Protocol Settings
+"udp_forwarding" = "Reenvío UDP";
+"ipv6_support" = "Soporte IPv6";
+
+// About
+"copyright" = "© 2026 Alio. Todos los derechos reservados.";
+"privacy_content" = "Política de Privacidad\n\nÚltima actualización: 16 de febrero de 2026\n\n1. Introducción\nBienvenido a RelayBoxApp. Valoramos su privacidad y estamos comprometidos con la protección de sus datos personales. Esta Política de Privacidad explica cómo manejamos su información.\n\n2. Recopilación de Datos\nNo recopilamos, almacenamos ni compartimos ninguna información personal. Todo el procesamiento relacionado con las configuraciones de proxy y el enrutamiento de tráfico ocurre localmente en su dispositivo.\n\n3. Tráfico de Red\nSu tráfico de red se enruta a través de los servidores proxy que configura. No tenemos acceso a sus datos de tráfico. Los datos se transmiten de forma segura mediante protocolos cifrados.\n\n4. Permisos\n- Extensión de Red: Requerido para configurar el túnel VPN para el enrutamiento de tráfico.\n- Cámara: Requerido solo para escanear códigos QR para importar configuraciones.\n\n5. Servicios de Terceros\nNo utilizamos SDKs de análisis o seguimiento de terceros.";
+"terms_content" = "Términos de Servicio\n\n1. Aceptación de los Términos\nAl acceder y utilizar RelayBoxApp, usted acepta y acuerda estar sujeto a los términos y disposiciones de este acuerdo.\n\n2. Licencia de Uso\nSe concede permiso para usar esta aplicación solo para visualización transitoria personal y no comercial. Esta es la concesión de una licencia, no una transferencia de título.\n\n3. Responsabilidades del Usuario\nUsted es el único responsable de la configuración y el uso de los servidores proxy. Usted acepta no utilizar esta aplicación para ningún propósito ilegal o no autorizado.\n\n4. Descargo de Responsabilidad\nLos materiales dentro de RelayBoxApp se proporcionan 'tal cual'. No ofrecemos garantías, expresas o implícitas, y por la presente renunciamos y negamos todas las demás garantías, incluidas, entre otras, las garantías implícitas o condiciones de comerciabilidad, idoneidad para un propósito particular o no infracción de propiedad intelectual u otra violación de derechos.\n\n5. Limitaciones\nEn ningún caso seremos responsables de ningún daño (incluidos, entre otros, daños por pérdida de datos o beneficios, o debido a la interrupción del negocio) que surjan del uso o la imposibilidad de usar la aplicación.";
+
+"no_servers_tip" = "No hay servidores. Toca + para añadir uno.";
+"allow_lan" = "Permitir Conexión LAN";
+
+// Config
+"config" = "Configuración";
+"config_file" = "Archivo de Configuración";
+"edit_config" = "Editar Configuración";
+"no_rules" = "Sin reglas configuradas";
+"add_rule" = "Añadir Regla";
+"policy" = "Política";
+"value" = "Valor";
+
+// Monitor
+"all" = "Todo";
+"no_connections" = "Sin conexiones activas";
+
+// Localization Check Fixes
+"download" = "Descarga";
+"upload" = "Subida";
+"never" = "Nunca";
+"unknown" = "Desconocido";
+
+// QR Scanner
+"scanning_not_supported" = "Escaneo no soportado";
+"scanning_not_supported_detail" = "Su dispositivo no soporta el escaneo de códigos. Por favor use un dispositivo con cámara.";
+"qr_not_supported_macos" = "El escaneo QR no está soportado en macOS";
+
+// Config & Server
+"policy_proxy" = "Proxy";
+"policy_direct" = "Directo";
+"policy_reject" = "Rechazar";
+"default_server_name" = "Servidor";
+
+// Mac Menu Bar
+"toggle_connection" = "Alternar conexión";
+"connection_menu" = "Conexión";
+
+// Phase 3-6 Localization Parity
+"logs" = "Registros";
+"no_logs" = "Aún no hay registros del núcleo";
+"active" = "Activas";
+"lan_running_via_vpn" = "Proxy LAN activo vía VPN (mixed-in) en el puerto %@";
+"lan_proxy_requires_vpn" = "Se inicia vía VPN (sing-box mixed-in) al conectar";
+"fake_ip" = "FakeIP DNS";
+"fake_ip_footer" = "Acelera la resolución de dominios dentro de sing-box TUN devolviendo direcciones FakeIP locales.";
+"auto_select" = "Auto (URLTest)";
+"auto_select_desc" = "Selecciona automáticamente el nodo más rápido.";
+"close_connection" = "Cerrar conexión";
+"uuid_field" = "UUID";
+"flow" = "Flow";
+"security" = "Seguridad";
+"alter_id" = "Alter ID";
+"none" = "Ninguno";
+"obfs" = "Ofuscación";
+"obfs_password" = "Contraseña de ofuscación";
+"up_mbps_optional" = "Subida Mbps (Opcional)";
+"down_mbps_optional" = "Bajada Mbps (Opcional)";
+"plugin_optional" = "Plugin (Opcional)";
+"plugin_opts_optional" = "Opciones del plugin (Opcional)";
+"tls_settings" = "TLS / Reality";
+"enable_tls" = "Activar TLS";
+"sni_server_name" = "SNI / Nombre del servidor";
+"allow_insecure" = "Permitir inseguro";
+"alpn_placeholder" = "ALPN (ej. h2,http/1.1)";
+"utls_fingerprint" = "Huella uTLS";
+"reality_public_key" = "Clave pública Reality";
+"reality_short_id" = "Reality Short ID";
+"transport" = "Transporte";
+"transport_type" = "Tipo de transporte";
+"transport_path" = "Ruta";
+"transport_host" = "Cabecera Host";
+"grpc_service_name" = "Nombre del servicio gRPC";
+"builtin_rule_sets" = "Conjuntos de reglas remotos (.srs)";
+"builtin_rule_sets_footer" = "Opcional: descarga conjuntos binarios geosite/geoip para tráfico directo CN y bloqueo de anuncios.";
+"import_profile_summary" = "Se importaron %lld servidor(es) y %lld regla(s).";
+"subscription_info" = "Info de suscripción";
+"subscription_traffic" = "Tráfico usado";
+"subscription_expire" = "Expira";
+"subscription_update_interval" = "Intervalo de actualización";
+"wireguard" = "WireGuard";
+"wg_private_key" = "Clave privada";
+"wg_peer_public_key" = "Clave pública del par";
+"wg_preshared_key_optional" = "Clave precompartida (Opcional)";
+"wg_local_address" = "CIDR local (separado por comas)";
+"wg_mtu_optional" = "MTU (Opcional)";
+"wg_reserved_optional" = "3 bytes reservados (ej. 0,0,0)";
+"advanced_transport" = "Anticensura y encadenamiento";
+"tls_fragment" = "Fragmentación TLS";
+"tls_record_fragment" = "Fragmentación de registros TLS";
+"enable_multiplex" = "Activar Multiplex (Mux)";
+"multiplex_protocol" = "Protocolo Mux";
+"multiplex_padding" = "Relleno Mux";
+"detour_proxy" = "Proxy de desvío (Detour)";
+"remote_dns_server" = "Servidor";
+"on_demand_vpn" = "VPN bajo demanda";
+"on_demand_excluded_ssids" = "SSID Wi-Fi excluidos (separados por comas)";
+"on_demand_footer" = "Conecta automáticamente en redes no confiables y desconecta en los Wi-Fi de confianza indicados.";
+"share_server" = "Compartir nodo";
+"copy_share_link" = "Copiar enlace";
+"copied" = "Copiado";
+"export_not_supported" = "La exportación no es compatible con este protocolo.";
+"share_link_security_warning" = "Aviso: este código QR y enlace contienen credenciales. Compártelos solo con dispositivos de confianza.";
+"search_servers" = "Buscar servidores...";
+"sort_default" = "Por defecto";
+"sort_latency" = "Latencia";
+"sort_name" = "Nombre";
+"deep_link_import_title" = "Confirmar importación";
+"deep_link_import_server_msg" = "¿Importar nodo \"%@\" (%@)?";
+"deep_link_import_sub_msg" = "¿Importar suscripción desde \"%@\"?";
+"share" = "Compartir";
+"network_diagnostics" = "Diagnóstico de red";
+"run_stun_test" = "Ejecutar prueba STUN";
+"stun_server" = "Servidor STUN";
+"external_address" = "Dirección externa";
+"nat_mapping" = "Mapeo NAT";
+"nat_filtering" = "Filtrado NAT";
+"stun_requires_vpn" = "Conecta la VPN para ejecutar diagnósticos STUN mediante el núcleo.";
+"stun_testing" = "Probando NAT y dirección externa...";
+"stun_footer" = "Solo se ejecuta cuando pulsas el botón. Consulta el servidor STUN por la salida elegida.";
+"nat_endpoint_independent" = "Independiente del endpoint (Full Cone)";
+"nat_address_dependent" = "Dependiente de la dirección (Restricted)";
+"nat_address_port_dependent" = "Dependiente de dirección y puerto (Symmetric)";
+"nat_unknown" = "Desconocido";
+
+// Phase 7: Custom Rule-Sets, Redacted Config Preview, Network Quality & Connection Details
+"view_compiled_config" = "Ver configuración compilada (censurada)";
+"config_valid_singbox" = "Válido para sing-box %@";
+"config_redacted_notice" = "Todas las contraseñas, UUID y claves privadas están ocultas.";
+"copy_redacted" = "Copiar censurada";
+"custom_rule_sets" = "Conjuntos personalizados (.srs)";
+"no_custom_rule_sets" = "Sin conjuntos personalizados";
+"add_rule_set" = "Añadir conjunto";
+"rule_set_presets" = "Preajustes";
+"rule_set_https_only" = "Solo se admiten URL HTTPS .srs (máximo 16).";
+"network_quality" = "Calidad de red";
+"run_network_quality" = "Ejecutar prueba de calidad";
+"network_quality_testing" = "Midiendo velocidad y respuesta...";
+"network_quality_footer" = "Prueba opcional mediante el punto de prueba de red de Apple por la salida elegida.";
+"responsiveness_rpm" = "Respuesta (RPM)";
+"idle_latency" = "Latencia inactiva";
+"search_connections" = "Buscar conexiones...";
+"connection_detail" = "Detalle de conexión";
+"routing" = "Enrutamiento";
+"chain" = "Cadena";
+
+// Phase 8 (Hiddify UI Alignment - Phase A)
+"proxies_tab" = "Proxies";
+"config_options_tab" = "Opciones";
+"more_tab" = "Más";
+"logs_and_monitor" = "Monitor y registros";
+"appearance" = "Apariencia";
+"theme_system" = "Sistema";
+"theme_light" = "Claro";
+"theme_dark" = "Oscuro";
+"theme_true_black" = "Negro puro";
+"quick_settings" = "Ajustes rápidos";
+"connecting_status" = "Conectando...";
+"disconnecting_status" = "Desconectando...";
+"live_traffic" = "Bajada";
+"connections_count" = "Conexiones";
+"profiles" = "Perfiles";
+"all_profiles" = "Todos los perfiles";
+"local_nodes" = "Nodos locales";
+"add_profile" = "Añadir perfil";
+"add_from_clipboard" = "Añadir desde portapapeles";
+"clipboard_empty" = "El portapapeles está vacío";
+"nodes_count_format" = "%lld nodo(s)";
+"days_remaining_format" = "%lldd restantes";
+"expired" = "Expirado";
+"profile_switched" = "Perfil cambiado";
+"no_profiles_title" = "Sin perfiles aún";
+"no_profiles_subtitle" = "Importa una suscripción, enlace compartido o archivo local para comenzar.";
+
+// Phase 9 (Full Hiddify Redesign)
+"route_path_title" = "Ruta · Toca para cambiar nodo";
+"this_device" = "Dispositivo";
+"ads_short" = "Ads";
+"fragment_short" = "Frag";
+"pin_node" = "Fijar";
+"unpin_node" = "Desfijar";
+"pinned_node" = "Fijado";
+"unpinned_node" = "Desfijado";
+"ping_all" = "Medir todo";
+"redacted_preview_short" = "Vista previa";
+"route_options_title" = "Opciones de ruta";
+"block_ads" = "Bloquear anuncios";
+"block_ads_desc" = "Rechaza dominios publicitarios con reglas o lista integrada.";
+"bypass_lan" = "Omitir LAN";
+"bypass_lan_desc" = "Mantiene directas las redes privadas locales.";
+"resolve_destination" = "Resolver destino";
+"resolve_destination_desc" = "Resuelve dominios antes de reglas IP.";
+"custom_rules_and_srs" = "Reglas y conjuntos .srs";
+"warp_chain_title" = "WARP y cadena";
+"enable_warp" = "Activar WARP";
+"enable_warp_desc" = "Encadena Cloudflare WARP con tus nodos proxy.";
+"warp_configured" = "Configurado";
+"warp_keys_required" = "Faltan claves";
+"warp_configure_keys" = "Configurar claves WARP";
+"warp_mode_proxy_over_warp" = "Proxy sobre WARP (Ocultar IP)";
+"warp_mode_warp_over_proxy" = "WARP sobre Proxy (Evadir entrada)";
+"warp_mode_standalone" = "WARP independiente";
+"warp_security_footer" = "Las claves se guardan solo en el App Group local protegido y nunca se registran.";
+"endpoint" = "Endpoint";
+"tls_and_mux_title" = "TLS Tricks y Mux";
+"global_tls_fragment" = "TLS Fragment global";
+"global_tls_fragment_desc" = "Divide ClientHello para evadir DPI (omite Reality).";
+"global_mux" = "Mux global";
+"global_mux_desc" = "Multiplexa conexiones (omite VLESS Vision).";
+"dns_options_title" = "Opciones DNS";
+"direct_dns_label" = "DNS directo";
+"independent_dns_cache" = "Caché DNS independiente";
+"dns_strategy" = "Estrategia DNS";
+"inbound_network_title" = "Entrada y red (TUN)";
+"strict_route" = "Ruta estricta";
+"connection_options_title" = "Conexión y On-Demand";
+"search_logs" = "Buscar registros...";
+"security_statement" = "Cero contraseñas en texto plano en XPC · Cero puertos HTTP locales · Redacción automática · Aislamiento en Release.";
+"security_privacy_label" = "Privacidad";
+"security_zero_telemetry" = "Cero telemetría";
+
+/* Phase 9 Optimizations */
+"server" = "Servidor";
+"subscription_updated_nodes_format" = "%d nodos actualizados";
+"warp_generate_free" = "Generar cuenta WARP gratuita";
+"warp_generating" = "Registrando WARP…";
+"warp_generated_success" = "Cuenta WARP registrada y guardada en el Llavero";
+"warp_clear_keys" = "Borrar claves WARP";
+"subscription_website" = "Sitio web";
+"subscription_support" = "Soporte";
+"auto_ping_after_import" = "Ping automático al importar";
+"auto_ping_after_import_desc" = "Prueba automáticamente la latencia tras importar perfiles";
+"update_interval_off" = "Desactivado";
+"check_exit_ip" = "Comprobar IP de salida";
+"checking_exit_ip" = "Comprobando IP de salida…";
+"exit_ip_tap_reveal" = "Toca la IP para mostrar";
+"live_activity_toggle" = "Actividad en directo";
+"live_activity_desc" = "Muestra el estado y la duración de la VPN en pantalla bloqueada y Dynamic Island";
+
+/* Phase 10 UI Unification */
+"connection_destination" = "Destino";
+"connection_network" = "Red";
+"connection_inbound" = "Entrada";
+"connection_protocol" = "Protocolo";
+"connection_rule" = "Regla";
+"camera_permission_denied" = "Se requiere acceso a la cámara";
+"camera_permission_denied_detail" = "Permite el acceso a la cámara en Ajustes para escanear códigos QR.";
+"scan_qr_hint" = "Alinea el código QR dentro del marco";
+"copied_to_clipboard" = "Copiado al portapapeles";
+
+/* Accessibility */
+"back" = "Atrás";
+"close" = "Cerrar";
+"grid_view" = "Vista de cuadrícula";
+"list_view" = "Vista de lista";
+"pause" = "Pausar";
+"resume" = "Reanudar";
+"copy" = "Copiar";
+"mac_show_app" = "Mostrar RelayBox";
+"mac_quit_app" = "Salir";
+
+// Remote relay-box Gateway & Protocol Parity
+"hy2_server_ports_optional" = "Salto de puertos (opcional)";
+"hy2_hop_interval_optional" = "Intervalo de salto (opcional)";
+"remote_nodes_tab" = "Pasarelas";
+"remote_add_node" = "Agregar pasarela";
+"remote_edit_node" = "Editar pasarela";
+"remote_node_saved" = "Pasarela guardada";
+"remote_nodes_empty_title" = "Sin pasarelas relay-box vinculadas";
+"remote_nodes_empty_desc" = "Vincula tu servidor relay-box por HTTPS con fijación SPKI opcional para supervisar estado, ejecutar Sync/Doctor y sincronizar suscripciones.";
+"remote_server_details" = "Detalles del servidor";
+"remote_base_url" = "URL HTTPS de administración";
+"remote_password_optional" = "Contraseña admin (opcional)";
+"remote_tls_pin_title" = "Fijación de certificado (SPKI)";
+"remote_spki_placeholder" = "SHA-256 hex de 64 caracteres (opcional)";
+"remote_probe_cert" = "Inspeccionar certificado TLS";
+"remote_probing" = "Inspeccionando...";
+"remote_cert_trusted" = "CA de confianza";
+"remote_cert_self_signed" = "Autofirmado / Personalizado";
+"remote_confirm_pin" = "Usar esta huella";
+"remote_status_unlocked" = "Desbloqueado";
+"remote_status_locked" = "Bloqueado";
+"remote_regions" = "Regiones";
+"remote_cert_expires" = "Vence cert.";
+"remote_quota_used" = "Uso de suscripción";
+"remote_action_sync" = "Sincronizar";
+"remote_action_doctor" = "Diagnóstico";
+"remote_action_pull_sub" = "Importar";
+"remote_action_unlock" = "Desbloquear";
+"remote_action_refresh" = "Actualizar estado";
+"remote_action_lock" = "Bloquear sesión";
+"remote_unlocked" = "Pasarela desbloqueada";
+"remote_sync_done" = "Sincronización remota iniciada";
+"remote_sub_synced" = "Suscripción sincronizada localmente";
+"remote_open_portal" = "Abrir portal de cuota";
+"remote_open_console" = "Abrir consola web";
+"remote_unlock_title" = "Desbloquear pasarela";
+"remote_totp_code" = "Código TOTP 2FA";
+"remote_totp_required_hint" = "Introduce el código TOTP de 6 dígitos.";
+"remote_remember_keychain" = "Guardar contraseña en Llavero";
+"remote_doctor_title" = "Chequeo de 7 pasos";
+"deep_link_pair_node_msg" = "¿Vincular la pasarela remota %@ (SPKI: %@)?";

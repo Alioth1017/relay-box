@@ -23,7 +23,7 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
-SING_BOX_VERSION = "1.14.9"
+SING_BOX_VERSION = "1.14.11"
 WINTUN_VERSION = "0.14.1"
 # Astral `python-build-standalone` release tag format (YYYYMMDD).
 PYTHON_STANDALONE_TAG = "20261215"
@@ -93,7 +93,7 @@ TARGET_MAP: dict[str, TargetSpec] = {
         sing_box_exe="sing-box",
         python_triple="aarch64-apple-darwin",
         python_archive_ext="tar.gz",
-        sing_box_sha256="eabde74438348b7e4566515eb76a7b575578fd38578189ecbd98586e50c462b5",
+        sing_box_sha256="d0a70b99f597a6c8fdda1e74f3d378f534dea04c2ca43517f25717545b33f01a",
         python_sha256="608715a9847420a9928bdf8d2fb8138b85fdd688880a5f957c25513160597255",
         pyyaml_wheel_url="https://files.pythonhosted.org/packages/a8/0c/38374f5bb272c051e2a69281d71cba6fdb983413e6758b84482905e29a5d/PyYAML-6.0.2-cp312-cp312-macosx_11_0_arm64.whl",
         pyyaml_wheel_sha256="ce826d6ef20b1bc864f0a68340c8b3287705cae2f8b4b1d932177dcc76721725",
@@ -105,7 +105,7 @@ TARGET_MAP: dict[str, TargetSpec] = {
         sing_box_exe="sing-box",
         python_triple="x86_64-apple-darwin",
         python_archive_ext="tar.gz",
-        sing_box_sha256="fd04b6a862e146e63d0669d2f94d390e128023a6a0290f25a16f243457d1a4c6",
+        sing_box_sha256="b279108c39f7ad7c5c949e41abf451277df2ef6b09c5561739d2df63eb53607b",
         python_sha256="c6383b7e07bfda82bde259e716b1a66b57e794601bc883c4a60a14d5685fa995",
         pyyaml_wheel_url="https://files.pythonhosted.org/packages/86/0c/c581167fc46d6d6d7ddcfb8c843a4de25bdd27e4466938109ca68492292c/PyYAML-6.0.2-cp312-cp312-macosx_10_9_x86_64.whl",
         pyyaml_wheel_sha256="c70c95198c015b85feafc136515252a261a84561b7b1d51e3384e0655ddf25ab",
@@ -118,7 +118,7 @@ TARGET_MAP: dict[str, TargetSpec] = {
         python_triple="x86_64-pc-windows-msvc",
         python_archive_ext="tar.gz",
         needs_wintun=True,
-        sing_box_sha256="51fe912f6b357aca1863a747e9e521603c922fdc1557eecbef5f1271186c76f1",
+        sing_box_sha256="8cccfc8e6c8f1fe5c52095f62140b86c0b507a94b94010db4281b7dec7c27405",
         python_sha256="51ce1061f62891598a63d3adefd55d4e6381ac82f2d2dbc7fe352511789831da",
         wintun_sha256="07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51",
         pyyaml_wheel_url="https://files.pythonhosted.org/packages/0c/e8/4f648c598b17c3d06e8753d7d13d57542b30d56e6c2dedf9c331ae56312e/PyYAML-6.0.2-cp312-cp312-win_amd64.whl",
@@ -131,7 +131,7 @@ TARGET_MAP: dict[str, TargetSpec] = {
         sing_box_exe="sing-box",
         python_triple="x86_64-unknown-linux-gnu",
         python_archive_ext="tar.gz",
-        sing_box_sha256="24cadd90f6907ea0c5786a7dd61a3bfc1aa6b6fd0c4455fcf8737b57f6018f33",
+        sing_box_sha256="4ee312005becc6cdb9315508f42238d2908eac62cde895d2000aa278ec7feeec",
         python_sha256="482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d760796474609aad",
         pyyaml_wheel_url="https://files.pythonhosted.org/packages/b9/2b/614b4752f2e127db5cc206abc23a8c19678e92b23c3db30fc86ab731d3bd/PyYAML-6.0.2-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
         pyyaml_wheel_sha256="80bab7bfc629882493af4aa31a4cfa43a4c57c83813253626916b8c7ada83476",

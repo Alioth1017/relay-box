@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-ARG SING_BOX_VERSION=1.14.9
+ARG SING_BOX_VERSION=1.14.11
 ARG ACME_SH_VERSION=3.1.0
 
 FROM ghcr.io/sagernet/sing-box:v${SING_BOX_VERSION} AS sing-box

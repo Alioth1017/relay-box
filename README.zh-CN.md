@@ -11,11 +11,12 @@
 <p align="center">
   <a href="https://github.com/Alioth1017/relay-box/actions/workflows/ci.yml"><img src="https://github.com/Alioth1017/relay-box/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="https://github.com/Alioth1017/relay-box/actions/workflows/desktop-ci.yml"><img src="https://github.com/Alioth1017/relay-box/actions/workflows/desktop-ci.yml/badge.svg" alt="Desktop CI" /></a>
+  <a href="https://github.com/Alioth1017/relay-box/actions/workflows/ios-ci.yml"><img src="https://github.com/Alioth1017/relay-box/actions/workflows/ios-ci.yml/badge.svg" alt="iOS CI" /></a>
   <a href="https://github.com/Alioth1017/relay-box/actions/workflows/release.yml"><img src="https://github.com/Alioth1017/relay-box/actions/workflows/release.yml/badge.svg" alt="Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
   <img src="https://img.shields.io/badge/release-v3.0.0-0b847a" alt="Release" />
-  <img src="https://img.shields.io/badge/sing--box-v1.14.9-2ea44f" alt="sing-box" />
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-informational" alt="Platform" />
+  <img src="https://img.shields.io/badge/sing--box-v1.14.11-2ea44f" alt="sing-box" />
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20iOS-informational" alt="Platform" />
 </p>
 
 ---
@@ -52,8 +53,13 @@
 - **多节点远程控制器**：通过 TLS **SPKI 公钥指纹锁定**与 **OS 钥匙串（Keychain）**安全保存凭据，在同一桌面窗口远程纳管多台 `relay-box` 节点。
 - **原生桌面生命周期**：动态托盘图标（空闲/系统代理/TUN 三态）、单实例锁、开机自启、中英文双语界面以及 **Ed25519 签名自动更新**（随构建注入 `RELAY_UPDATER_PUBKEY` 启用）。
 
+### 原生 iOS / iPadOS 客户端（`ios/`）
+- **SwiftUI + `Libbox.xcframework`（`sing-box v1.14.11`）**：薄 `NEPacketTunnelProvider`（启用 `oomKiller`）、`command.sock` 实时监控与 0ms 热切节点、控制中心/桌面/锁屏小组件、灵动岛 Live Activity 与 App Intents（`ios/` 独立适用 [`ios/LICENSE`](ios/LICENSE) `GPL-3.0-or-later`，服务端与 `desktop/` 维持 MIT）。
+- **全量协议对齐**：完整支持 **`AnyTLS`**、**Hysteria2 `mport` 端口跳跃**（`server_ports` + `hop_interval`）、`sub_custom_rules` 与 HTTPS `.srs` 导入、`relaybox://` 安全深链（`import` / `add` / `pair`），以及基于真实 `LibboxCheckConfig` 的跨语言契约测试。
+- **轻量远程网关管理**：通过 HTTPS + 纯 Swift ASN.1 DER **SPKI SHA-256** 公钥锁定（与桌面端字节一致）、`.ephemeral` 内存会话与 Keychain 凭据隔离管理自建 `relay-box` 服务端，支持 2FA TOTP、状态/证书/配额展示、一键 `Sync`/`Doctor`、一键拉取订阅热重载及 `SFSafariViewController` 打开完整控制台；TestFlight 签名与构建说明见 [`ios/README.md`](ios/README.md)。
+
 ### 多协议中转、链式出口与智能路由
-- **单容器开箱即用**：内置 `sing-box v1.14.9`、`acme.sh v3.1.0`、`PyYAML`、`segno` 与轻量 Python `supervisor`，观测/配额/审计直接基于内置 `sqlite3` WAL。
+- **单容器开箱即用**：内置 `sing-box v1.14.11`、`acme.sh v3.1.0`、`PyYAML`、`segno` 与轻量 Python `supervisor`，观测/配额/审计直接基于内置 `sqlite3` WAL。
 - **5 类公网入站 + Linux TUN**：VLESS + Reality + Vision（`20820/tcp`）、可选 **Hysteria2**（`20821/udp`，支持**单连续区间 `mport` 端口跳跃**与只读 IPv4+IPv6 `iptables`/`ip6tables`/`nftables` 模板）、**VLESS + WS**（`20822/tcp` 独立 TLS 或反代）、**AnyTLS**（`20823/tcp`）、**TUIC v5**（`20824/udp`）与可选 Linux `rb-tun0` 透明网关。
 - **静态落地出口与 WireGuard `.conf` 导入**：支持 `socks`、`http`、`uri` 与 **`wireguard`** 出口（`exit_nodes`，自动规范化 CIDR 并做 DNS SSRF 防护）；前端独立模块 `app/web/js/wg_import.mjs` 纯本地解析 `.conf`（私钥不经导入接口，自动剥离并警告 `PreUp`/`PostUp`/`PreDown`/`PostDown` 钩子）。
 - **精细化服务端与客户端双层分流**：
@@ -251,7 +257,7 @@ docker compose -f docker-compose.tun.yml up -d
 | :--- | :--- | :--- |
 | `RELAY_DATA_DIR` | `/data` / `./data` | 持久化数据目录 |
 | `RELAY_RUNTIME_DIR` | `/tmp` / `data/.runtime` | 运行时 PID、状态 JSON 与滚动日志目录 |
-| `SING_BOX_VERSION` | `1.14.9` | 构建镜像或裸金属安装时的 `sing-box` 版本 |
+| `SING_BOX_VERSION` | `1.14.11` | 构建镜像或裸金属安装时的 `sing-box` 版本 |
 | `PUBLIC_VLESS_PORT` | `20820` | 公网 VLESS-Reality TCP 端口 |
 | `PUBLIC_HY2_PORT` / `PUBLIC_WS_PORT` | `20821` / `20822` | 可选 Hy2 UDP 与 VLESS+WS TCP 端口 |
 | `PUBLIC_ANYTLS_PORT` / `PUBLIC_TUIC_PORT` | `20823` / `20824` | 可选 AnyTLS TCP 与 TUIC v5 UDP 端口 |
@@ -280,7 +286,7 @@ node --test tests/wg_import.test.mjs
 python3 scripts/extract_changelog.py --validate
 cargo test --manifest-path desktop/Cargo.toml --workspace
 
-# 容器内全量单元测试（真实 sing-box v1.14.9、PyYAML、segno）
+# 容器内全量单元测试（真实 sing-box v1.14.11、PyYAML、segno）
 docker run --rm --entrypoint python3 -v "$PWD:/app" -w /app relay-box:local -W default -m unittest discover -s tests -v
 
 # 双 pass E2E（标准 + 10001:10001 只读加固模式）

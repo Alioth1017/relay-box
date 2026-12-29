@@ -136,6 +136,7 @@ class SubscriptionRoutesMixin(_RouteMixinBase):
         sr_b64 = base64.urlsafe_b64encode(urls["shadowrocket"].encode("utf-8")).decode("ascii").rstrip("=")
         enc_name = quote(name, safe="")
         deep_links = {
+            "relaybox": f"relaybox://import?url={quote(urls['singbox'], safe='')}&name={enc_name}",
             "clash": f"clash://install-config?url={quote(urls['clash'], safe='')}&name={enc_name}",
             "singbox": f"sing-box://import-remote-profile?url={quote(urls['singbox'], safe='')}#{enc_name}",
             "shadowrocket": f"shadowrocket://add/sub://{sr_b64}?remark={enc_name}",

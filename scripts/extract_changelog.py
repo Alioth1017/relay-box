@@ -232,6 +232,11 @@ def validate_repo_versions(repo_root: Path) -> list[str]:
             r'(?ms)^\[workspace\.package\][^\[]*?^version\s*=\s*"([^"]+)"',
             "desktop/Cargo.toml workspace version",
         ),
+        (
+            repo_root / "ios" / "Config" / "Version.xcconfig",
+            r"(?m)^MARKETING_VERSION\s*=\s*([^\s]+)",
+            "ios/Config/Version.xcconfig MARKETING_VERSION",
+        ),
     ]
     for path, pat, label in checks:
         found = _extract_single(path, pat, label, errors)

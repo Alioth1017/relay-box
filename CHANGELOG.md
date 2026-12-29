@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Native iOS / iPadOS Client (`ios/`, `RelayBoxMobile.xcodeproj`)**: Integrated the SwiftUI + `Libbox.xcframework` (`sing-box v1.14.11`) client into the monorepo as `RelayBox` (`GPL-3.0-or-later` scoped under `ios/LICENSE`; root server and `desktop/` remain MIT) with `ios/Config/Version.xcconfig` as the single version source of truth, opaque AppIcons, `ITSAppUsesNonExemptEncryption = false`, and 12 automated readiness/security gates (`ios/scripts/verify-release-readiness.sh`).
+- **AnyTLS & Hysteria2 Port Hopping (`mport`) Parity (`ios/RelayBoxApp/Shared/`)**: Added full `AnyTLS` support (`anytls://` URI parsing/export, sing-box JSON, Clash YAML, outbound builder, and editor UI), fixed Hysteria2 `mport` silent drop when `server_port` is omitted in `sing-box 1.14` JSON, added HTTPS `.srs` `rule_set` extraction, `relaybox://` (`import`/`add`/`pair`) confirmation-gated deep links, `relaybox` UA/portal/export integration on the server, and cross-language Python-to-`LibboxCheckConfig` contract tests (`ios/scripts/generate-contract-fixtures.py`).
+- **Lightweight SPKI-Pinned Remote Gateway Management (`ios/RelayBoxApp/Shared/Services/RelayBoxRemoteClient.swift`, `RelayBoxASN1SPKI.swift`, `RelayBoxNodesView.swift`)**: Added self-hosted `relay-box` pairing over HTTPS with constant-time ASN.1 DER `subjectPublicKeyInfo` SHA-256 pinning (byte-identical to OpenSSL and `desktop/`), ephemeral in-memory sessions with redirects disabled, Keychain-isolated passwords, 2FA TOTP, status/cert/quota cards, remote `Sync`/`Doctor`, one-click subscription sync, and `SFSafariViewController` Web Console handoff across all 7 localizations.
+- **iOS CI & Version Sync (`.github/workflows/ios-ci.yml`, `scripts/release.py`, `scripts/extract_changelog.py`)**: Added path-filtered macOS CI with `Libbox.xcframework` caching, contract fixture generation, and 12-gate build/test verification; wired `ios/Config/Version.xcconfig` into release bumping, version validation, and containerized `ci.yml` mounts.
+
+### Changed
+- **Unified `sing-box` Baseline to `v1.14.11`**: Upgraded `sing-box` from `1.14.9` to `1.14.11` across `Dockerfile`, `scripts/baremetal.sh`, Compose templates, `.env.example`, `desktop/scripts/stage_resources.py` (with official SHA-256 digests), tests, and documentation.
+
 ## [v3.0.0] - 2026-12-29
 
 ### Added

@@ -1,0 +1,26 @@
+GNU General Public License v3.0 or later (GPL-3.0-or-later)
+
+Copyright (c) 2026 Alioth
+
+Scope Notice:
+This license file governs the `ios/` subdirectory (RelayBox iOS / iPadOS client),
+which links directly against `Libbox.xcframework` built from upstream
+SagerNet/sing-box (licensed under GPL-3.0-or-later).
+
+The root `relay-box` server engine (`app/`), deployment scripts, and the
+cross-platform Tauri desktop client (`desktop/`, which invokes `sing-box` as an
+external standalone process) remain licensed under the MIT License in the
+repository root `LICENSE`.
+
+Because `ios/` links `Libbox.xcframework` in-process, the combined iOS client
+sources under `ios/` are provided under the terms of the GNU General Public
+License, version 3 or (at your option) any later version, as published by the
+Free Software Foundation.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along with
+this program. If not, see <https://www.gnu.org/licenses/>.

@@ -1,0 +1,407 @@
+/* 
+  Localizable.strings
+  RelayBoxApp
+
+  Japanese Localization
+*/
+
+// Tabs
+"home_tab" = "ホーム";
+"settings_tab" = "設定";
+
+// Home
+"global_routing" = "グローバルルーティング";
+"rules" = "ルール";
+"global" = "グローバル";
+"direct" = "ダイレクト";
+"subscriptions" = "サブスクリプション";
+"delete" = "削除";
+"select" = "選択";
+"edit" = "編集";
+"connected" = "接続済み";
+"not_connected" = "未接続";
+"tap_to_connect" = "タップして接続";
+"tap_to_disconnect" = "タップして切断";
+
+// Add Options
+"scan_qr_code" = "QRコードをスキャン";
+"subscribe_import_url" = "サブスクリプション / URL追加";
+"manual_input" = "手動入力";
+"import_config_file" = "設定ファイルをインポート";
+"cancel" = "キャンセル";
+
+// Common
+"error" = "エラー";
+"ok" = "OK";
+"save" = "保存";
+"import" = "インポート";
+"details" = "詳細";
+"name" = "名前";
+"url" = "URL";
+"type" = "タイプ";
+"host" = "ホスト";
+"port" = "ポート";
+"password" = "パスワード";
+"method" = "アルゴリズム";
+"remarks" = "備考";
+
+// Toasts / Alerts
+"added_servers_format" = "%lld 個のサーバーを追加しました";
+"added_server_success" = "サーバーを追加しました";
+"failed_read_file" = "ファイルの読み込みに失敗しました: %@";
+"failed_parse_config" = "設定ファイルの解析に失敗しました";
+"invalid_input" = "無効な入力です";
+
+// Server Edit
+"permission_denied" = "権限がありません";
+"enable_background_refresh_settings" = "システム設定でAppのバックグラウンド更新を有効にしてください。";
+"settings" = "設定";
+"add_server" = "サーバーを追加";
+"edit_server" = "サーバーを編集";
+"shadowsocks" = "Shadowsocks";
+"account" = "アカウント";
+"authentication" = "認証";
+
+// Import URL
+"url_placeholder" = "URL (http/https/ss)";
+"import_url_title" = "URLをインポート";
+
+// Settings
+"general" = "一般";
+"background_refresh" = "バックグラウンド更新";
+"latency_test" = "遅延テスト";
+"about" = "情報";
+"version" = "バージョン";
+"privacy_policy" = "プライバシーポリシー";
+"terms_of_service" = "利用規約";
+"rate_app" = "App Storeで評価";
+"language" = "言語";
+"system_default" = "システムデフォルト";
+"updated_prefix" = "更新日時: ";
+"app_name" = "RelayBox";
+
+// Subscriptions
+"add_subscription" = "サブスクリプションを追加";
+"edit_subscription" = "サブスクリプションを編集";
+"update_now" = "今すぐ更新";
+"test_latency" = "遅延をテスト";
+"timeout" = "タイムアウト";
+
+// Connectivity Settings
+"auto_refresh" = "自動更新";
+"refresh_interval" = "更新間隔";
+"minutes_suffix" = " 分";
+"seconds_suffix" = " 秒";
+"hours_suffix" = " 時間";
+"auto_refresh_footer" = "有効にすると、アプリがバックグラウンドにある場合でも設定された間隔で遅延テストが自動的に実行されます。";
+
+// Protocol Settings
+"udp_forwarding" = "UDP転送";
+"ipv6_support" = "IPv6サポート";
+
+// About
+"copyright" = "© 2026 Alio. All rights reserved.";
+"privacy_content" = "プライバシーポリシー\n\n最終更新日: 2026年2月16日\n\n1. はじめに\nRelayBoxAppへようこそ。私たちはあなたのプライバシーを尊重し、個人データの保護に取り組んでいます。このプライバシーポリシーでは、情報の取り扱いについて説明します。\n\n2. データ収集\n私たちは個人情報を収集、保存、共有することはありません。プロキシ設定やトラフィックルーティングに関連するすべての処理は、デバイス上でローカルに行われます。\n\n3. ネットワークトラフィック\nネットワークトラフィックは、設定したプロキシサーバーを経由してルーティングされます。トラフィックデータにはアクセスできません。データは暗号化されたプロトコルを通じて安全に送信されます。\n\n4. 権限\n- ネットワーク拡張: トラフィックルーティング用のVPNトンネルを設定するために必要です。\n- カメラ: サーバー構成をインポートするためにQRコードをスキャンする場合にのみ必要です。\n\n5. サードパーティサービス\nサードパーティの分析や追跡SDKは使用していません。";
+"terms_content" = "利用規約\n\n1. 規約の同意\nRelayBoxAppにアクセスして使用することで、この契約の条件に拘束されることに同意したことになります。\n\n2. 使用ライセンス\nこのアプリケーションは、個人的かつ非営利的な一時的な閲覧のみに使用することが許可されています。これはライセンスの付与であり、所有権の譲渡ではありません。\n\n3. ユーザーの責任\nプロキシサーバーの設定と使用については、ユーザーが単独で責任を負います。違法または不正な目的でアプリケーションを使用しないことに同意するものとします。\n\n4. 免責事項\nRelayBoxApp内の資料は「現状のまま」提供されます。商品性、特定目的への適合性、または知的財産権の非侵害に関する黙示の保証を含め、明示または黙示を問わず、その他のすべての保証を否認します。\n\n5. 制限\nいかなる場合も、アプリケーションの使用または使用不能に起因する損害（データや利益の損失、または業務の中断による損害を含みますが、これに限定されません）について、当社は一切責任を負いません。";
+
+"no_servers_tip" = "サーバーがありません。+ をタップして追加してください。";
+"allow_lan" = "LAN接続を許可";
+
+// Config
+"config" = "コンフィグ";
+"config_file" = "設定ファイル";
+"edit_config" = "設定を編集";
+"no_rules" = "ルールが設定されていません";
+"add_rule" = "ルールを追加";
+"policy" = "ポリシー";
+"value" = "値";
+
+// Monitor
+"all" = "すべて";
+"no_connections" = "アクティブな接続はありません";
+
+// Localization Check Fixes
+"download" = "ダウンロード";
+"upload" = "アップロード";
+"never" = "しない";
+"unknown" = "不明";
+
+// QR Scanner
+"scanning_not_supported" = "スキャン非対応";
+"scanning_not_supported_detail" = "このデバイスはQRコードのスキャンに対応していません。カメラ付きのデバイスを使用してください。";
+"qr_not_supported_macos" = "macOSではQRスキャンはサポートされていません";
+
+// Config & Server
+"policy_proxy" = "プロキシ";
+"policy_direct" = "ダイレクト";
+"policy_reject" = "拒否";
+"default_server_name" = "サーバー";
+
+// Mac Menu Bar
+"toggle_connection" = "接続切替";
+"connection_menu" = "接続";
+
+// Phase 3-6 Localization Parity
+"logs" = "ログ";
+"no_logs" = "コアログはまだありません";
+"active" = "アクティブ";
+"lan_running_via_vpn" = "LAN プロキシは VPN (mixed-in) 経由でポート %@ で稼働中";
+"lan_proxy_requires_vpn" = "VPN 接続時に sing-box（mixed-in）で自動的に起動します";
+"fake_ip" = "FakeIP DNS";
+"fake_ip_footer" = "sing-box TUN 内でローカル FakeIP アドレスを返し、名前解決を高速化します。";
+"auto_select" = "自動選択 (URLTest)";
+"auto_select_desc" = "最も低遅延なノードを自動選択します。";
+"close_connection" = "接続を閉じる";
+"uuid_field" = "UUID";
+"flow" = "フロー (Flow)";
+"security" = "暗号化 (Security)";
+"alter_id" = "Alter ID";
+"none" = "なし";
+"obfs" = "難読化 (Obfs)";
+"obfs_password" = "難読化パスワード";
+"up_mbps_optional" = "上り Mbps（任意）";
+"down_mbps_optional" = "下り Mbps（任意）";
+"plugin_optional" = "プラグイン（任意）";
+"plugin_opts_optional" = "プラグインオプション（任意）";
+"tls_settings" = "TLS / Reality";
+"enable_tls" = "TLS を有効にする";
+"sni_server_name" = "SNI / サーバー名";
+"allow_insecure" = "証明書検証をスキップ";
+"alpn_placeholder" = "ALPN（例: h2,http/1.1）";
+"utls_fingerprint" = "uTLS フィンガープリント";
+"reality_public_key" = "Reality 公開鍵";
+"reality_short_id" = "Reality Short ID";
+"transport" = "トランスポート";
+"transport_type" = "トランスポート方式";
+"transport_path" = "パス";
+"transport_host" = "Host ヘッダー";
+"grpc_service_name" = "gRPC サービス名";
+"builtin_rule_sets" = "リモートルールセット (.srs)";
+"builtin_rule_sets_footer" = "オプトイン: 中国直連と広告ブロック用のバイナリルールセットを取得します。";
+"import_profile_summary" = "%lld 件のサーバーと %lld 件のルールをインポートしました。";
+"subscription_info" = "購読情報";
+"subscription_traffic" = "使用データ量";
+"subscription_expire" = "有効期限";
+"subscription_update_interval" = "更新間隔";
+"wireguard" = "WireGuard";
+"wg_private_key" = "秘密鍵";
+"wg_peer_public_key" = "ピア公開鍵";
+"wg_preshared_key_optional" = "事前共有鍵（任意）";
+"wg_local_address" = "ローカル CIDR（カンマ区切り）";
+"wg_mtu_optional" = "MTU（任意）";
+"wg_reserved_optional" = "Reserved 3 バイト（例: 0,0,0）";
+"advanced_transport" = "検閲回避・チェーン";
+"tls_fragment" = "TLS フラグメント";
+"tls_record_fragment" = "TLS レコードフラグメント";
+"enable_multiplex" = "マルチプレックス (Mux)";
+"multiplex_protocol" = "Mux プロトコル";
+"multiplex_padding" = "Mux パディング";
+"detour_proxy" = "経由プロキシ (Detour)";
+"remote_dns_server" = "サーバー";
+"on_demand_vpn" = "オンデマンド VPN";
+"on_demand_excluded_ssids" = "除外する Wi-Fi SSID（カンマ区切り）";
+"on_demand_footer" = "信頼されていないネットワークで自動接続し、指定した Wi-Fi では切断します。";
+"share_server" = "ノードを共有";
+"copy_share_link" = "共有リンクをコピー";
+"copied" = "コピーしました";
+"export_not_supported" = "このプロトコルは共有リンク出力に対応していません。";
+"share_link_security_warning" = "警告: この QR コードとリンクには認証情報が含まれます。信頼できる端末のみに共有してください。";
+"search_servers" = "サーバーを検索...";
+"sort_default" = "デフォルト";
+"sort_latency" = "遅延順";
+"sort_name" = "名前順";
+"deep_link_import_title" = "インポート確認";
+"deep_link_import_server_msg" = "ノード「%@」（%@）をインポートしますか？";
+"deep_link_import_sub_msg" = "「%@」から購読をインポートしますか？";
+"share" = "共有";
+"network_diagnostics" = "ネットワーク診断";
+"run_stun_test" = "STUN テストを実行";
+"stun_server" = "STUN サーバー";
+"external_address" = "外部アドレス";
+"nat_mapping" = "NAT マッピング";
+"nat_filtering" = "NAT フィルタリング";
+"stun_requires_vpn" = "コア経由で STUN 診断を行うには VPN に接続してください。";
+"stun_testing" = "NAT と外部アドレスを確認中...";
+"stun_footer" = "ボタンを押したときのみ実行され、選択したアウトバウンド経由で外部アドレスと NAT 特性を確認します。";
+"nat_endpoint_independent" = "エンドポイント非依存 (Full Cone)";
+"nat_address_dependent" = "アドレス依存 (Restricted)";
+"nat_address_port_dependent" = "アドレス・ポート依存 (Symmetric)";
+"nat_unknown" = "不明";
+
+// Phase 7: Custom Rule-Sets, Redacted Config Preview, Network Quality & Connection Details
+"view_compiled_config" = "コンパイル済み設定を表示（マスク済み）";
+"config_valid_singbox" = "sing-box %@ 検証OK";
+"config_redacted_notice" = "すべてのパスワード、UUID、秘密鍵はマスクされています。";
+"copy_redacted" = "マスク済みでコピー";
+"custom_rule_sets" = "カスタムルールセット (.srs)";
+"no_custom_rule_sets" = "カスタムルールセットはありません";
+"add_rule_set" = "ルールセットを追加";
+"rule_set_presets" = "プリセット";
+"rule_set_https_only" = "HTTPS の .srs URL のみ許可されます（最大 16 件）。";
+"network_quality" = "ネットワーク品質";
+"run_network_quality" = "ネットワーク品質テストを実行";
+"network_quality_testing" = "スループットと応答性を計測中...";
+"network_quality_footer" = "ボタンを押したときのみ、選択したアウトバウンド経由で実行されます。";
+"responsiveness_rpm" = "応答性 (RPM)";
+"idle_latency" = "アイドル遅延";
+"search_connections" = "接続を検索...";
+"connection_detail" = "接続の詳細";
+"routing" = "ルーティング";
+"chain" = "チェーン";
+
+// Phase 8 (Hiddify UI Alignment - Phase A)
+"proxies_tab" = "プロキシ";
+"config_options_tab" = "構成";
+"more_tab" = "その他";
+"logs_and_monitor" = "モニターとログ";
+"appearance" = "外観";
+"theme_system" = "システム";
+"theme_light" = "ライト";
+"theme_dark" = "ダーク";
+"theme_true_black" = "ピュアブラック";
+"quick_settings" = "クイック設定";
+"connecting_status" = "接続中...";
+"disconnecting_status" = "切断中...";
+"live_traffic" = "下り";
+"connections_count" = "接続数";
+"profiles" = "プロファイル";
+"all_profiles" = "すべてのプロファイル";
+"local_nodes" = "ローカルノード";
+"add_profile" = "プロファイルを追加";
+"add_from_clipboard" = "クリップボードから追加";
+"clipboard_empty" = "クリップボードが空です";
+"nodes_count_format" = "%lld ノード";
+"days_remaining_format" = "残り %lld 日";
+"expired" = "期限切れ";
+"profile_switched" = "プロファイルを切り替えました";
+"no_profiles_title" = "プロファイルがありません";
+"no_profiles_subtitle" = "サブスクリプションURL、共有リンク、または設定ファイルをインポートしてください。";
+
+// Phase 9 (Full Hiddify Redesign)
+"route_path_title" = "接続経路 · タップしてノード切替";
+"this_device" = "デバイス";
+"ads_short" = "広告";
+"fragment_short" = "分片";
+"pin_node" = "ピン留め";
+"unpin_node" = "解除";
+"pinned_node" = "ピン留めしました";
+"unpinned_node" = "ピン留めを解除しました";
+"ping_all" = "一括計測";
+"redacted_preview_short" = "プレビュー";
+"route_options_title" = "ルーティング設定";
+"block_ads" = "広告ブロック";
+"block_ads_desc" = "ルールセットまたは内蔵リストで広告ドメインを遮断します。";
+"bypass_lan" = "LAN をバイパス";
+"bypass_lan_desc" = "プライベート IP 範囲は直接接続します。";
+"resolve_destination" = "宛先ドメインを解決";
+"resolve_destination_desc" = "IP ルーティング前にドメインを解決します。";
+"custom_rules_and_srs" = "カスタムルール & .srs";
+"warp_chain_title" = "WARP & チェーン";
+"enable_warp" = "WARP を有効化";
+"enable_warp_desc" = "プロキシと Cloudflare WARP を連結します。";
+"warp_configured" = "設定済み";
+"warp_keys_required" = "キー必須";
+"warp_configure_keys" = "WARP キーとエンドポイント設定";
+"warp_mode_proxy_over_warp" = "Proxy over WARP (出口IP保護)";
+"warp_mode_warp_over_proxy" = "WARP over Proxy (入口回避)";
+"warp_mode_standalone" = "スタンドアロン WARP";
+"warp_security_footer" = "キーは保護されたローカル App Group にのみ保存され、ログや XPC には含まれません。";
+"endpoint" = "エンドポイント";
+"tls_and_mux_title" = "TLS 回避 & Mux";
+"global_tls_fragment" = "グローバル TLS フラグメント";
+"global_tls_fragment_desc" = "ClientHello を分割して DPI を回避（Reality は自動スキップ）。";
+"global_mux" = "グローバル Mux";
+"global_mux_desc" = "接続を多重化（VLESS Vision は自動スキップ）。";
+"dns_options_title" = "DNS 設定";
+"direct_dns_label" = "直接 DNS";
+"independent_dns_cache" = "独立 DNS キャッシュ";
+"dns_strategy" = "DNS 戦略";
+"inbound_network_title" = "インバウンド & TUN";
+"strict_route" = "厳密ルート";
+"connection_options_title" = "接続 & オンデマンド";
+"search_logs" = "ログを検索...";
+"security_statement" = "XPC 平文パスワードゼロ · HTTP 制御ポートゼロ · ログと構成の自動マスク · Release ローカルデータ隔離。";
+"security_privacy_label" = "プライバシー";
+"security_zero_telemetry" = "テレメトリなし";
+
+/* Phase 9 Optimizations */
+"server" = "サーバー";
+"subscription_updated_nodes_format" = "%d 個のノードを更新しました";
+"warp_generate_free" = "無料 WARP アカウントを自動生成";
+"warp_generating" = "WARP を登録中…";
+"warp_generated_success" = "WARP アカウントを登録しキーチェーンに保存しました";
+"warp_clear_keys" = "WARP キーを消去";
+"subscription_website" = "公式サイト";
+"subscription_support" = "サポート";
+"auto_ping_after_import" = "インポート後に自動 Ping";
+"auto_ping_after_import_desc" = "新しいプロファイル追加後に自動で遅延を測定します";
+"update_interval_off" = "オフ";
+"check_exit_ip" = "出口 IP を確認";
+"checking_exit_ip" = "出口 IP を確認中…";
+"exit_ip_tap_reveal" = "タップして表示切替";
+"live_activity_toggle" = "ライブアクティビティ";
+"live_activity_desc" = "ロック画面と Dynamic Island に接続状態と時間を表示";
+
+/* Phase 10 UI Unification */
+"connection_destination" = "宛先";
+"connection_network" = "ネットワーク";
+"connection_inbound" = "インバウンド";
+"connection_protocol" = "プロトコル";
+"connection_rule" = "ルール";
+"camera_permission_denied" = "カメラの許可が必要です";
+"camera_permission_denied_detail" = "QR コードを読み取るには設定でカメラを許可してください。";
+"scan_qr_hint" = "枠内に QR コードを合わせてください";
+"copied_to_clipboard" = "クリップボードにコピーしました";
+
+/* Accessibility */
+"back" = "戻る";
+"close" = "閉じる";
+"grid_view" = "グリッド表示";
+"list_view" = "リスト表示";
+"pause" = "一時停止";
+"resume" = "再開";
+"copy" = "コピー";
+"mac_show_app" = "RelayBox を表示";
+"mac_quit_app" = "終了";
+
+// Remote relay-box Gateway & Protocol Parity
+"hy2_server_ports_optional" = "ポートホッピング（任意）";
+"hy2_hop_interval_optional" = "ホップ間隔（任意）";
+"remote_nodes_tab" = "ゲートウェイ";
+"remote_add_node" = "ゲートウェイを追加";
+"remote_edit_node" = "ゲートウェイを編集";
+"remote_node_saved" = "ゲートウェイを保存しました";
+"remote_nodes_empty_title" = "連携済みの relay-box がありません";
+"remote_nodes_empty_desc" = "HTTPS と任意の SPKI 証明書ピン留めで self-hosted な relay-box を連携し、状態確認・Sync/Doctor 実行・購読同期ができます。";
+"remote_server_details" = "サーバー情報";
+"remote_base_url" = "管理画面 HTTPS URL";
+"remote_password_optional" = "管理パスワード（任意・キーチェーン保存）";
+"remote_tls_pin_title" = "証明書ピン留め（SPKI）";
+"remote_spki_placeholder" = "64文字の16進数 SHA-256（任意）";
+"remote_probe_cert" = "TLS 証明書を取得";
+"remote_probing" = "取得中...";
+"remote_cert_trusted" = "信頼された CA";
+"remote_cert_self_signed" = "自己署名 / カスタム";
+"remote_confirm_pin" = "このフィンガープリントを固定";
+"remote_status_unlocked" = "ロック解除済み";
+"remote_status_locked" = "ロック中";
+"remote_regions" = "リージョン";
+"remote_cert_expires" = "証明書期限";
+"remote_quota_used" = "購読使用量";
+"remote_action_sync" = "同期";
+"remote_action_doctor" = "診断";
+"remote_action_pull_sub" = "購読取得";
+"remote_action_unlock" = "ロック解除";
+"remote_action_refresh" = "状態を更新";
+"remote_action_lock" = "セッションをロック";
+"remote_unlocked" = "ロックを解除しました";
+"remote_sync_done" = "リモート同期を実行しました";
+"remote_sub_synced" = "購読をローカルに同期しました";
+"remote_open_portal" = "使用量ポータルを開く";
+"remote_open_console" = "Web コンソールを開く";
+"remote_unlock_title" = "ゲートウェイのロック解除";
+"remote_totp_code" = "2FA TOTP コード";
+"remote_totp_required_hint" = "認証アプリの 6 桁の TOTP コードを入力してください。";
+"remote_remember_keychain" = "パスワードをキーチェーンに保存";
+"remote_doctor_title" = "7項目ヘルスチェック";
+"deep_link_pair_node_msg" = "リモートゲートウェイ %@（SPKI: %@）を連携しますか？";

@@ -138,6 +138,7 @@ class TestV11Core(unittest.TestCase):
         self.assertEqual(detect_format_from_ua("Shadowrocket/2.2.48"), "shadowrocket")
         self.assertEqual(detect_format_from_ua("Clash.Meta/1.18"), "clash")
         self.assertEqual(detect_format_from_ua("SFI/1.14.0 sing-box"), "singbox")
+        self.assertEqual(detect_format_from_ua("RelayBox-iOS/3.0.0 (sing-box)"), "singbox")
         self.assertEqual(detect_format_from_ua("curl/8.7.1"), "v2rayn")
         for fmt in ("shadowrocket", "surge", "loon"):
             self.assertIn(fmt, FORMAT_SPECS)
@@ -198,7 +199,7 @@ class TestV11Core(unittest.TestCase):
             lang="en",
         )
         self.assertNotIn("<script>", portal_html)
-        for scheme in ("clash://", "sing-box://", "shadowrocket://", "surge:///", "loon://"):
+        for scheme in ("relaybox://", "clash://", "sing-box://", "shadowrocket://", "surge:///", "loon://"):
             self.assertIn(scheme, portal_html)
 
     def test_monitoring_templates_reference_real_metrics(self) -> None:
@@ -366,5 +367,5 @@ class TestV11AdminAPIs(unittest.TestCase):
         for fmt in ("v2rayn", "shadowrocket", "clash", "singbox", "surge", "loon"):
             self.assertIn(fmt, exp["public_sub_urls"])
         dl = exp["subscriptions"][0]["deep_links"]
-        for k in ("clash", "singbox", "shadowrocket", "surge", "loon"):
+        for k in ("relaybox", "clash", "singbox", "shadowrocket", "surge", "loon"):
             self.assertIn(k, dl)

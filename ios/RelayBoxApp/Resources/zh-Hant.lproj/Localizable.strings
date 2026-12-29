@@ -1,0 +1,407 @@
+/* 
+  Localizable.strings
+  RelayBoxApp
+
+  Chinese (Traditional) Localization
+*/
+
+// Tabs
+"home_tab" = "首頁";
+"settings_tab" = "設定";
+
+// Home
+"global_routing" = "全局路由";
+"rules" = "規則";
+"global" = "全局";
+"direct" = "直連";
+"subscriptions" = "訂閱";
+"delete" = "刪除";
+"select" = "選取";
+"edit" = "編輯";
+"connected" = "已連線";
+"not_connected" = "未連線";
+"tap_to_connect" = "點擊連線";
+"tap_to_disconnect" = "點擊斷開";
+
+// Add Options
+"scan_qr_code" = "掃描二維碼";
+"subscribe_import_url" = "訂閱 / 匯入 URL";
+"manual_input" = "手動輸入";
+"import_config_file" = "匯入配置檔案";
+"cancel" = "取消";
+
+// Common
+"error" = "錯誤";
+"ok" = "確定";
+"save" = "儲存";
+"import" = "匯入";
+"details" = "詳情";
+"name" = "名稱";
+"url" = "URL";
+"type" = "類型";
+"host" = "地址";
+"port" = "端口";
+"password" = "密碼";
+"method" = "算法";
+"remarks" = "備註";
+
+// Toasts / Alerts
+"added_servers_format" = "已新增 %lld 個節點";
+"added_server_success" = "新增節點成功";
+"failed_read_file" = "無法讀取檔案: %@";
+"failed_parse_config" = "無法解析節點配置";
+"invalid_input" = "輸入無效";
+
+// Server Edit
+"permission_denied" = "缺少權限";
+"enable_background_refresh_settings" = "請在系統設定中開啟背景 App 重新整理功能。";
+"settings" = "設定";
+"add_server" = "新增節點";
+"edit_server" = "編輯節點";
+"shadowsocks" = "Shadowsocks";
+"account" = "帳戶";
+"authentication" = "認證";
+
+// Import URL
+"url_placeholder" = "URL (http/https/ss)";
+"import_url_title" = "匯入 URL";
+
+// Settings
+"general" = "一般";
+"background_refresh" = "背景重新整理";
+"latency_test" = "延遲測試";
+"about" = "關於";
+"version" = "版本";
+"privacy_policy" = "隱私權政策";
+"terms_of_service" = "服務條款";
+"rate_app" = "去 App Store 評分";
+"language" = "語言";
+"system_default" = "系統預設";
+"updated_prefix" = "更新於: ";
+"app_name" = "RelayBox";
+
+// Subscriptions
+"add_subscription" = "新增訂閱";
+"edit_subscription" = "編輯訂閱";
+"update_now" = "立即更新";
+"test_latency" = "連通性測試";
+"timeout" = "逾時";
+
+// Connectivity Settings
+"auto_refresh" = "自動重新整理";
+"refresh_interval" = "重新整理間隔";
+"minutes_suffix" = " 分鐘";
+"seconds_suffix" = " 秒";
+"hours_suffix" = " 小時";
+"auto_refresh_footer" = "開啟後，App 在前景時將按照設定時間間隔自動進行連通性測試。";
+
+// Protocol Settings
+"udp_forwarding" = "UDP 轉發";
+"ipv6_support" = "IPv6 支援";
+
+// About
+"copyright" = "© 2026 Alio. All rights reserved.";
+"privacy_content" = "隱私權政策\n\n更新日期：2026年02月16日\n\n1. 引言\n歡迎使用 RelayBoxApp。我們重視您的隱私並致力於保護您的個人資料。本隱私權政策說明了我們如何處理您的資訊。\n\n2. 資料收集\n我們不收集、儲存或透過本 App 分享任何個人資訊。所有與代理配置和流量路由相關的處理均在您的裝置上本機進行。\n\n3. 網路流量\n您的網路流量透過您配置的代理伺服器進行路由。我們無法存取您的流量資料。資料透過加密協定安全傳輸。\n\n4. 權限\n- 網路擴充：用於建立 VPN 通道以進行流量路由。\n- 相機：僅用於掃描二維碼以匯入節點配置。\n\n5. 第三方服務\n我們不使用任何第三方分析或追蹤 SDK。";
+"terms_content" = "服務條款\n\n1. 條款接受\n存取和使用 RelayBoxApp 即表示您接受並同意受本協議條款和條件的約束。\n\n2. 使用許可\n允許僅出於個人、非商業性的臨時檢視目的使用本應用程式。這是許可的授予，而非所有權的轉讓。\n\n3. 使用者責任\n您對代理伺服器的配置和使用承擔全部責任。您同意不將本應用程式用於任何非法或未經授權的目的。\n\n4. 免責聲明\nRelayBoxApp 中的材料按「原樣」提供。我們不作任何明示或暗示的保證，特此聲明並否定所有其他保證，包括但不限於對適銷性、特定用途適用性或不侵犯智慧財產權或其他侵權行為的暗示保證。\n\n5. 限制\n在任何情況下，對於因使用或無法使用本應用程式而產生的任何損害（包括但不限於資料或利潤損失，或由於業務中斷造成的損害），我們概不負責。";
+
+"no_servers_tip" = "暫無節點，點擊 + 新增";
+"allow_lan" = "允許區域網路連線";
+
+// Config
+"config" = "配置";
+"config_file" = "配置檔案";
+"edit_config" = "編輯配置";
+"no_rules" = "暫無規則";
+"add_rule" = "新增規則";
+"policy" = "策略";
+"value" = "值";
+
+// Monitor
+"all" = "全部";
+"no_connections" = "暫無活動連線";
+
+// Localization Check Fixes
+"download" = "下載";
+"upload" = "上傳";
+"never" = "從不";
+"unknown" = "未知";
+
+// QR Scanner
+"scanning_not_supported" = "不支援掃描";
+"scanning_not_supported_detail" = "您的裝置不支援掃描二維碼。請使用帶有相機的裝置。";
+"qr_not_supported_macos" = "macOS 暫不支援二維碼掃描";
+
+// Config & Server
+"policy_proxy" = "代理";
+"policy_direct" = "直連";
+"policy_reject" = "拒絕";
+"default_server_name" = "伺服器";
+
+// Mac Menu Bar
+"toggle_connection" = "切換連接";
+"connection_menu" = "連接";
+
+// Phase 3-6 Localization Parity
+"logs" = "日誌";
+"no_logs" = "尚無核心日誌";
+"active" = "使用中";
+"lan_running_via_vpn" = "區域網路代理正透過 VPN（mixed-in）監聽連接埠 %@";
+"lan_proxy_requires_vpn" = "連線 VPN 後將透過 sing-box（mixed-in）自動啟動";
+"fake_ip" = "FakeIP DNS";
+"fake_ip_footer" = "在 sing-box TUN 內回傳本機 FakeIP 位址以加速網域解析。";
+"auto_select" = "自動選擇 (URLTest)";
+"auto_select_desc" = "自動選擇延遲最低的節點。";
+"close_connection" = "關閉連線";
+"uuid_field" = "UUID";
+"flow" = "流控 (Flow)";
+"security" = "加密方式 (Security)";
+"alter_id" = "Alter ID";
+"none" = "無";
+"obfs" = "混淆 (Obfs)";
+"obfs_password" = "混淆密碼";
+"up_mbps_optional" = "上傳 Mbps（選填）";
+"down_mbps_optional" = "下載 Mbps（選填）";
+"plugin_optional" = "外掛（選填）";
+"plugin_opts_optional" = "外掛參數（選填）";
+"tls_settings" = "TLS / Reality";
+"enable_tls" = "啟用 TLS";
+"sni_server_name" = "SNI / 伺服器名稱";
+"allow_insecure" = "跳過憑證驗證";
+"alpn_placeholder" = "ALPN（如 h2,http/1.1）";
+"utls_fingerprint" = "uTLS 指紋";
+"reality_public_key" = "Reality 公鑰";
+"reality_short_id" = "Reality Short ID";
+"transport" = "傳輸層";
+"transport_type" = "傳輸協定";
+"transport_path" = "路徑 (Path)";
+"transport_host" = "Host 標頭";
+"grpc_service_name" = "gRPC Service Name";
+"builtin_rule_sets" = "遠端規則集 (.srs)";
+"builtin_rule_sets_footer" = "預設關閉：開啟後由 sing-box 下載 geosite/geoip 二進位規則集，用於國內直連與廣告攔截。";
+"import_profile_summary" = "已匯入 %lld 個節點與 %lld 條規則。";
+"subscription_info" = "訂閱資訊";
+"subscription_traffic" = "已用流量";
+"subscription_expire" = "到期時間";
+"subscription_update_interval" = "更新週期";
+"wireguard" = "WireGuard";
+"wg_private_key" = "私鑰 (Private Key)";
+"wg_peer_public_key" = "對端公鑰 (Public Key)";
+"wg_preshared_key_optional" = "預共享金鑰（選填）";
+"wg_local_address" = "本機位址 CIDR（逗號分隔）";
+"wg_mtu_optional" = "MTU（選填）";
+"wg_reserved_optional" = "Reserved 3 位元組（如 0,0,0）";
+"advanced_transport" = "抗封鎖與鏈式代理";
+"tls_fragment" = "TLS 分片 (Fragment)";
+"tls_record_fragment" = "TLS 記錄分片";
+"enable_multiplex" = "啟用多工 (Mux)";
+"multiplex_protocol" = "Mux 協定";
+"multiplex_padding" = "Mux 填充";
+"detour_proxy" = "前置代理 (Detour)";
+"remote_dns_server" = "伺服器位址";
+"on_demand_vpn" = "按需連線 (On-Demand)";
+"on_demand_excluded_ssids" = "信任的 Wi-Fi 名稱（逗號分隔）";
+"on_demand_footer" = "在非信任網路下自動連線 VPN，連線至列出的信任 Wi-Fi 時自動斷線。";
+"share_server" = "分享節點";
+"copy_share_link" = "複製分享連結";
+"copied" = "已複製";
+"export_not_supported" = "目前協定暫不支援匯出分享連結。";
+"share_link_security_warning" = "注意：此 QR Code 與連結包含節點憑據，請僅分享給受信任的裝置。";
+"search_servers" = "搜尋節點...";
+"sort_default" = "預設順序";
+"sort_latency" = "按延遲";
+"sort_name" = "按名稱";
+"deep_link_import_title" = "確認匯入";
+"deep_link_import_server_msg" = "確認匯入節點「%@」（%@）？";
+"deep_link_import_sub_msg" = "確認從「%@」匯入訂閱？";
+"share" = "分享";
+"network_diagnostics" = "網路診斷";
+"run_stun_test" = "執行 STUN 測試";
+"stun_server" = "STUN 伺服器";
+"external_address" = "公網出口位址";
+"nat_mapping" = "NAT 映射類型";
+"nat_filtering" = "NAT 過濾類型";
+"stun_requires_vpn" = "請先連線 VPN 後再透過核心執行 STUN 診斷。";
+"stun_testing" = "正在偵測 NAT 與公網位址...";
+"stun_footer" = "僅在您點擊按鈕時觸發，透過所選出口向設定的 STUN 伺服器查詢公網位址與 NAT 類型。";
+"nat_endpoint_independent" = "端點無關（全錐形）";
+"nat_address_dependent" = "位址相關（受限錐形）";
+"nat_address_port_dependent" = "位址與連接埠相關（對稱型）";
+"nat_unknown" = "未知";
+
+// Phase 7: Custom Rule-Sets, Redacted Config Preview, Network Quality & Connection Details
+"view_compiled_config" = "檢視編譯設定（已去敏）";
+"config_valid_singbox" = "已通過 sing-box %@ 驗證";
+"config_redacted_notice" = "所有密碼、UUID、私鑰等憑據均已去敏隱藏。";
+"copy_redacted" = "複製去敏設定";
+"custom_rule_sets" = "自訂規則集 (.srs)";
+"no_custom_rule_sets" = "尚無自訂規則集";
+"add_rule_set" = "新增規則集";
+"rule_set_presets" = "精選預設";
+"rule_set_https_only" = "僅允許 HTTPS .srs 網址（最多 16 個規則集）。";
+"network_quality" = "網路品質測速";
+"run_network_quality" = "執行網路品質測速";
+"network_quality_testing" = "正在測量吞吐量與回應度...";
+"network_quality_footer" = "僅在點擊按鈕後觸發，經所選出口存取 Apple 網路品質測試端點。";
+"responsiveness_rpm" = "回應度 (RPM)";
+"idle_latency" = "空載延遲";
+"search_connections" = "搜尋連線...";
+"connection_detail" = "連線詳情";
+"routing" = "路由";
+"chain" = "鏈路";
+
+// Phase 8 (Hiddify UI Alignment - Phase A)
+"proxies_tab" = "節點";
+"config_options_tab" = "設定選項";
+"more_tab" = "更多";
+"logs_and_monitor" = "監控與日誌";
+"appearance" = "外觀";
+"theme_system" = "跟隨系統";
+"theme_light" = "淺色";
+"theme_dark" = "深色";
+"theme_true_black" = "純黑 OLED";
+"quick_settings" = "快速設定";
+"connecting_status" = "連線中...";
+"disconnecting_status" = "中斷連線中...";
+"live_traffic" = "下載";
+"connections_count" = "連線數";
+"profiles" = "設定檔";
+"all_profiles" = "全部節點";
+"local_nodes" = "本機節點";
+"add_profile" = "新增設定檔";
+"add_from_clipboard" = "從剪貼簿匯入";
+"clipboard_empty" = "剪貼簿為空";
+"nodes_count_format" = "%lld 個節點";
+"days_remaining_format" = "剩餘 %lld 天";
+"expired" = "已過期";
+"profile_switched" = "已切換設定檔";
+"no_profiles_title" = "尚未新增設定檔";
+"no_profiles_subtitle" = "支援從剪貼簿匯入訂閱連結、節點分享連結或本機設定檔。";
+
+// Phase 9 (Full Hiddify Redesign)
+"route_path_title" = "連線路徑 · 點擊切換節點";
+"this_device" = "本機";
+"ads_short" = "去廣告";
+"fragment_short" = "分片";
+"pin_node" = "置頂";
+"unpin_node" = "取消置頂";
+"pinned_node" = "已置頂節點";
+"unpinned_node" = "已取消置頂";
+"ping_all" = "全部測速";
+"redacted_preview_short" = "脫敏預覽";
+"route_options_title" = "區域與分流";
+"block_ads" = "攔截廣告";
+"block_ads_desc" = "透過規則集或內建清單攔截廣告網域。";
+"bypass_lan" = "繞過區域網路";
+"bypass_lan_desc" = "私有 IP 段直連不進入隧道。";
+"resolve_destination" = "解析目標網域";
+"resolve_destination_desc" = "比對 IP 分流前先解析網域。";
+"custom_rules_and_srs" = "自訂規則與 .srs 規則集";
+"warp_chain_title" = "WARP 與鏈式代理";
+"enable_warp" = "啟用 WARP";
+"enable_warp_desc" = "在代理節點前後串聯 Cloudflare WARP 隧道。";
+"warp_configured" = "已設定";
+"warp_keys_required" = "待填金鑰";
+"warp_configure_keys" = "設定 WARP 金鑰與端點";
+"warp_mode_proxy_over_warp" = "代理走 WARP（隱藏真實出口）";
+"warp_mode_warp_over_proxy" = "WARP 走代理（突破入口封鎖）";
+"warp_mode_standalone" = "獨立 WARP 出口";
+"warp_security_footer" = "金鑰僅儲存於受保護的本機 App Group 容器中，絕不記錄日誌或經 XPC 傳送。";
+"endpoint" = "端點";
+"tls_and_mux_title" = "TLS 抗封鎖與多工";
+"global_tls_fragment" = "全域 TLS 分片";
+"global_tls_fragment_desc" = "拆分 ClientHello 繞過 DPI（Reality 自動略過）。";
+"global_mux" = "全域多工 (Mux)";
+"global_mux_desc" = "複用底層連線（VLESS Vision 自動略過）。";
+"dns_options_title" = "DNS 設定";
+"direct_dns_label" = "直連 DNS";
+"independent_dns_cache" = "獨立 DNS 快取";
+"dns_strategy" = "DNS 策略";
+"inbound_network_title" = "入站與網路 (TUN)";
+"strict_route" = "嚴格路由";
+"connection_options_title" = "連線與按需";
+"search_logs" = "搜尋日誌...";
+"security_statement" = "零明文 XPC 密碼傳遞 · 零本機 HTTP 控制埠 · 日誌與設定預覽自動脫敏 · Release 隔離本機測試資料。";
+"security_privacy_label" = "隱私策略";
+"security_zero_telemetry" = "零遙測";
+
+/* Phase 9 Optimizations */
+"server" = "伺服器";
+"subscription_updated_nodes_format" = "已更新 %d 個節點";
+"warp_generate_free" = "一鍵註冊免費 WARP";
+"warp_generating" = "正在註冊 WARP…";
+"warp_generated_success" = "WARP 帳號已註冊並安全存入鑰匙圈";
+"warp_clear_keys" = "清除 WARP 金鑰";
+"subscription_website" = "官網";
+"subscription_support" = "客服";
+"auto_ping_after_import" = "匯入後自動測速";
+"auto_ping_after_import_desc" = "新增訂閱或節點後自動偵測延遲並篩選最快節點";
+"update_interval_off" = "關閉";
+"check_exit_ip" = "偵測出口 IP";
+"checking_exit_ip" = "正在偵測出口 IP…";
+"exit_ip_tap_reveal" = "按需偵測 · 點擊顯隱";
+"live_activity_toggle" = "即時動態";
+"live_activity_desc" = "在鎖定畫面與動態島顯示 VPN 狀態和連線時長";
+
+/* Phase 10 UI Unification */
+"connection_destination" = "目標位址";
+"connection_network" = "網路";
+"connection_inbound" = "入站";
+"connection_protocol" = "協定";
+"connection_rule" = "規則";
+"camera_permission_denied" = "需要相機權限";
+"camera_permission_denied_detail" = "請在系統設定中允許存取相機以掃描 QR 碼。";
+"scan_qr_hint" = "將 QR 碼放入框內自動掃描";
+"copied_to_clipboard" = "已複製到剪貼簿";
+
+/* Accessibility */
+"back" = "返回";
+"close" = "關閉";
+"grid_view" = "格狀檢視";
+"list_view" = "列表檢視";
+"pause" = "暫停";
+"resume" = "繼續";
+"copy" = "複製";
+"mac_show_app" = "顯示 RelayBox";
+"mac_quit_app" = "結束";
+
+// Remote relay-box Gateway & Protocol Parity
+"hy2_server_ports_optional" = "連接埠跳躍（選填）";
+"hy2_hop_interval_optional" = "跳躍間隔（選填）";
+"remote_nodes_tab" = "遠端閘道";
+"remote_add_node" = "新增閘道";
+"remote_edit_node" = "編輯閘道";
+"remote_node_saved" = "閘道已儲存";
+"remote_nodes_empty_title" = "尚未綁定 relay-box 閘道";
+"remote_nodes_empty_desc" = "透過 HTTPS 與選填 SPKI 憑證鎖定綁定自建 relay-box 伺服器，檢視狀態、觸發 Sync/Doctor 體檢並一鍵同步訂閱。";
+"remote_server_details" = "伺服器資訊";
+"remote_base_url" = "管理端 HTTPS 位址";
+"remote_password_optional" = "管理密碼（選填，存入鑰匙圈）";
+"remote_tls_pin_title" = "憑證公鑰鎖定（SPKI）";
+"remote_spki_placeholder" = "64 位元十六進位 SHA-256（選填）";
+"remote_probe_cert" = "探測 TLS 憑證指紋";
+"remote_probing" = "探測中…";
+"remote_cert_trusted" = "受信任 CA";
+"remote_cert_self_signed" = "自簽 / 非公開 CA";
+"remote_confirm_pin" = "確認鎖定此指紋";
+"remote_status_unlocked" = "已解鎖";
+"remote_status_locked" = "已鎖定";
+"remote_regions" = "地區數";
+"remote_cert_expires" = "憑證到期";
+"remote_quota_used" = "訂閱已用流量";
+"remote_action_sync" = "同步";
+"remote_action_doctor" = "體檢";
+"remote_action_pull_sub" = "拉取訂閱";
+"remote_action_unlock" = "解鎖";
+"remote_action_refresh" = "重新整理狀態";
+"remote_action_lock" = "鎖定工作階段";
+"remote_unlocked" = "閘道已解鎖";
+"remote_sync_done" = "已觸發遠端同步";
+"remote_sub_synced" = "訂閱已同步至本機用戶端";
+"remote_open_portal" = "開啟配額狀態頁";
+"remote_open_console" = "開啟 Web 主控台";
+"remote_unlock_title" = "解鎖遠端閘道";
+"remote_totp_code" = "兩步驟驗證碼 (TOTP)";
+"remote_totp_required_hint" = "請輸入驗證器應用程式中的 6 位數 TOTP 驗證碼。";
+"remote_remember_keychain" = "將密碼儲存至系統鑰匙圈";
+"remote_doctor_title" = "7 項體檢報告";
+"deep_link_pair_node_msg" = "是否綁定遠端閘道 %@（SPKI 指紋：%@）？";

@@ -104,6 +104,7 @@ def render_portal_html(
     sr_b64 = base64.urlsafe_b64encode(f"{base_sub_url}?format=shadowrocket".encode()).decode("ascii").rstrip("=")
     enc_name = quote(name, safe="")
     quick_links = [
+        ("RelayBox", f"relaybox://import?url={quote(base_sub_url + '?format=singbox', safe='')}&name={enc_name}"),
         ("Clash", f"clash://install-config?url={quote(base_sub_url + '?format=clash', safe='')}&name={enc_name}"),
         ("sing-box", f"sing-box://import-remote-profile?url={quote(base_sub_url + '?format=singbox', safe='')}#{enc_name}"),
         ("Shadowrocket", f"shadowrocket://add/sub://{sr_b64}?remark={enc_name}"),

@@ -46,3 +46,11 @@ data/*
 !data/baremetal.env.example
 data/baremetal.env
 data/.runtime/
+
+# iOS client build artifacts & local signing
+ios/Frameworks/Libbox.xcframework/
+ios/Config/LocalSigning.xcconfig
+ios/build/
+*.xcuserdata/
+*.ipa
+*.dSYM.zip

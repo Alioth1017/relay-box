@@ -175,6 +175,12 @@ def bump_release(
             rf"\g<1>{bare}\g<2>",
             "desktop/src-tauri/tauri.conf.json",
         ),
+        (
+            repo_root / "ios" / "Config" / "Version.xcconfig",
+            r"(?m)(^MARKETING_VERSION\s*=\s*)[^\s]+",
+            rf"\g<1>{bare}",
+            "ios/Config/Version.xcconfig",
+        ),
     ]
 
     staged_writes: list[tuple[Path, str]] = [(changelog_path, new_changelog)]

@@ -1,0 +1,407 @@
+/* 
+  Localizable.strings
+  RelayBoxApp
+
+  Russian Localization
+*/
+
+// Tabs
+"home_tab" = "Главная";
+"settings_tab" = "Настройки";
+
+// Home
+"global_routing" = "Маршрутизация";
+"rules" = "Правила";
+"global" = "Глобальный";
+"direct" = "Прямой";
+"subscriptions" = "Подписки";
+"delete" = "Удалить";
+"select" = "Выбрать";
+"edit" = "Изменить";
+"connected" = "Подключено";
+"not_connected" = "Не подключено";
+"tap_to_connect" = "Нажмите для подключения";
+"tap_to_disconnect" = "Нажмите для отключения";
+
+// Add Options
+"scan_qr_code" = "Сканировать QR-код";
+"subscribe_import_url" = "Подписка / Импорт URL";
+"manual_input" = "Ручной ввод";
+"import_config_file" = "Импорт файла конф.";
+"cancel" = "Отмена";
+
+// Common
+"error" = "Ошибка";
+"ok" = "ОК";
+"save" = "Сохранить";
+"import" = "Импорт";
+"details" = "Подробности";
+"name" = "Имя";
+"url" = "URL";
+"type" = "Тип";
+"host" = "Хост";
+"port" = "Порт";
+"password" = "Пароль";
+"method" = "Алгоритм";
+"remarks" = "Заметки";
+
+// Toasts / Alerts
+"added_servers_format" = "Добавлено серверов: %lld";
+"added_server_success" = "Сервер успешно добавлен";
+"failed_read_file" = "Не удалось прочитать файл: %@";
+"failed_parse_config" = "Не удалось разобрать конфигурацию сервера";
+"invalid_input" = "Неверный ввод";
+
+// Server Edit
+"permission_denied" = "Доступ запрещен";
+"enable_background_refresh_settings" = "Пожалуйста, включите фоновое обновление приложения в настройках системы.";
+"settings" = "Настройки";
+"add_server" = "Добавить сервер";
+"edit_server" = "Изменить сервер";
+"shadowsocks" = "Shadowsocks";
+"account" = "Аккаунт";
+"authentication" = "Аутентификация";
+
+// Import URL
+"url_placeholder" = "URL (http/https/ss)";
+"import_url_title" = "Импорт URL";
+
+// Settings
+"general" = "Общие";
+"background_refresh" = "Фоновое обновление";
+"latency_test" = "Тест задержки";
+"about" = "О приложении";
+"version" = "Версия";
+"privacy_policy" = "Политика конфиденциальности";
+"terms_of_service" = "Условия использования";
+"rate_app" = "Оценить в App Store";
+"language" = "Язык";
+"system_default" = "Системный";
+"updated_prefix" = "Обновлено: ";
+"app_name" = "RelayBox";
+
+// Subscriptions
+"add_subscription" = "Добавить подписку";
+"edit_subscription" = "Изменить подписку";
+"update_now" = "Обновить сейчас";
+"test_latency" = "Тест задержки";
+"timeout" = "Тайм-аут";
+
+// Connectivity Settings
+"auto_refresh" = "Автообновление";
+"refresh_interval" = "Интервал обновления";
+"minutes_suffix" = " мин";
+"seconds_suffix" = " сек";
+"hours_suffix" = " ч";
+"auto_refresh_footer" = "Если включено, тест задержки будет выполняться автоматически в фоновом режиме через заданный интервал.";
+
+// Protocol Settings
+"udp_forwarding" = "Пересылка UDP";
+"ipv6_support" = "Поддержка IPv6";
+
+// About
+"copyright" = "© 2026 Alio. Все права защищены.";
+"privacy_content" = "Политика конфиденциальности\n\nПоследнее обновление: 16 февраля 2026 г.\n\n1. Введение\nДобро пожаловать в RelayBoxApp. Мы ценим вашу конфиденциальность и стремимся защищать ваши личные данные. Эта Политика конфиденциальности объясняет, как мы обрабатываем вашу информацию.\n\n2. Сбор данных\nМы не собираем, не храним и не передаем какую-либо личную информацию. Вся обработка, связанная с настройками прокси и маршрутизацией трафика, происходит локально на вашем устройстве.\n\n3. Сетевой трафик\nВаш сетевой трафик маршрутизируется через настроенные вами прокси-серверы. У нас нет доступа к данным вашего трафика. Данные передаются безопасно с использованием зашифрованных протоколов.\n\n4. Разрешения\n- Сетевое расширение: Требуется для настройки VPN-туннеля для маршрутизации трафика.\n- Камера: Требуется только для сканирования QR-кодов для импорта конфигураций.\n\n5. Сторонние сервисы\nМы не используем сторонние SDK для аналитики или отслеживания.";
+"terms_content" = "Условия использования\n\n1. Принятие условий\nПолучая доступ и используя RelayBoxApp, вы принимаете и соглашаетесь соблюдать условия и положения настоящего соглашения.\n\n2. Лицензия на использование\nРазрешение предоставляется только для личного, некоммерческого временного просмотра этого приложения. Это предоставление лицензии, а не передача права собственности.\n\n3. Ответственность пользователя\nВы несете единоличную ответственность за настройку и использование прокси-серверов. Вы соглашаетесь не использовать это приложение ни для каких незаконных или несанкционированных целей.\n\n4. Отказ от ответственности\nМатериалы в RelayBoxApp предоставляются «как есть». Мы не даем никаких гарантий, явных или подразумеваемых, и настоящим отказываемся от всех других гарантий, включая, без ограничений, подразумеваемые гарантии или условия товарной пригодности, пригодности для конкретной цели или ненарушения прав интеллектуальной собственности или других нарушений прав.\n\n5. Ограничения\nНи при каких обстоятельствах мы не несем ответственности за любой ущерб (включая, без ограничений, ущерб от потери данных или прибыли, или из-за прерывания бизнеса), возникающий в результате использования или невозможности использования приложения.";
+
+"no_servers_tip" = "Нет серверов. Нажмите +, чтобы добавить.";
+"allow_lan" = "Разрешить LAN";
+
+// Config
+"config" = "Конфигурация";
+"config_file" = "Файл конфигурации";
+"edit_config" = "Изменить конфигурацию";
+"no_rules" = "Нет настроенных правил";
+"add_rule" = "Добавить правило";
+"policy" = "Политика";
+"value" = "Значение";
+
+// Monitor
+"all" = "Все";
+"no_connections" = "Нет активных соединений";
+
+// Localization Check Fixes
+"download" = "Загрузка";
+"upload" = "Отдача";
+"never" = "Никогда";
+"unknown" = "Неизвестно";
+
+// QR Scanner
+"scanning_not_supported" = "Сканирование не поддерживается";
+"scanning_not_supported_detail" = "Ваше устройство не поддерживает сканирование кода. Пожалуйста, используйте устройство с камерой.";
+"qr_not_supported_macos" = "Сканирование QR не поддерживается на macOS";
+
+// Config & Server
+"policy_proxy" = "Прокси";
+"policy_direct" = "Прямое";
+"policy_reject" = "Отклонить";
+"default_server_name" = "Сервер";
+
+// Mac Menu Bar
+"toggle_connection" = "Переключить соединение";
+"connection_menu" = "Соединение";
+
+// Phase 3-6 Localization Parity
+"logs" = "Журнал";
+"no_logs" = "Логов ядра пока нет";
+"active" = "Активные";
+"lan_running_via_vpn" = "LAN-прокси активен через VPN (mixed-in) на порту %@";
+"lan_proxy_requires_vpn" = "Запускается через VPN (sing-box mixed-in) при подключении";
+"fake_ip" = "FakeIP DNS";
+"fake_ip_footer" = "Ускоряет разрешение доменов внутри sing-box TUN за счёт локальных FakeIP-адресов.";
+"auto_select" = "Авто (URLTest)";
+"auto_select_desc" = "Автоматически выбирает самый быстрый узел.";
+"close_connection" = "Закрыть соединение";
+"uuid_field" = "UUID";
+"flow" = "Flow";
+"security" = "Шифрование";
+"alter_id" = "Alter ID";
+"none" = "Нет";
+"obfs" = "Обфускация";
+"obfs_password" = "Пароль обфускации";
+"up_mbps_optional" = "Отдача Мбит/с (необязательно)";
+"down_mbps_optional" = "Загрузка Мбит/с (необязательно)";
+"plugin_optional" = "Плагин (необязательно)";
+"plugin_opts_optional" = "Опции плагина (необязательно)";
+"tls_settings" = "TLS / Reality";
+"enable_tls" = "Включить TLS";
+"sni_server_name" = "SNI / Имя сервера";
+"allow_insecure" = "Не проверять сертификат";
+"alpn_placeholder" = "ALPN (напр. h2,http/1.1)";
+"utls_fingerprint" = "Отпечаток uTLS";
+"reality_public_key" = "Публичный ключ Reality";
+"reality_short_id" = "Reality Short ID";
+"transport" = "Транспорт";
+"transport_type" = "Тип транспорта";
+"transport_path" = "Путь";
+"transport_host" = "Заголовок Host";
+"grpc_service_name" = "Имя сервиса gRPC";
+"builtin_rule_sets" = "Удалённые наборы правил (.srs)";
+"builtin_rule_sets_footer" = "По желанию: загружает бинарные наборы geosite/geoip для прямого доступа к CN и блокировки рекламы.";
+"import_profile_summary" = "Импортировано серверов: %lld, правил: %lld.";
+"subscription_info" = "Данные подписки";
+"subscription_traffic" = "Использовано";
+"subscription_expire" = "Истекает";
+"subscription_update_interval" = "Интервал обновления";
+"wireguard" = "WireGuard";
+"wg_private_key" = "Приватный ключ";
+"wg_peer_public_key" = "Публичный ключ пира";
+"wg_preshared_key_optional" = "Предварительный ключ (необязательно)";
+"wg_local_address" = "Локальный CIDR (через запятую)";
+"wg_mtu_optional" = "MTU (необязательно)";
+"wg_reserved_optional" = "Reserved 3 байта (напр. 0,0,0)";
+"advanced_transport" = "Антицензура и цепочки";
+"tls_fragment" = "Фрагментация TLS";
+"tls_record_fragment" = "Фрагментация записей TLS";
+"enable_multiplex" = "Включить Multiplex (Mux)";
+"multiplex_protocol" = "Протокол Mux";
+"multiplex_padding" = "Паддинг Mux";
+"detour_proxy" = "Промежуточный прокси (Detour)";
+"remote_dns_server" = "Сервер";
+"on_demand_vpn" = "VPN по требованию";
+"on_demand_excluded_ssids" = "Доверенные Wi-Fi SSID (через запятую)";
+"on_demand_footer" = "Автоматически подключается в недоверенных сетях и отключается в указанных Wi-Fi.";
+"share_server" = "Поделиться узлом";
+"copy_share_link" = "Копировать ссылку";
+"copied" = "Скопировано";
+"export_not_supported" = "Экспорт ссылки не поддерживается для этого протокола.";
+"share_link_security_warning" = "Внимание: QR-код и ссылка содержат учётные данные сервера. Передавайте только доверенным устройствам.";
+"search_servers" = "Поиск серверов...";
+"sort_default" = "По умолчанию";
+"sort_latency" = "По задержке";
+"sort_name" = "По имени";
+"deep_link_import_title" = "Подтвердите импорт";
+"deep_link_import_server_msg" = "Импортировать узел «%@» (%@)?";
+"deep_link_import_sub_msg" = "Импортировать подписку с «%@»?";
+"share" = "Поделиться";
+"network_diagnostics" = "Диагностика сети";
+"run_stun_test" = "Запустить STUN-тест";
+"stun_server" = "STUN-сервер";
+"external_address" = "Внешний адрес";
+"nat_mapping" = "Тип NAT-маппинга";
+"nat_filtering" = "Тип NAT-фильтрации";
+"stun_requires_vpn" = "Подключите VPN для запуска STUN-диагностики через ядро.";
+"stun_testing" = "Проверка NAT и внешнего адреса...";
+"stun_footer" = "Запускается только по нажатию кнопки и проверяет внешний адрес и тип NAT через выбранный выход.";
+"nat_endpoint_independent" = "Независимый от endpoint (Full Cone)";
+"nat_address_dependent" = "Зависимый от адреса (Restricted)";
+"nat_address_port_dependent" = "Зависимый от адреса и порта (Symmetric)";
+"nat_unknown" = "Неизвестно";
+
+// Phase 7: Custom Rule-Sets, Redacted Config Preview, Network Quality & Connection Details
+"view_compiled_config" = "Просмотр конфигурации (скрыто)";
+"config_valid_singbox" = "Проверено для sing-box %@";
+"config_redacted_notice" = "Все пароли, UUID и приватные ключи скрыты.";
+"copy_redacted" = "Копировать скрытую";
+"custom_rule_sets" = "Пользовательские наборы (.srs)";
+"no_custom_rule_sets" = "Пользовательские наборы не добавлены";
+"add_rule_set" = "Добавить набор";
+"rule_set_presets" = "Готовые пресеты";
+"rule_set_https_only" = "Принимаются только HTTPS-ссылки .srs (не более 16).";
+"network_quality" = "Качество сети";
+"run_network_quality" = "Запустить тест качества сети";
+"network_quality_testing" = "Измерение скорости и отзывчивости...";
+"network_quality_footer" = "Запускается только вручную через выбранный выход.";
+"responsiveness_rpm" = "Отзывчивость (RPM)";
+"idle_latency" = "Задержка простоя";
+"search_connections" = "Поиск соединений...";
+"connection_detail" = "Детали соединения";
+"routing" = "Маршрутизация";
+"chain" = "Цепочка";
+
+// Phase 8 (Hiddify UI Alignment - Phase A)
+"proxies_tab" = "Прокси";
+"config_options_tab" = "Конфиг";
+"more_tab" = "Ещё";
+"logs_and_monitor" = "Монитор и логи";
+"appearance" = "Оформление";
+"theme_system" = "Системная";
+"theme_light" = "Светлая";
+"theme_dark" = "Тёмная";
+"theme_true_black" = "Чёрная OLED";
+"quick_settings" = "Быстрые настройки";
+"connecting_status" = "Подключение...";
+"disconnecting_status" = "Отключение...";
+"live_traffic" = "Вниз";
+"connections_count" = "Соединения";
+"profiles" = "Профили";
+"all_profiles" = "Все профили";
+"local_nodes" = "Локальные узлы";
+"add_profile" = "Добавить профиль";
+"add_from_clipboard" = "Из буфера обмена";
+"clipboard_empty" = "Буфер обмена пуст";
+"nodes_count_format" = "%lld узлов";
+"days_remaining_format" = "ост. %lld дн.";
+"expired" = "Истёк";
+"profile_switched" = "Профиль переключён";
+"no_profiles_title" = "Профилей пока нет";
+"no_profiles_subtitle" = "Импортируйте подписку, ссылку узла или локальный файл конфигурации.";
+
+// Phase 9 (Full Hiddify Redesign)
+"route_path_title" = "Маршрут · Нажмите для смены узла";
+"this_device" = "Устройство";
+"ads_short" = "Реклама";
+"fragment_short" = "Фраг";
+"pin_node" = "Закрепить";
+"unpin_node" = "Открепить";
+"pinned_node" = "Закреплено";
+"unpinned_node" = "Откреплено";
+"ping_all" = "Пинг всех";
+"redacted_preview_short" = "Предпросмотр";
+"route_options_title" = "Маршрутизация";
+"block_ads" = "Блокировка рекламы";
+"block_ads_desc" = "Отклоняет рекламные домены через правила или встроенный список.";
+"bypass_lan" = "Обход LAN";
+"bypass_lan_desc" = "Локальные сети идут напрямую.";
+"resolve_destination" = "Резолвить назначение";
+"resolve_destination_desc" = "Разрешать домены перед правилами IP.";
+"custom_rules_and_srs" = "Правила и наборы .srs";
+"warp_chain_title" = "WARP и цепочка";
+"enable_warp" = "Включить WARP";
+"enable_warp_desc" = "Связывает Cloudflare WARP с вашими узлами.";
+"warp_configured" = "Настроен";
+"warp_keys_required" = "Нужны ключи";
+"warp_configure_keys" = "Настроить ключи WARP";
+"warp_mode_proxy_over_warp" = "Proxy через WARP (Скрыть IP)";
+"warp_mode_warp_over_proxy" = "WARP через Proxy (Обход входа)";
+"warp_mode_standalone" = "Автономный WARP";
+"warp_security_footer" = "Ключи хранятся локально в защищённом App Group и никогда не попадают в логи.";
+"endpoint" = "Эндпоинт";
+"tls_and_mux_title" = "TLS Tricks и Mux";
+"global_tls_fragment" = "Глобальный TLS Fragment";
+"global_tls_fragment_desc" = "Разделяет ClientHello против DPI (Reality пропускается).";
+"global_mux" = "Глобальный Mux";
+"global_mux_desc" = "Мультиплексирование соединений (VLESS Vision пропускается).";
+"dns_options_title" = "Настройки DNS";
+"direct_dns_label" = "Прямой DNS";
+"independent_dns_cache" = "Независимый кэш DNS";
+"dns_strategy" = "Стратегия DNS";
+"inbound_network_title" = "Вход и сеть (TUN)";
+"strict_route" = "Строгая маршрутизация";
+"connection_options_title" = "Соединение и On-Demand";
+"search_logs" = "Поиск логов...";
+"security_statement" = "Без открытых паролей в XPC · Без HTTP-портов · Автоскрытие секретов · Изоляция Release.";
+"security_privacy_label" = "Приватность";
+"security_zero_telemetry" = "Без телеметрии";
+
+/* Phase 9 Optimizations */
+"server" = "Сервер";
+"subscription_updated_nodes_format" = "Обновлено узлов: %d";
+"warp_generate_free" = "Создать бесплатный аккаунт WARP";
+"warp_generating" = "Регистрация WARP…";
+"warp_generated_success" = "Аккаунт WARP создан и сохранён в Связке ключей";
+"warp_clear_keys" = "Очистить ключи WARP";
+"subscription_website" = "Сайт";
+"subscription_support" = "Поддержка";
+"auto_ping_after_import" = "Авто-пинг после импорта";
+"auto_ping_after_import_desc" = "Автоматически измерять задержку после импорта профилей";
+"update_interval_off" = "Выкл.";
+"check_exit_ip" = "Проверить выходной IP";
+"checking_exit_ip" = "Проверка выходного IP…";
+"exit_ip_tap_reveal" = "Нажмите на IP для показа";
+"live_activity_toggle" = "Эфир активности";
+"live_activity_desc" = "Показывать статус и таймер VPN на экране блокировки и Dynamic Island";
+
+/* Phase 10 UI Unification */
+"connection_destination" = "Назначение";
+"connection_network" = "Сеть";
+"connection_inbound" = "Вход";
+"connection_protocol" = "Протокол";
+"connection_rule" = "Правило";
+"camera_permission_denied" = "Нужен доступ к камере";
+"camera_permission_denied_detail" = "Разрешите доступ к камере в Настройках для сканирования QR-кодов.";
+"scan_qr_hint" = "Поместите QR-код внутрь рамки";
+"copied_to_clipboard" = "Скопировано в буфер обмена";
+
+/* Accessibility */
+"back" = "Назад";
+"close" = "Закрыть";
+"grid_view" = "Сетка";
+"list_view" = "Список";
+"pause" = "Пауза";
+"resume" = "Продолжить";
+"copy" = "Копировать";
+"mac_show_app" = "Показать RelayBox";
+"mac_quit_app" = "Выйти";
+
+// Remote relay-box Gateway & Protocol Parity
+"hy2_server_ports_optional" = "Прыжки портов (необяз.)";
+"hy2_hop_interval_optional" = "Интервал прыжков (необяз.)";
+"remote_nodes_tab" = "Шлюзы";
+"remote_add_node" = "Добавить шлюз";
+"remote_edit_node" = "Изменить шлюз";
+"remote_node_saved" = "Шлюз сохранён";
+"remote_nodes_empty_title" = "Нет привязанных шлюзов relay-box";
+"remote_nodes_empty_desc" = "Привяжите свой сервер relay-box по HTTPS с опциональным закреплением SPKI для мониторинга, запуска Sync/Doctor и загрузки подписок.";
+"remote_server_details" = "Данные сервера";
+"remote_base_url" = "HTTPS-адрес панели";
+"remote_password_optional" = "Пароль администратора (необяз.)";
+"remote_tls_pin_title" = "Закрепление сертификата (SPKI)";
+"remote_spki_placeholder" = "64-симв. hex SHA-256 (необяз.)";
+"remote_probe_cert" = "Проверить сертификат TLS";
+"remote_probing" = "Проверка...";
+"remote_cert_trusted" = "Доверенный CA";
+"remote_cert_self_signed" = "Самоподписанный";
+"remote_confirm_pin" = "Использовать отпечаток";
+"remote_status_unlocked" = "Разблокирован";
+"remote_status_locked" = "Заблокирован";
+"remote_regions" = "Регионы";
+"remote_cert_expires" = "Срок серт.";
+"remote_quota_used" = "Использовано по подписке";
+"remote_action_sync" = "Синхр.";
+"remote_action_doctor" = "Диагн.";
+"remote_action_pull_sub" = "Подписка";
+"remote_action_unlock" = "Войти";
+"remote_action_refresh" = "Обновить статус";
+"remote_action_lock" = "Заблокировать сессию";
+"remote_unlocked" = "Шлюз разблокирован";
+"remote_sync_done" = "Удалённая синхронизация запущена";
+"remote_sub_synced" = "Подписка синхронизирована локально";
+"remote_open_portal" = "Открыть портал квоты";
+"remote_open_console" = "Открыть веб-консоль";
+"remote_unlock_title" = "Вход на шлюз";
+"remote_totp_code" = "Код 2FA TOTP";
+"remote_totp_required_hint" = "Введите 6-значный код TOTP из приложения.";
+"remote_remember_keychain" = "Сохранить пароль в связке ключей";
+"remote_doctor_title" = "Диагностика (7 шагов)";
+"deep_link_pair_node_msg" = "Привязать удалённый шлюз %@ (SPKI: %@)?";

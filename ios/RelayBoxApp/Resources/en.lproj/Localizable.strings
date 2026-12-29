@@ -1,0 +1,413 @@
+/* 
+  Localizable.strings
+  RelayBoxApp
+
+  Created for Multi-language support.
+*/
+
+// Tabs
+"home_tab" = "Home";
+"settings_tab" = "Settings";
+
+// Home
+"global_routing" = "Global Routing";
+"rules" = "Rules";
+"global" = "Global";
+"direct" = "Direct";
+"subscriptions" = "Subscriptions";
+"delete" = "Delete";
+"select" = "Select";
+"edit" = "Edit";
+"connected" = "Connected";
+"not_connected" = "Not Connected";
+"tap_to_connect" = "Tap to connect";
+"tap_to_disconnect" = "Tap to disconnect";
+
+// Add Options
+"scan_qr_code" = "Scan QR Code";
+"subscribe_import_url" = "Subscribe / Import URL";
+"manual_input" = "Manual Input";
+"import_config_file" = "Import Config File";
+"cancel" = "Cancel";
+
+// Common
+"error" = "Error";
+"ok" = "OK";
+"save" = "Save";
+"import" = "Import";
+"details" = "Details";
+"name" = "Name";
+"url" = "URL";
+"type" = "Type";
+"host" = "Host";
+"port" = "Port";
+"password" = "Password";
+"method" = "Algorithm";
+"remarks" = "Remarks";
+
+// Toasts / Alerts
+"added_servers_format" = "Added %lld servers";
+"added_server_success" = "Added server successfully";
+"failed_read_file" = "Failed to read file: %@";
+"failed_parse_config" = "Failed to parse server config";
+"invalid_input" = "Invalid Input";
+
+// Server Edit
+"permission_denied" = "Permission Denied";
+"enable_background_refresh_settings" = "Please enable Background App Refresh in system settings.";
+"settings" = "Settings";
+"add_server" = "Add Server";
+"edit_server" = "Edit Server";
+"shadowsocks" = "Shadowsocks";
+"account" = "Account";
+"config" = "Config";
+"config_file" = "Configuration File";
+"edit_config" = "Edit Config";
+"no_rules" = "No rules configured";
+"add_rule" = "Add Rule";
+"policy" = "Policy";
+"value" = "Value";
+
+// Monitor
+"all" = "All";
+"no_connections" = "No active connections";
+
+"authentication" = "Authentication";
+
+// Import URL
+"url_placeholder" = "URL (http/https/ss)";
+"import_url_title" = "Import URL";
+
+// Settings
+"general" = "General";
+"background_refresh" = "Background Refresh";
+"latency_test" = "Latency Test";
+"about" = "About";
+"version" = "Version";
+"privacy_policy" = "Privacy Policy";
+"terms_of_service" = "Terms of Service";
+"rate_app" = "Rate on App Store";
+"language" = "Language";
+"system_default" = "System Default";
+"updated_prefix" = "Updated: ";
+"app_name" = "RelayBox";
+
+// Subscriptions
+"add_subscription" = "Add Subscription";
+"edit_subscription" = "Edit Subscription";
+"update_now" = "Update Now";
+"test_latency" = "Test Latency";
+"timeout" = "Timeout";
+
+// Connectivity Settings
+"auto_refresh" = "Auto Refresh";
+"refresh_interval" = "Refresh Interval";
+"minutes_suffix" = " min";
+"seconds_suffix" = " s";
+"hours_suffix" = " hour";
+"auto_refresh_footer" = "When enabled, latency test will run automatically in the background (if app is active) at the specified interval.";
+
+// Protocol Settings
+"udp_forwarding" = "UDP Forwarding";
+"ipv6_support" = "IPv6 Support";
+
+// About
+"copyright" = "© 2026 Alio. All rights reserved.";
+"privacy_content" = "Privacy Policy\n\nLast Updated: February 16, 2026\n\n1. Introduction\nWelcome to RelayBoxApp. We value your privacy and are committed to protecting your personal data. This Privacy Policy explains how we handle your information.\n\n2. Data Collection\nWe do not collect, store, or share any personal information. All data processing related to proxy configurations and traffic routing happens locally on your device.\n\n3. Network Traffic\nYour network traffic is routed through the proxy servers you configure. We do not have access to your traffic data. It is encrypted and handled securely by the implementation of the protocols.\n\n4. Permissions\n- Network Extension: Required to set up the VPN tunnel for traffic routing.\n- Camera: Required only for scanning QR codes to import configurations.\n\n5. Third-Party Services\nWe do not use third-party analytics or tracking SDKs.";
+"terms_content" = "Terms of Service\n\n1. Acceptance of Terms\nBy accessing and using RelayBoxApp, you accept and agree to be bound by the terms and provision of this agreement.\n\n2. Use License\nPermission is granted to use this application for personal, non-commercial transitory viewing only. This is the grant of a license, not a transfer of title.\n\n3. User Responsibilities\nYou are solely responsible for the configuration and use of proxy servers. You agree not to use this application for any illegal or unauthorized purpose.\n\n4. Disclaimer\nThe materials within RelayBoxApp are provided on an 'as is' basis. We make no warranties, expressed or implied, and hereby disclaim and negate all other warranties including, without limitation, implied warranties or conditions of merchantability, fitness for a particular purpose, or non-infringement of intellectual property or other violation of rights.\n\n5. Limitations\nIn no event shall we be liable for any damages (including, without limitation, damages for loss of data or profit, or due to business interruption) arising out of the use or inability to use the application.";
+
+// Empty States
+"no_servers_tip" = "No servers. Tap + to add one.";
+"allow_lan" = "Allow LAN Connection";
+
+// Localization Check Fixes
+"download" = "Download";
+"upload" = "Upload";
+"never" = "Never";
+"unknown" = "Unknown";
+
+// QR Scanner
+"scanning_not_supported" = "Scanning not supported";
+"scanning_not_supported_detail" = "Your device does not support scanning a code from an item. Please use a device with a camera.";
+"qr_not_supported_macos" = "QR Scanning not supported on macOS";
+
+// Config & Server
+"policy_proxy" = "Proxy";
+"policy_direct" = "Direct";
+"policy_reject" = "Reject";
+"default_server_name" = "Server";
+
+// Mac Menu Bar
+"toggle_connection" = "Toggle Connection";
+"connection_menu" = "Connection";
+
+// Phase 3: Live Core Telemetry, Auto Select & LAN Mixed Inbound
+"logs" = "Logs";
+"no_logs" = "No core logs yet";
+"active" = "Active";
+"lan_running_via_vpn" = "LAN proxy active via VPN (mixed-in) on port %@";
+"lan_proxy_requires_vpn" = "Starts via VPN (sing-box mixed-in) when connected";
+"fake_ip" = "FakeIP DNS";
+"fake_ip_footer" = "Speeds up domain resolution inside sing-box TUN by returning local FakeIP addresses.";
+"auto_select" = "Auto (URLTest)";
+"auto_select_desc" = "Automatically selects the fastest node.";
+"close_connection" = "Close Connection";
+
+// Phase 4: Multi-Protocol Editor, Profile Import, Rule-Sets & Outbound Groups
+"uuid_field" = "UUID";
+"flow" = "Flow";
+"security" = "Security";
+"alter_id" = "Alter ID";
+"none" = "None";
+"obfs" = "Obfuscation";
+"obfs_password" = "Obfs Password";
+"up_mbps_optional" = "Upload Mbps (Optional)";
+"down_mbps_optional" = "Download Mbps (Optional)";
+"plugin_optional" = "Plugin (Optional)";
+"plugin_opts_optional" = "Plugin Options (Optional)";
+"tls_settings" = "TLS / Reality";
+"enable_tls" = "Enable TLS";
+"sni_server_name" = "SNI / Server Name";
+"allow_insecure" = "Allow Insecure";
+"alpn_placeholder" = "ALPN (e.g. h2,http/1.1)";
+"utls_fingerprint" = "uTLS Fingerprint";
+"reality_public_key" = "Reality Public Key";
+"reality_short_id" = "Reality Short ID";
+"transport" = "Transport";
+"transport_type" = "Transport Type";
+"transport_path" = "Path";
+"transport_host" = "Host Header";
+"grpc_service_name" = "gRPC Service Name";
+"builtin_rule_sets" = "Remote Rule-Sets (.srs)";
+"builtin_rule_sets_footer" = "Opt-in: downloads sing-box geosite/geoip binary rule-sets for CN direct and ad blocking.";
+"import_profile_summary" = "Imported %lld server(s) and %lld rule(s).";
+"subscription_info" = "Subscription Info";
+"subscription_traffic" = "Traffic Used";
+"subscription_expire" = "Expires";
+"subscription_update_interval" = "Update Interval";
+
+// Phase 5: WireGuard, Anti-Censorship, On-Demand, Remote DNS, Share/QR & Deep-Link
+"wireguard" = "WireGuard";
+"wg_private_key" = "Private Key";
+"wg_peer_public_key" = "Peer Public Key";
+"wg_preshared_key_optional" = "Pre-Shared Key (Optional)";
+"wg_local_address" = "Local Address CIDR (comma-separated)";
+"wg_mtu_optional" = "MTU (Optional)";
+"wg_reserved_optional" = "Reserved 3 bytes (e.g. 0,0,0)";
+"advanced_transport" = "Anti-Censorship & Chaining";
+"tls_fragment" = "TLS Fragment";
+"tls_record_fragment" = "TLS Record Fragment";
+"enable_multiplex" = "Enable Multiplex (Mux)";
+"multiplex_protocol" = "Mux Protocol";
+"multiplex_padding" = "Mux Padding";
+"detour_proxy" = "Upstream Detour Proxy";
+"remote_dns_server" = "Server";
+"on_demand_vpn" = "VPN On-Demand";
+"on_demand_excluded_ssids" = "Excluded Wi-Fi SSIDs (comma-separated)";
+"on_demand_footer" = "Automatically connects VPN on untrusted networks. Disconnected on listed trusted Wi-Fi SSIDs.";
+"share_server" = "Share Node";
+"copy_share_link" = "Copy Share Link";
+"copied" = "Copied";
+"export_not_supported" = "Share link export is not supported for this protocol.";
+"share_link_security_warning" = "Warning: this QR code and link contain server credentials. Share only with trusted devices.";
+"search_servers" = "Search servers...";
+"sort_default" = "Default";
+"sort_latency" = "Latency";
+"sort_name" = "Name";
+"deep_link_import_title" = "Confirm Import";
+"deep_link_import_server_msg" = "Import node \"%@\" (%@)?";
+"deep_link_import_sub_msg" = "Import subscription from \"%@\"?";
+"share" = "Share";
+
+// Phase 6: Network Diagnostics (STUN NAT / Exit IP)
+"network_diagnostics" = "Network Diagnostics";
+"run_stun_test" = "Run STUN Test";
+"stun_server" = "STUN Server";
+"external_address" = "External Address";
+"nat_mapping" = "NAT Mapping";
+"nat_filtering" = "NAT Filtering";
+"stun_requires_vpn" = "Connect the VPN to run STUN diagnostics through the core.";
+"stun_testing" = "Testing NAT & external address...";
+"stun_footer" = "Runs only when you tap the button. Queries the configured STUN server through the selected outbound to inspect external address and NAT behavior.";
+"nat_endpoint_independent" = "Endpoint-Independent (Full Cone)";
+"nat_address_dependent" = "Address-Dependent (Restricted)";
+"nat_address_port_dependent" = "Address & Port-Dependent (Symmetric)";
+"nat_unknown" = "Unknown";
+
+// Phase 7: Custom Rule-Sets, Redacted Config Preview, Network Quality & Connection Details
+"view_compiled_config" = "View Compiled Config (Redacted)";
+"config_valid_singbox" = "Valid for sing-box %@";
+"config_redacted_notice" = "All passwords, UUIDs, private keys, and credentials are redacted.";
+"copy_redacted" = "Copy Redacted";
+"custom_rule_sets" = "Custom Rule-Sets (.srs)";
+"no_custom_rule_sets" = "No custom rule-sets added";
+"add_rule_set" = "Add Rule-Set";
+"rule_set_presets" = "Curated Presets";
+"rule_set_https_only" = "Only HTTPS .srs URLs are accepted (up to 16 rule-sets).";
+"network_quality" = "Network Quality";
+"run_network_quality" = "Run Network Quality Test";
+"network_quality_testing" = "Measuring throughput & responsiveness...";
+"network_quality_footer" = "Opt-in test via Apple Network Quality endpoint through the selected outbound.";
+"responsiveness_rpm" = "Responsiveness (RPM)";
+"idle_latency" = "Idle Latency";
+"search_connections" = "Search connections...";
+"connection_detail" = "Connection Detail";
+"routing" = "Routing";
+"chain" = "Chain";
+
+// Phase 8 (Hiddify UI Alignment - Phase A)
+"proxies_tab" = "Proxies";
+"config_options_tab" = "Config";
+"more_tab" = "More";
+"logs_and_monitor" = "Monitor & Logs";
+"appearance" = "Appearance";
+"theme_system" = "System";
+"theme_light" = "Light";
+"theme_dark" = "Dark";
+"theme_true_black" = "True Black";
+"quick_settings" = "Quick Settings";
+"connecting_status" = "Connecting...";
+"disconnecting_status" = "Disconnecting...";
+"live_traffic" = "Down";
+"connections_count" = "Connections";
+"profiles" = "Profiles";
+"all_profiles" = "All Profiles";
+"local_nodes" = "Local Nodes";
+"add_profile" = "Add Profile";
+"add_from_clipboard" = "Add from Clipboard";
+"clipboard_empty" = "Clipboard is empty";
+"nodes_count_format" = "%lld node(s)";
+"days_remaining_format" = "%lldd left";
+"expired" = "Expired";
+"profile_switched" = "Profile switched";
+"no_profiles_title" = "No Profiles Yet";
+"no_profiles_subtitle" = "Import a subscription link, share URI, or local config to get started.";
+
+// Phase 9 (Full Hiddify Redesign)
+"route_path_title" = "Connection Path · Tap to switch";
+"this_device" = "Device";
+"ads_short" = "Ads";
+"fragment_short" = "Frag";
+"pin_node" = "Pin";
+"unpin_node" = "Unpin";
+"pinned_node" = "Pinned";
+"unpinned_node" = "Unpinned";
+"ping_all" = "Ping All";
+"redacted_preview_short" = "Preview";
+"route_options_title" = "Route Options";
+"block_ads" = "Block Ads";
+"block_ads_desc" = "Reject known ad domains via rule-sets or built-in list.";
+"bypass_lan" = "Bypass LAN";
+"bypass_lan_desc" = "Keep private local IP ranges direct.";
+"resolve_destination" = "Resolve Destination";
+"resolve_destination_desc" = "Resolve domains before IP-based routing rules.";
+"custom_rules_and_srs" = "Rules & Custom Rule-Sets";
+"warp_chain_title" = "WARP & Chain";
+"enable_warp" = "Enable WARP";
+"enable_warp_desc" = "Chain Cloudflare WARP with your proxy nodes.";
+"warp_configured" = "Configured";
+"warp_keys_required" = "Keys Required";
+"warp_configure_keys" = "Configure WARP Keys";
+"warp_mode_proxy_over_warp" = "Proxy over WARP (Hide Exit IP)";
+"warp_mode_warp_over_proxy" = "WARP over Proxy (Bypass Entry)";
+"warp_mode_standalone" = "Standalone WARP";
+"warp_security_footer" = "Keys are stored locally in the protected App Group container and never logged or sent in XPC.";
+"endpoint" = "Endpoint";
+"tls_and_mux_title" = "TLS Tricks & Multiplex";
+"global_tls_fragment" = "Global TLS Fragment";
+"global_tls_fragment_desc" = "Split TLS ClientHello packets to evade DPI (auto-skipped for Reality).";
+"global_mux" = "Global Multiplex (Mux)";
+"global_mux_desc" = "Share connections across streams (auto-skipped for VLESS Vision).";
+"dns_options_title" = "DNS Options";
+"direct_dns_label" = "Direct DNS";
+"independent_dns_cache" = "Independent DNS Cache";
+"dns_strategy" = "DNS Strategy";
+"inbound_network_title" = "Inbound & Network (TUN)";
+"strict_route" = "Strict Route";
+"connection_options_title" = "Connection & On-Demand";
+"search_logs" = "Search logs...";
+"security_statement" = "Zero plaintext passwords over XPC · Zero local HTTP control ports · Automatic log & config redaction · Release local-data isolation.";
+"security_privacy_label" = "Privacy";
+"security_zero_telemetry" = "Zero Telemetry";
+
+/* Phase 9 Optimizations */
+"server" = "Server";
+"subscription_updated_nodes_format" = "Updated %d nodes";
+"warp_generate_free" = "Generate Free WARP Account";
+"warp_generating" = "Registering WARP…";
+"warp_generated_success" = "WARP account registered & saved to Keychain";
+"warp_clear_keys" = "Clear WARP Keys";
+"subscription_website" = "Website";
+"subscription_support" = "Support";
+"auto_ping_after_import" = "Auto-Ping After Import";
+"auto_ping_after_import_desc" = "Automatically test node latency when new profiles are imported";
+"update_interval_off" = "Off";
+"check_exit_ip" = "Check Exit IP";
+"checking_exit_ip" = "Checking exit IP…";
+"exit_ip_tap_reveal" = "Tap IP to reveal";
+"live_activity_toggle" = "Live Activity";
+"live_activity_desc" = "Show VPN status and timer on Lock Screen and Dynamic Island";
+
+/* Phase 10 UI Unification */
+"connection_destination" = "Destination";
+"connection_network" = "Network";
+"connection_inbound" = "Inbound";
+"connection_protocol" = "Protocol";
+"connection_rule" = "Rule";
+"camera_permission_denied" = "Camera Access Required";
+"camera_permission_denied_detail" = "Allow camera access in Settings to scan QR codes.";
+"scan_qr_hint" = "Align QR code inside the frame";
+"copied_to_clipboard" = "Copied to clipboard";
+
+/* Accessibility */
+"back" = "Back";
+"close" = "Close";
+"grid_view" = "Grid View";
+"list_view" = "List View";
+"pause" = "Pause";
+"resume" = "Resume";
+"copy" = "Copy";
+"mac_show_app" = "Show RelayBox";
+"mac_quit_app" = "Quit";
+
+// Remote relay-box Gateway & Protocol Parity
+"hy2_server_ports_optional" = "Port Hopping (Optional)";
+"hy2_hop_interval_optional" = "Hop Interval (Optional)";
+"remote_nodes_tab" = "Gateways";
+"remote_add_node" = "Add Gateway";
+"remote_edit_node" = "Edit Gateway";
+"remote_node_saved" = "Gateway saved";
+"remote_nodes_empty_title" = "No Paired relay-box Gateways";
+"remote_nodes_empty_desc" = "Pair your self-hosted relay-box server over HTTPS with optional SPKI certificate pinning to monitor health, trigger Sync/Doctor, and pull subscriptions.";
+"remote_server_details" = "Server Details";
+"remote_base_url" = "Admin HTTPS URL";
+"remote_password_optional" = "Admin password (optional)";
+"remote_tls_pin_title" = "Certificate Pinning (SPKI)";
+"remote_spki_placeholder" = "64-char hex SHA-256 (optional)";
+"remote_probe_cert" = "Probe TLS Certificate";
+"remote_probing" = "Probing...";
+"remote_cert_trusted" = "Trusted CA";
+"remote_cert_self_signed" = "Self-signed / Custom";
+"remote_confirm_pin" = "Use This Fingerprint";
+"remote_status_unlocked" = "Unlocked";
+"remote_status_locked" = "Locked";
+"remote_regions" = "Regions";
+"remote_cert_expires" = "Cert Expires";
+"remote_quota_used" = "Subscription Usage";
+"remote_action_sync" = "Sync";
+"remote_action_doctor" = "Doctor";
+"remote_action_pull_sub" = "Pull Sub";
+"remote_action_unlock" = "Unlock";
+"remote_action_refresh" = "Refresh Status";
+"remote_action_lock" = "Lock Session";
+"remote_unlocked" = "Gateway unlocked";
+"remote_sync_done" = "Remote sync triggered";
+"remote_sub_synced" = "Subscription synced to local client";
+"remote_open_portal" = "Open Quota Portal";
+"remote_open_console" = "Open Web Console";
+"remote_unlock_title" = "Unlock Gateway";
+"remote_totp_code" = "2FA TOTP Code";
+"remote_totp_required_hint" = "Enter the 6-digit TOTP code from your authenticator app.";
+"remote_remember_keychain" = "Save password in Keychain";
+"remote_doctor_title" = "7-Step Health Check";
+"deep_link_pair_node_msg" = "Pair remote gateway %@ with SPKI pin %@?";

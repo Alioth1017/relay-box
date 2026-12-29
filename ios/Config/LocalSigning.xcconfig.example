@@ -1,0 +1,5 @@
+// Copy this file to ios/Config/LocalSigning.xcconfig (gitignored) for local device signing.
+DEVELOPMENT_TEAM = YOUR_APPLE_TEAM_ID
+APP_BUNDLE_IDENTIFIER = com.example.relaybox
+APP_GROUP_IDENTIFIER = group.$(APP_BUNDLE_IDENTIFIER)
+APP_STORE_ID =

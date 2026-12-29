@@ -11,11 +11,12 @@
 <p align="center">
   <a href="https://github.com/Alioth1017/relay-box/actions/workflows/ci.yml"><img src="https://github.com/Alioth1017/relay-box/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="https://github.com/Alioth1017/relay-box/actions/workflows/desktop-ci.yml"><img src="https://github.com/Alioth1017/relay-box/actions/workflows/desktop-ci.yml/badge.svg" alt="Desktop CI" /></a>
+  <a href="https://github.com/Alioth1017/relay-box/actions/workflows/ios-ci.yml"><img src="https://github.com/Alioth1017/relay-box/actions/workflows/ios-ci.yml/badge.svg" alt="iOS CI" /></a>
   <a href="https://github.com/Alioth1017/relay-box/actions/workflows/release.yml"><img src="https://github.com/Alioth1017/relay-box/actions/workflows/release.yml/badge.svg" alt="Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
   <img src="https://img.shields.io/badge/release-v3.0.0-0b847a" alt="Release" />
-  <img src="https://img.shields.io/badge/sing--box-v1.14.9-2ea44f" alt="sing-box" />
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-informational" alt="Platform" />
+  <img src="https://img.shields.io/badge/sing--box-v1.14.11-2ea44f" alt="sing-box" />
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20iOS-informational" alt="Platform" />
 </p>
 
 ---
@@ -52,8 +53,13 @@ Turn any networked host (**Linux / macOS Intel `x86_64` / Apple Silicon `arm64` 
 - **Multi-node remote controller**: Manage remote `relay-box` gateways directly from the desktop app using TLS **SPKI certificate pinning** and **OS Keychain** credential storage.
 - **Native desktop lifecycle**: Dynamic status tray icons (`idle` / `proxy` / `tun`), single-instance lock, launch-at-login (`autostart`), bilingual UI (`en` / `zh-CN`), and **Ed25519 signed auto-updater** (enabled on signed releases carrying `RELAY_UPDATER_PUBKEY`).
 
+### Native iOS / iPadOS Client (`ios/`)
+- **SwiftUI + `Libbox.xcframework` (`sing-box v1.14.11`)**: Thin `NEPacketTunnelProvider` with `oomKiller`, `command.sock` live telemetry/0ms switching, Control Center widget, Home/Lock Screen widgets, Dynamic Island Live Activity, and App Intents (`GPL-3.0-or-later` scoped under [`ios/LICENSE`](ios/LICENSE); server and `desktop/` remain MIT).
+- **Full `relay-box` Protocol Parity**: Includes **AnyTLS**, **Hysteria2 `mport` port hopping** (`server_ports` + `hop_interval`), `sub_custom_rules` & HTTPS `.srs` import, `relaybox://` deep links (`import` / `add` / `pair`), and cross-language contract tests validated against real `LibboxCheckConfig`.
+- **Lightweight Remote Gateway Companion**: Pairs self-hosted `relay-box` servers over HTTPS with constant-time ASN.1 DER **SPKI SHA-256** pinning (byte-identical to `desktop/`), ephemeral in-memory sessions, Keychain credential isolation, 2FA TOTP, status/cert/quota monitoring, `Sync`/`Doctor`, one-click subscription pull, and `SFSafariViewController` console access. See [`ios/README.md`](ios/README.md) for TestFlight build & signing instructions.
+
 ### Multi-Protocol Relay, Chaining & Smart Routing
-- **Single-container, zero external DB**: Bundles `sing-box v1.14.9`, `acme.sh v3.1.0`, `PyYAML`, `segno`, and a lightweight Python `supervisor` (`sqlite3` WAL for telemetry, quotas, and audit history).
+- **Single-container, zero external DB**: Bundles `sing-box v1.14.11`, `acme.sh v3.1.0`, `PyYAML`, `segno`, and a lightweight Python `supervisor` (`sqlite3` WAL for telemetry, quotas, and audit history).
 - **5 public inbounds + Linux TUN**: VLESS + Reality + Vision (`20820/tcp`), optional **Hysteria2** (`20821/udp`) with **single-range port hopping (`mport`)** and copy-only IPv4+IPv6 `iptables`/`ip6tables`/`nftables` templates, **VLESS + WS** (`20822/tcp` TLS or reverse-proxy), **AnyTLS** (`20823/tcp`), **TUIC v5** (`20824/udp`), and opt-in Linux `rb-tun0` transparent gateway.
 - **Static exit chaining & WireGuard `.conf` import**: Configure `socks`, `http`, `uri`, or **`wireguard`** endpoints (`exit_nodes`, SSRF-checked with DNS resolution guards and CIDR normalization) and bind any region via `detour_exit`. Paste standard WireGuard `.conf` profiles directly in the browser (`app/web/js/wg_import.mjs`, zero backend upload, strips dangerous `PreUp`/`PostUp`/`PreDown`/`PostDown` hooks).
 - **Scoped server & client routing**:
@@ -251,7 +257,7 @@ Bare-metal defaults bind Web Admin to `127.0.0.1:20890` and store runtime PID/st
 | :--- | :--- | :--- |
 | `RELAY_DATA_DIR` | `/data` / `./data` | Persistent data directory |
 | `RELAY_RUNTIME_DIR` | `/tmp` / `data/.runtime` | Ephemeral PID, state JSON, and bounded log directory |
-| `SING_BOX_VERSION` | `1.14.9` | `sing-box` version for build or bare-metal install |
+| `SING_BOX_VERSION` | `1.14.11` | `sing-box` version for build or bare-metal install |
 | `PUBLIC_VLESS_PORT` | `20820` | Public VLESS-Reality TCP port |
 | `PUBLIC_HY2_PORT` / `PUBLIC_WS_PORT` | `20821` / `20822` | Optional Hy2 UDP and VLESS+WS TCP ports |
 | `PUBLIC_ANYTLS_PORT` / `PUBLIC_TUIC_PORT` | `20823` / `20824` | Optional AnyTLS TCP and TUIC v5 UDP ports |
@@ -280,7 +286,7 @@ node --test tests/wg_import.test.mjs
 python3 scripts/extract_changelog.py --validate
 cargo test --manifest-path desktop/Cargo.toml --workspace
 
-# Full containerized unit tests (real sing-box v1.14.9, PyYAML, segno)
+# Full containerized unit tests (real sing-box v1.14.11, PyYAML, segno)
 docker run --rm --entrypoint python3 -v "$PWD:/app" -w /app relay-box:local -W default -m unittest discover -s tests -v
 
 # Dual-pass E2E (standard + 10001:10001 read-only hardened mode)

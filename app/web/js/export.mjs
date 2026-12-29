@@ -18,6 +18,7 @@ import {
 import { loadStatus } from "./dashboard.mjs";
 
 const ALLOWED_DEEP_LINK_PREFIXES = [
+  "relaybox://",
   "clash://",
   "sing-box://",
   "shadowrocket://",

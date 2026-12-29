@@ -19,7 +19,7 @@ services:
     build:
       context: .
       args:
-        SING_BOX_VERSION: ${SING_BOX_VERSION:-1.14.9}
+        SING_BOX_VERSION: ${SING_BOX_VERSION:-1.14.11}
         RELAY_VERSION: ${RELAY_VERSION:-}
     image: relay-box:local
     container_name: relay-box

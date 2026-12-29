@@ -75,7 +75,7 @@ def detect_format_from_ua(user_agent: str) -> str:
         return "shadowrocket"
     if any(tok in ua for tok in ("clash", "mihomo", "stash", "flclash", "verge")):
         return "clash"
-    if any(tok in ua for tok in ("sing-box", "singbox", "sfa", "sfi", "sfm", "hiddify", "karing")):
+    if any(tok in ua for tok in ("sing-box", "singbox", "sfa", "sfi", "sfm", "hiddify", "karing", "relaybox")):
         return "singbox"
     return "v2rayn"
 
