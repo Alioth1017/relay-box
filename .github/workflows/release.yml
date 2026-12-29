@@ -213,9 +213,18 @@ jobs:
           if [ "${RUNNER_OS:-}" = "Windows" ]; then PY=python; else PY=python3; fi
 
           TMP_UPDATER_CFG=""
+          MACOS_KEYCHAIN_PATH=""
+          MACOS_SIGN_IDENTITY=""
+          MACOS_P12_PATH=""
           cleanup() {
             if [ -n "${TMP_UPDATER_CFG}" ]; then
               rm -f "${TMP_UPDATER_CFG}"
+            fi
+            if [ -n "${MACOS_P12_PATH}" ]; then
+              rm -f "${MACOS_P12_PATH}"
+            fi
+            if [ -n "${MACOS_KEYCHAIN_PATH}" ]; then
+              security delete-keychain "${MACOS_KEYCHAIN_PATH}" >/dev/null 2>&1 || true
             fi
           }
           trap cleanup EXIT
@@ -228,6 +237,43 @@ jobs:
           fi
           if [ -z "${APPLE_ID:-}" ] || [ -z "${APPLE_PASSWORD:-}" ] || [ -z "${APPLE_TEAM_ID:-}" ]; then
             unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          fi
+
+          if [ "${RUNNER_OS:-}" = "macOS" ] && [ -n "${APPLE_CERTIFICATE:-}" ] && [ -n "${APPLE_CERTIFICATE_PASSWORD:-}" ] && [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            echo "Setting up ephemeral macOS signing keychain"
+            MACOS_KEYCHAIN_PATH="${RUNNER_TEMP}/relay-box-signing.keychain-db"
+            MACOS_P12_PATH="${RUNNER_TEMP}/relay-box-signing.p12"
+            KEYCHAIN_PW="$(openssl rand -hex 24)"
+            printf '%s' "${APPLE_CERTIFICATE}" | tr -d '\r\n ' | base64 --decode > "${MACOS_P12_PATH}"
+            security delete-keychain "${MACOS_KEYCHAIN_PATH}" >/dev/null 2>&1 || true
+            security create-keychain -p "${KEYCHAIN_PW}" "${MACOS_KEYCHAIN_PATH}"
+            security set-keychain-settings -lut 21600 "${MACOS_KEYCHAIN_PATH}"
+            security unlock-keychain -p "${KEYCHAIN_PW}" "${MACOS_KEYCHAIN_PATH}"
+            security import "${MACOS_P12_PATH}" \
+              -P "${APPLE_CERTIFICATE_PASSWORD}" \
+              -A \
+              -t cert \
+              -f pkcs12 \
+              -k "${MACOS_KEYCHAIN_PATH}"
+            rm -f "${MACOS_P12_PATH}"
+            MACOS_P12_PATH=""
+            security set-key-partition-list \
+              -S apple-tool:,apple:,codesign: \
+              -s \
+              -k "${KEYCHAIN_PW}" \
+              "${MACOS_KEYCHAIN_PATH}" >/dev/null
+            # shellcheck disable=SC2046
+            security list-keychains -d user -s "${MACOS_KEYCHAIN_PATH}" $(security list-keychains -d user | tr -d '"')
+            unset KEYCHAIN_PW
+            if ! security find-identity -v -p codesigning "${MACOS_KEYCHAIN_PATH}" | grep -Fq "${APPLE_SIGNING_IDENTITY}"; then
+              echo "ERROR: signing identity '${APPLE_SIGNING_IDENTITY}' not found in ephemeral keychain" >&2
+              security find-identity -v -p codesigning "${MACOS_KEYCHAIN_PATH}" >&2 || true
+              exit 1
+            fi
+            MACOS_SIGN_IDENTITY="${APPLE_SIGNING_IDENTITY}"
+            echo "macOS Developer ID signing enabled"
+          elif [ "${RUNNER_OS:-}" = "macOS" ]; then
+            echo "macOS Developer ID secrets incomplete; falling back to ad-hoc signing"
           fi
 
           SIGNING_ENABLED=0
@@ -285,6 +331,13 @@ jobs:
                 "${EMBED_PY}" -c 'import yaml, segno, app.settings; assert app.settings.desktop_settings_template()["lan_auth_enabled"] is False; print("embedded python OK")'
             fi
 
+            # 2b. On macOS, sign sing-box ONCE before computing its pinned SHA-256
+            if [ "${RUNNER_OS:-}" = "macOS" ]; then
+              SIGN_IDENTITY="${MACOS_SIGN_IDENTITY}" \
+              KEYCHAIN_PATH="${MACOS_KEYCHAIN_PATH}" \
+                bash desktop/scripts/sign_macos_bundle.sh sign-singbox "desktop/src-tauri/binaries/sing-box-${TARGET}"
+            fi
+
             # 3. Capture per-target staged sing-box SHA-256
             SB_SHA="$("${PY}" desktop/scripts/stage_resources.py --target "${TARGET}" --print-singbox-sha256 | tr -d '\r\n')"
             if [[ ! "${SB_SHA}" =~ ^[0-9a-f]{64}$ ]]; then
@@ -311,28 +364,46 @@ jobs:
             if [ -n "${EXTRA_CONFIG}" ]; then
               ARGS+=(--config "${EXTRA_CONFIG}")
             fi
-            if [ "${SIGNING_ENABLED}" -eq 1 ]; then
-              TMP_UPDATER_CFG="desktop/src-tauri/.tauri.updater.conf.json"
-              printf '{"bundle":{"createUpdaterArtifacts":true}}\n' > "${TMP_UPDATER_CFG}"
-              ARGS+=(--config ".tauri.updater.conf.json")
-              if [ "${RUNNER_OS:-}" = "macOS" ]; then
-                BUNDLES="${BUNDLES},app"
+            if [ "${RUNNER_OS:-}" = "macOS" ]; then
+              # Build only the .app bundle; sign_macos_bundle.sh performs inside-out signing,
+              # notarization, stapling, and DMG packaging without touching sing-box's pinned hash.
+              BUNDLES="app"
+              (
+                cd desktop/src-tauri
+                env -u APPLE_CERTIFICATE -u APPLE_CERTIFICATE_PASSWORD -u APPLE_SIGNING_IDENTITY \
+                  -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID \
+                  cargo tauri build "${ARGS[@]}" --bundles "${BUNDLES}"
+              )
+              APP_PATH="desktop/target/${TARGET}/release/bundle/macos/relay-box.app"
+              SIGN_IDENTITY="${MACOS_SIGN_IDENTITY}" \
+              KEYCHAIN_PATH="${MACOS_KEYCHAIN_PATH}" \
+              APPLE_ID="${APPLE_ID:-}" \
+              APPLE_PASSWORD="${APPLE_PASSWORD:-}" \
+              APPLE_TEAM_ID="${APPLE_TEAM_ID:-}" \
+                bash desktop/scripts/sign_macos_bundle.sh package-app \
+                  "${APP_PATH}" \
+                  "desktop/src-tauri/Entitlements.plist" \
+                  "${SB_SHA}" \
+                  "dist-release/relay-box_${VERSION}_${ARCH_LABEL}.dmg"
+            else
+              if [ "${SIGNING_ENABLED}" -eq 1 ]; then
+                TMP_UPDATER_CFG="desktop/src-tauri/.tauri.updater.conf.json"
+                printf '{"bundle":{"createUpdaterArtifacts":true}}\n' > "${TMP_UPDATER_CFG}"
+                ARGS+=(--config ".tauri.updater.conf.json")
               fi
-            fi
-            ARGS+=(--bundles "${BUNDLES}")
-            (cd desktop/src-tauri && cargo tauri build "${ARGS[@]}")
-            if [ -n "${TMP_UPDATER_CFG}" ]; then
-              rm -f "${TMP_UPDATER_CFG}"
-              TMP_UPDATER_CFG=""
+              ARGS+=(--bundles "${BUNDLES}")
+              (cd desktop/src-tauri && cargo tauri build "${ARGS[@]}")
+              if [ -n "${TMP_UPDATER_CFG}" ]; then
+                rm -f "${TMP_UPDATER_CFG}"
+                TMP_UPDATER_CFG=""
+              fi
             fi
 
             # 6. Collect release artifacts for this target
             BUNDLE_DIR="desktop/target/${TARGET}/release/bundle"
             case "${ARCH_LABEL}" in
               darwin-*)
-                copy_first "relay-box_${VERSION}_${ARCH_LABEL}.dmg" "${BUNDLE_DIR}"/dmg/*.dmg
-                copy_first "relay-box_${VERSION}_${ARCH_LABEL}.app.tar.gz" "${BUNDLE_DIR}"/macos/*.app.tar.gz
-                copy_first "relay-box_${VERSION}_${ARCH_LABEL}.app.tar.gz.sig" "${BUNDLE_DIR}"/macos/*.app.tar.gz.sig
+                # DMG already written directly to dist-release/ by sign_macos_bundle.sh
                 ;;
               windows-*)
                 copy_first "relay-box_${VERSION}_${ARCH_LABEL}_setup.exe" "${BUNDLE_DIR}"/nsis/*-setup.exe "${BUNDLE_DIR}"/nsis/*_setup.exe

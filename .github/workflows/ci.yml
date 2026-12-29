@@ -46,7 +46,8 @@ jobs:
           bash -n \
             scripts/docker-issue-cert.sh \
             scripts/baremetal.sh \
-            scripts/install.sh
+            scripts/install.sh \
+            desktop/scripts/sign_macos_bundle.sh
 
       - name: JavaScript syntax check
         run: |
