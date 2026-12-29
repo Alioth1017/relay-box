@@ -13,7 +13,7 @@
   <a href="https://github.com/Alioth1017/relay-box/actions/workflows/desktop-ci.yml"><img src="https://github.com/Alioth1017/relay-box/actions/workflows/desktop-ci.yml/badge.svg" alt="Desktop CI" /></a>
   <a href="https://github.com/Alioth1017/relay-box/actions/workflows/release.yml"><img src="https://github.com/Alioth1017/relay-box/actions/workflows/release.yml/badge.svg" alt="Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-  <img src="https://img.shields.io/badge/release-v2.2.0-0b847a" alt="Release" />
+  <img src="https://img.shields.io/badge/release-v3.0.0-0b847a" alt="Release" />
   <img src="https://img.shields.io/badge/sing--box-v1.14.9-2ea44f" alt="sing-box" />
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-informational" alt="Platform" />
 </p>

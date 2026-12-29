@@ -150,21 +150,27 @@ class TestChangelogAndRelease(unittest.TestCase):
             shutil.copy2(cargo_lock, target)
 
     def test_validate_repo_versions_catches_desktop_mismatches(self) -> None:
+        import re as _re
+
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             self._copy_release_fixture(root)
             self.assertEqual(ec.validate_repo_versions(root), [])
 
+            cur_ver_m = _re.search(r'__version__\s*=\s*"([^"]+)"', (root / "app" / "__init__.py").read_text(encoding="utf-8"))
+            assert cur_ver_m is not None
+            cur_ver = cur_ver_m.group(1)
+
             cargo_toml = root / "desktop" / "Cargo.toml"
             orig_cargo = cargo_toml.read_text(encoding="utf-8")
-            cargo_toml.write_text(orig_cargo.replace('version = "2.2.0"', 'version = "9.9.9"', 1), encoding="utf-8")
+            cargo_toml.write_text(orig_cargo.replace(f'version = "{cur_ver}"', 'version = "9.9.9"', 1), encoding="utf-8")
             errors = ec.validate_repo_versions(root)
             self.assertTrue(any("desktop/Cargo.toml workspace version" in e for e in errors), errors)
             cargo_toml.write_text(orig_cargo, encoding="utf-8")
 
             tauri_conf = root / "desktop" / "src-tauri" / "tauri.conf.json"
             orig_tauri = tauri_conf.read_text(encoding="utf-8")
-            tauri_conf.write_text(orig_tauri.replace('"version": "2.2.0"', '"version": "8.8.8"', 1), encoding="utf-8")
+            tauri_conf.write_text(orig_tauri.replace(f'"version": "{cur_ver}"', '"version": "8.8.8"', 1), encoding="utf-8")
             errors = ec.validate_repo_versions(root)
             self.assertTrue(any("desktop/src-tauri/tauri.conf.json version" in e for e in errors), errors)
 

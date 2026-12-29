@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v3.0.0] - 2026-12-29
+
 ### Added
 - **Cross-Platform Compatibility Layer & Desktop Runtime (`app/platform_compat.py`, `app/supervisor_control.py`, `app/supervisor.py`)**: Added stdlib-only POSIX/Windows OS abstractions (DACL/mode hardening, file locks, process inspection, `CREATE_NO_WINDOW`), `ExternalSingBoxRunner` for externally managed desktop `sing-box` cores, `clash_mode` routing rules (`Rule`/`Global`/`Direct`), dual-stack TUN defaults, and desktop control IPC.
 - **Tauri v2 Desktop Client & Zero-Build UI (`desktop/src-tauri/`, `desktop/ui/`, `desktop/crates/sysproxy/`)**: Added cross-platform desktop app for Windows, macOS, and Linux bundling a local `sing-box` core and Python runtime, native OS system proxy toggling with exit cleanup, 0ms region and routing-mode switching, multi-node remote gateway controller with TLS **SPKI certificate pinning**, and a bilingual zero-build UI with strict zero-`innerHTML` CSP.
@@ -247,7 +249,8 @@ Major UX and subscription overhaul with isolated multi-subscription exports, opt
 - Embedded Python Web Admin UI, Setup Mode recovery, `relay-cli`, and local file denylist / `ADMIN_PORT` collision guards.
 - Multi-arch Docker image publishing (`linux/amd64`, `linux/arm64` on GHCR), GitHub Actions CI, and cross-platform bare-metal deployment (`systemd` / `launchd`).
 
-[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v2.2.0...HEAD
+[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v3.0.0...HEAD
+[v3.0.0]: https://github.com/Alioth1017/relay-box/compare/v2.2.0...v3.0.0
 [v2.2.0]: https://github.com/Alioth1017/relay-box/compare/v2.1.0...v2.2.0
 [v2.1.0]: https://github.com/Alioth1017/relay-box/compare/v2.0.0...v2.1.0
 [v2.0.0]: https://github.com/Alioth1017/relay-box/compare/v1.2.0...v2.0.0
