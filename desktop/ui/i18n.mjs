@@ -49,7 +49,7 @@ export function applyI18n(root, lang) {
 
 export const MESSAGES = {
   "en": {
-    "app.title": "relay-box Desktop",
+    "app.title": "RelayBox Desktop",
     "app.brand_sub": "Desktop",
     "preview.banner": "Preview mode (read-only demo data — Tauri IPC not detected)",
     "nav.local_core": "Local Core",
@@ -98,7 +98,7 @@ export const MESSAGES = {
     "local.hero_stopped_title": "Ready to connect",
     "local.hero_stopped_desc": "Starts local sing-box core on 127.0.0.1:{port}",
     "local.hero_setup_badge": "First-Run Setup",
-    "local.onboarding_title": "Welcome to relay-box Desktop",
+    "local.onboarding_title": "Welcome to RelayBox Desktop",
     "local.onboarding_desc": "Paste your subscription URL to automatically configure local nodes, start sing-box, and connect. No domain, SNI, or TLS setup required.",
     "local.sub_url_label": "Subscription URL",
     "local.sub_url_placeholder": "https://example.com/sub/...",
@@ -233,12 +233,12 @@ export const MESSAGES = {
     "toast.autostart_off": "Launch at login disabled",
     "toast.keychain_forgotten": "Saved password removed from OS Keychain",
     "toast.keychain_warning": "Unlocked, but saving to OS Keychain failed: {msg}",
-    "toast.update_installed": "Update installed. Restart relay-box to apply.",
+    "toast.update_installed": "Update installed. Restart RelayBox to apply.",
     "toast.preview_readonly": "Preview mode: action simulated locally",
     "toast.error_prefix": "Action failed: {msg}"
   },
   "zh-CN": {
-    "app.title": "relay-box 桌面版",
+    "app.title": "RelayBox 桌面版",
     "app.brand_sub": "桌面版",
     "preview.banner": "预览模式（演示数据 — 未检测到 Tauri IPC）",
     "nav.local_core": "本地核心",
@@ -287,7 +287,7 @@ export const MESSAGES = {
     "local.hero_stopped_title": "准备就绪",
     "local.hero_stopped_desc": "将在 127.0.0.1:{port} 启动本地 sing-box 核心",
     "local.hero_setup_badge": "首次引导",
-    "local.onboarding_title": "欢迎使用 relay-box 桌面版",
+    "local.onboarding_title": "欢迎使用 RelayBox 桌面版",
     "local.onboarding_desc": "只需粘贴订阅链接即可自动拉取节点、启动 sing-box 并建立连接。无需配置域名、SNI 或 TLS 证书。",
     "local.sub_url_label": "订阅链接",
     "local.sub_url_placeholder": "https://example.com/sub/...",
@@ -422,7 +422,7 @@ export const MESSAGES = {
     "toast.autostart_off": "已关闭开机自启",
     "toast.keychain_forgotten": "已从系统钥匙串移除保存的密码",
     "toast.keychain_warning": "已解锁，但保存到系统钥匙串失败：{msg}",
-    "toast.update_installed": "更新已安装，重启 relay-box 后生效。",
+    "toast.update_installed": "更新已安装，重启 RelayBox 后生效。",
     "toast.preview_readonly": "预览模式：已在本地模拟操作",
     "toast.error_prefix": "操作失败：{msg}"
   }

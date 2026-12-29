@@ -26,16 +26,23 @@ const HANDLE_TIMEOUT: Duration = Duration::from_secs(20);
 pub fn default_peer_policy(allow_dev_any_peer: bool) -> PeerPolicy {
     let allow_dev_fallback = cfg!(debug_assertions) && allow_dev_any_peer;
     let allowed_exe_prefixes = if cfg!(target_os = "macos") {
-        vec![PathBuf::from("/Applications/relay-box.app/Contents/MacOS")]
+        vec![
+            PathBuf::from("/Applications/RelayBox.app/Contents/MacOS"),
+            PathBuf::from("/Applications/relay-box.app/Contents/MacOS"),
+        ]
     } else if cfg!(target_os = "windows") {
         let program_files = std::env::var_os("ProgramFiles")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
-        vec![program_files.join("relay-box")]
+        vec![
+            program_files.join("RelayBox"),
+            program_files.join("relay-box"),
+        ]
     } else {
         vec![
             PathBuf::from("/usr/bin/relay-box-desktop"),
             PathBuf::from("/usr/local/bin/relay-box-desktop"),
+            PathBuf::from("/opt/RelayBox"),
             PathBuf::from("/opt/relay-box"),
             PathBuf::from("/usr/lib/relay-box"),
             PathBuf::from("/usr/local/lib/relay-box"),
@@ -615,5 +622,36 @@ mod tests {
         let _ = tx.send(true);
         let _ = server_task.await;
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_peer_policy_includes_relaybox_and_legacy_prefixes() {
+        let policy = default_peer_policy(false);
+        assert!(!policy.allow_dev_fallback);
+        if cfg!(target_os = "macos") {
+            assert!(policy
+                .allowed_exe_prefixes
+                .contains(&PathBuf::from("/Applications/RelayBox.app/Contents/MacOS")));
+            assert!(policy
+                .allowed_exe_prefixes
+                .contains(&PathBuf::from("/Applications/relay-box.app/Contents/MacOS")));
+        } else if cfg!(target_os = "windows") {
+            let program_files = std::env::var_os("ProgramFiles")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
+            assert!(policy
+                .allowed_exe_prefixes
+                .contains(&program_files.join("RelayBox")));
+            assert!(policy
+                .allowed_exe_prefixes
+                .contains(&program_files.join("relay-box")));
+        } else {
+            assert!(policy
+                .allowed_exe_prefixes
+                .contains(&PathBuf::from("/opt/RelayBox")));
+            assert!(policy
+                .allowed_exe_prefixes
+                .contains(&PathBuf::from("/opt/relay-box")));
+        }
     }
 }

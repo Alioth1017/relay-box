@@ -146,7 +146,7 @@ pub fn render_tray_icon_bytes(state: TrayVisualState) -> Vec<u8> {
 
 pub fn build_tray_tooltip(view: &LocalStateView) -> String {
     if !view.connected {
-        return "relay-box — Disconnected".to_string();
+        return "RelayBox — Disconnected".to_string();
     }
     let mode_label = if view.tun_enabled {
         "TUN"
@@ -156,7 +156,7 @@ pub fn build_tray_tooltip(view: &LocalStateView) -> String {
         "User"
     };
     format!(
-        "relay-box — Connected ({mode_label} · {} · {})",
+        "RelayBox — Connected ({mode_label} · {} · {})",
         view.routing_mode, view.active_region
     )
 }
@@ -414,7 +414,7 @@ fn handle_menu_event(app: &AppHandle, state: Arc<AppState>, menu_id: String) {
 
 /// Set up the native dynamic system tray icon and context menu.
 pub fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
-    let show = MenuItemBuilder::with_id(MENU_SHOW, "Open relay-box").build(app)?;
+    let show = MenuItemBuilder::with_id(MENU_SHOW, "Open RelayBox").build(app)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let toggle_connect = MenuItemBuilder::with_id(MENU_TOGGLE_CONNECT, "Connect").build(app)?;
     let toggle_sysproxy = CheckMenuItemBuilder::with_id(MENU_TOGGLE_SYSPROXY, "System Proxy")
@@ -438,7 +438,7 @@ pub fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
     let sep2 = PredefinedMenuItem::separator(app)?;
     let open_console =
         MenuItemBuilder::with_id(MENU_OPEN_CONSOLE, "Open Full Console").build(app)?;
-    let quit = MenuItemBuilder::with_id(MENU_QUIT, "Quit relay-box").build(app)?;
+    let quit = MenuItemBuilder::with_id(MENU_QUIT, "Quit RelayBox").build(app)?;
 
     let menu = MenuBuilder::new(app)
         .item(&show)
@@ -480,7 +480,7 @@ pub fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
         tray_builder.icon(initial_icon)
     };
     let _tray = tray_builder
-        .tooltip("relay-box — Disconnected")
+        .tooltip("RelayBox — Disconnected")
         .menu(&menu)
         .show_menu_on_left_click(cfg!(target_os = "macos"))
         .on_menu_event(move |app_handle, event| {
@@ -577,5 +577,52 @@ mod tests {
         assert_ne!(user, proxy);
         assert_ne!(user, tun);
         assert_ne!(proxy, tun);
+    }
+
+    #[test]
+    fn build_tray_tooltip_uses_relaybox_brand() {
+        let mut view = LocalStateView {
+            running: false,
+            setup_mode: false,
+            connected: false,
+            core_mode: "user".to_string(),
+            admin_port: 20890,
+            lan_auto_port: 20810,
+            routing_mode: "rule".to_string(),
+            active_region: "auto".to_string(),
+            regions: Vec::new(),
+            system_proxy_enabled: false,
+            tun_enabled: false,
+            tun_capability: relay_box_ipc::TunCapabilities {
+                capable: false,
+                platform_ok: true,
+                dev_tun_ok: true,
+                cap_net_admin_ok: false,
+                helper_installed: false,
+                reason: String::new(),
+            },
+            up_bps: 0,
+            down_bps: 0,
+            active_conns: 0,
+            version: "3.0.0".to_string(),
+            last_error: String::new(),
+        };
+        assert_eq!(build_tray_tooltip(&view), "RelayBox — Disconnected");
+
+        view.running = true;
+        view.connected = true;
+        view.system_proxy_enabled = true;
+        view.active_region = "jp".to_string();
+        assert_eq!(
+            build_tray_tooltip(&view),
+            "RelayBox — Connected (System Proxy · rule · jp)"
+        );
+
+        view.tun_enabled = true;
+        view.routing_mode = "global".to_string();
+        assert_eq!(
+            build_tray_tooltip(&view),
+            "RelayBox — Connected (TUN · global · jp)"
+        );
     }
 }

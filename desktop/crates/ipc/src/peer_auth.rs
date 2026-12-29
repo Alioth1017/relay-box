@@ -483,22 +483,22 @@ mod tests {
 
     #[cfg(windows)]
     fn sample_prefix() -> &'static str {
-        r"C:\Program Files\relay-box"
+        r"C:\Program Files\RelayBox"
     }
 
     #[cfg(not(windows))]
     fn sample_prefix() -> &'static str {
-        "/Applications/relay-box.app"
+        "/Applications/RelayBox.app"
     }
 
     #[cfg(windows)]
     fn sample_exe() -> &'static str {
-        r"C:\Program Files\relay-box\relay-box-desktop.exe"
+        r"C:\Program Files\RelayBox\relay-box-desktop.exe"
     }
 
     #[cfg(not(windows))]
     fn sample_exe() -> &'static str {
-        "/Applications/relay-box.app/Contents/MacOS/relay-box-desktop"
+        "/Applications/RelayBox.app/Contents/MacOS/relay-box-desktop"
     }
 
     fn sample_policy() -> PeerPolicy {
@@ -597,15 +597,15 @@ mod tests {
         #[cfg(windows)]
         let bad_paths = [
             r"C:\Temp\relay-box-desktop.exe",
-            r"C:\Program Files\relay-box-evil\relay-box-desktop.exe",
-            r"C:\Program Files\relay-box\..\evil\relay-box-desktop.exe",
+            r"C:\Program Files\RelayBox-evil\relay-box-desktop.exe",
+            r"C:\Program Files\RelayBox\..\evil\relay-box-desktop.exe",
             r"relative\relay-box-desktop.exe",
         ];
         #[cfg(not(windows))]
         let bad_paths = [
             "/tmp/relay-box-desktop",
-            "/Applications/relay-box.app-evil/relay-box-desktop",
-            "/Applications/relay-box.app/../evil/relay-box-desktop",
+            "/Applications/RelayBox.app-evil/relay-box-desktop",
+            "/Applications/RelayBox.app/../evil/relay-box-desktop",
             "relative/relay-box-desktop",
         ];
         for bad in bad_paths {

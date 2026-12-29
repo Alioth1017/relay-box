@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **iOS CI & Version Sync (`.github/workflows/ios-ci.yml`, `scripts/release.py`, `scripts/extract_changelog.py`)**: Added path-filtered macOS CI with `Libbox.xcframework` caching, contract fixture generation, and 12-gate build/test verification; wired `ios/Config/Version.xcconfig` into release bumping, version validation, and containerized `ci.yml` mounts.
 
 ### Changed
+- **Desktop Client Name Aligned to `RelayBox`**: Renamed desktop `productName` (`RelayBox.app` / Windows `RelayBox`), window/console titles, UI brand copy, tray tooltip/menu items, DMG volume name, and macOS installation docs to `RelayBox` (matching the iOS client) while keeping internal identifiers, binaries, data directories, Keychain service names, and release archive filenames unchanged; updated `relay-box-helper` IPC peer allowlist to accept both `RelayBox` and legacy `relay-box` paths.
 - **Unified `sing-box` Baseline to `v1.14.11`**: Upgraded `sing-box` from `1.14.9` to `1.14.11` across `Dockerfile`, `scripts/baremetal.sh`, Compose templates, `.env.example`, `desktop/scripts/stage_resources.py` (with official SHA-256 digests), tests, and documentation.
 
 ## [v3.0.0] - 2026-12-29

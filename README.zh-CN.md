@@ -133,9 +133,9 @@ Get-Content .\SHA256SUMS.txt
 ### 2. 未签名构建首次启动说明
 
 若当前下载的安装包尚未进行平台商业代码签名：
-- **macOS（`.dmg`）**：将 `relay-box.app` 拖入 `/Applications` 后，执行以下命令清除隔离属性再启动：
+- **macOS（`.dmg`）**：将 `RelayBox.app` 拖入 `/Applications` 后，执行以下命令清除隔离属性再启动：
   ```bash
-  xattr -cr /Applications/relay-box.app
+  xattr -cr /Applications/RelayBox.app
   ```
 - **Windows（`.exe`）**：若出现 Microsoft Defender SmartScreen 提示，点击 **「更多信息」->「仍要运行」**。
 - **Linux（`.deb` / `.AppImage`）**：`.deb` 可执行 `sudo apt install ./relay-box_*.deb`；`.AppImage` 需先赋予执行权限：

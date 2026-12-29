@@ -133,9 +133,9 @@ Get-Content .\SHA256SUMS.txt
 ### 2. Unsigned First-Run Guidance
 
 If your downloaded build is not yet code-signed by a platform certificate authority:
-- **macOS (`.dmg`)**: Drag `relay-box.app` to `/Applications`, then clear the Gatekeeper quarantine attribute before first launch:
+- **macOS (`.dmg`)**: Drag `RelayBox.app` to `/Applications`, then clear the Gatekeeper quarantine attribute before first launch:
   ```bash
-  xattr -cr /Applications/relay-box.app
+  xattr -cr /Applications/RelayBox.app
   ```
 - **Windows (`.exe`)**: If Microsoft Defender SmartScreen displays a prompt, click **More info** -> **Run anyway**.
 - **Linux (`.deb` / `.AppImage`)**: Install `.deb` with `sudo apt install ./relay-box_*.deb`, or make the AppImage executable:

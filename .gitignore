@@ -51,6 +51,7 @@ data/.runtime/
 ios/Frameworks/Libbox.xcframework/
 ios/Config/LocalSigning.xcconfig
 ios/build/
+xcuserdata/
 *.xcuserdata/
 *.ipa
 *.dSYM.zip

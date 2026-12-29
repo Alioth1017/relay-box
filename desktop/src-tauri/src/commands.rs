@@ -866,14 +866,14 @@ pub async fn open_console_window(
         let url = Url::parse(&url_str).map_err(|e| e.to_string())?;
         (
             "console-local".to_string(),
-            "relay-box Console (Local)".to_string(),
+            "RelayBox Console (Local)".to_string(),
             url,
         )
     } else {
         let node = state.find_node(node_id).await?;
         let url = validate_remote_url(&node.url).map_err(|e| e.to_string())?;
         let label = format!("console-remote-{}", sanitize_window_label(&node.id));
-        let title = format!("relay-box Console — {}", node.name);
+        let title = format!("RelayBox Console — {}", node.name);
         (label, title, url)
     };
 

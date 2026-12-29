@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "relay-box",
+  "productName": "RelayBox",
   "version": "3.0.0",
   "identifier": "io.github.alioth1017.relay-box",
   "build": {
@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "relay-box Desktop",
+        "title": "RelayBox Desktop",
         "width": 1040,
         "height": 680,
         "minWidth": 840,

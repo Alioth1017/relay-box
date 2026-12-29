@@ -229,6 +229,28 @@ jobs:
           }
           trap cleanup EXIT
 
+          trim_secret() {
+            local v="${1:-}"
+            v="${v//$'\r'/}"
+            v="${v//$'\n'/}"
+            v="${v#"${v%%[![:space:]]*}"}"
+            v="${v%"${v##*[![:space:]]}"}"
+            printf '%s' "${v}"
+          }
+
+          APPLE_SIGNING_IDENTITY="$(trim_secret "${APPLE_SIGNING_IDENTITY:-}")"
+          if [[ "${APPLE_SIGNING_IDENTITY}" == \"*\" && "${#APPLE_SIGNING_IDENTITY}" -ge 2 ]]; then
+            APPLE_SIGNING_IDENTITY="${APPLE_SIGNING_IDENTITY#\"}"
+            APPLE_SIGNING_IDENTITY="${APPLE_SIGNING_IDENTITY%\"}"
+            APPLE_SIGNING_IDENTITY="$(trim_secret "${APPLE_SIGNING_IDENTITY}")"
+          elif [[ "${APPLE_SIGNING_IDENTITY}" == \'*\' && "${#APPLE_SIGNING_IDENTITY}" -ge 2 ]]; then
+            APPLE_SIGNING_IDENTITY="${APPLE_SIGNING_IDENTITY#\'}"
+            APPLE_SIGNING_IDENTITY="${APPLE_SIGNING_IDENTITY%\'}"
+            APPLE_SIGNING_IDENTITY="$(trim_secret "${APPLE_SIGNING_IDENTITY}")"
+          fi
+          APPLE_ID="$(trim_secret "${APPLE_ID:-}")"
+          APPLE_TEAM_ID="$(trim_secret "${APPLE_TEAM_ID:-}")"
+
           if [ -z "${APPLE_CERTIFICATE:-}" ]; then
             unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
           fi
@@ -265,12 +287,23 @@ jobs:
             # shellcheck disable=SC2046
             security list-keychains -d user -s "${MACOS_KEYCHAIN_PATH}" $(security list-keychains -d user | tr -d '"')
             unset KEYCHAIN_PW
-            if ! security find-identity -v -p codesigning "${MACOS_KEYCHAIN_PATH}" | grep -Fq "${APPLE_SIGNING_IDENTITY}"; then
-              echo "ERROR: signing identity '${APPLE_SIGNING_IDENTITY}' not found in ephemeral keychain" >&2
-              security find-identity -v -p codesigning "${MACOS_KEYCHAIN_PATH}" >&2 || true
-              exit 1
+            IDENTITIES_OUT="$(security find-identity -v -p codesigning "${MACOS_KEYCHAIN_PATH}")"
+            IDENTITY_LINES="$(printf '%s\n' "${IDENTITIES_OUT}" | grep -E '^[[:space:]]*[0-9]+\)[[:space:]]+[0-9A-Fa-f]{40}[[:space:]]+"' || true)"
+            if printf '%s\n' "${IDENTITY_LINES}" | grep -Fq -- "${APPLE_SIGNING_IDENTITY}"; then
+              MACOS_SIGN_IDENTITY="${APPLE_SIGNING_IDENTITY}"
+            else
+              MATCHED_LINES="$(printf '%s\n' "${IDENTITY_LINES}" | grep -Fi -- "${APPLE_SIGNING_IDENTITY}" || true)"
+              MATCH_COUNT="$(printf '%s\n' "${MATCHED_LINES}" | awk 'NF { c++ } END { print c + 0 }')"
+              MATCHED_SHA1="$(printf '%s\n' "${MATCHED_LINES}" | awk '{ print $2 }' | head -n 1)"
+              if [ "${MATCH_COUNT}" -eq 1 ] && [[ "${MATCHED_SHA1}" =~ ^[0-9A-Fa-f]{40}$ ]]; then
+                echo "Resolved signing identity via case-insensitive match (${MATCHED_SHA1})"
+                MACOS_SIGN_IDENTITY="${MATCHED_SHA1}"
+              else
+                echo "ERROR: signing identity '${APPLE_SIGNING_IDENTITY}' not found in ephemeral keychain" >&2
+                printf '%s\n' "${IDENTITIES_OUT}" >&2
+                exit 1
+              fi
             fi
-            MACOS_SIGN_IDENTITY="${APPLE_SIGNING_IDENTITY}"
             echo "macOS Developer ID signing enabled"
           elif [ "${RUNNER_OS:-}" = "macOS" ]; then
             echo "macOS Developer ID secrets incomplete; falling back to ad-hoc signing"
@@ -374,7 +407,7 @@ jobs:
                   -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID \
                   cargo tauri build "${ARGS[@]}" --bundles "${BUNDLES}"
               )
-              APP_PATH="desktop/target/${TARGET}/release/bundle/macos/relay-box.app"
+              APP_PATH="desktop/target/${TARGET}/release/bundle/macos/RelayBox.app"
               SIGN_IDENTITY="${MACOS_SIGN_IDENTITY}" \
               KEYCHAIN_PATH="${MACOS_KEYCHAIN_PATH}" \
               APPLE_ID="${APPLE_ID:-}" \

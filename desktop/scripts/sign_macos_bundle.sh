@@ -245,7 +245,7 @@ cmd_package_app() {
 
   # Notarize and staple .app
   if [ "${notarize_enabled}" -eq 1 ]; then
-    local app_zip="${work_dir}/relay-box.app.zip"
+    local app_zip="${work_dir}/$(basename "${app_path}").zip"
     ditto -c -k --keepParent "${app_path}" "${app_zip}"
     notarize_and_wait "${app_zip}" "${work_dir}/notary-app.json"
     xcrun stapler staple "${app_path}"
@@ -270,7 +270,7 @@ cmd_package_app() {
   local dmg_ok=0
   while [ "${attempt}" -le 3 ]; do
     rm -f "${out_dmg}"
-    if hdiutil create -volname "relay-box" -srcfolder "${dmg_stage}" -ov -format UDZO "${out_dmg}"; then
+    if hdiutil create -volname "RelayBox" -srcfolder "${dmg_stage}" -ov -format UDZO "${out_dmg}"; then
       dmg_ok=1
       break
     fi
