@@ -163,7 +163,7 @@ def build_release_notes(
         "",
         "### Desktop Client & Checksums",
         "- Windows/macOS/Linux installers and `SHA256SUMS.txt` are on the GitHub Release page.",
-        "- Unsigned first run: macOS `xattr -cr /Applications/relay-box.app`; Windows SmartScreen **More info -> Run anyway**.",
+        "- Unsigned first run: macOS `xattr -cr /Applications/RelayBox.app`; Windows SmartScreen **More info -> Run anyway**.",
     ]
     if prev_tag:
         compare_url = f"https://github.com/{repo_slug}/compare/{prev_tag}...{tag}"

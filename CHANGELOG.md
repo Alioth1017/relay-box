@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v3.1.0] - 2026-12-30
+
 ### Added
 - **Native iOS / iPadOS Client (`ios/`, `RelayBoxMobile.xcodeproj`)**: Integrated the SwiftUI + `Libbox.xcframework` (`sing-box v1.14.11`) client into the monorepo as `RelayBox` (`GPL-3.0-or-later` scoped under `ios/LICENSE`; root server and `desktop/` remain MIT) with `ios/Config/Version.xcconfig` as the single version source of truth, opaque AppIcons, `ITSAppUsesNonExemptEncryption = false`, and 12 automated readiness/security gates (`ios/scripts/verify-release-readiness.sh`).
 - **AnyTLS & Hysteria2 Port Hopping (`mport`) Parity (`ios/RelayBoxApp/Shared/`)**: Added full `AnyTLS` support (`anytls://` URI parsing/export, sing-box JSON, Clash YAML, outbound builder, and editor UI), fixed Hysteria2 `mport` silent drop when `server_port` is omitted in `sing-box 1.14` JSON, added HTTPS `.srs` `rule_set` extraction, `relaybox://` (`import`/`add`/`pair`) confirmation-gated deep links, `relaybox` UA/portal/export integration on the server, and cross-language Python-to-`LibboxCheckConfig` contract tests (`ios/scripts/generate-contract-fixtures.py`).
@@ -259,7 +261,8 @@ Major UX and subscription overhaul with isolated multi-subscription exports, opt
 - Embedded Python Web Admin UI, Setup Mode recovery, `relay-cli`, and local file denylist / `ADMIN_PORT` collision guards.
 - Multi-arch Docker image publishing (`linux/amd64`, `linux/arm64` on GHCR), GitHub Actions CI, and cross-platform bare-metal deployment (`systemd` / `launchd`).
 
-[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v3.0.0...HEAD
+[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v3.1.0...HEAD
+[v3.1.0]: https://github.com/Alioth1017/relay-box/compare/v3.0.0...v3.1.0
 [v3.0.0]: https://github.com/Alioth1017/relay-box/compare/v2.2.0...v3.0.0
 [v2.2.0]: https://github.com/Alioth1017/relay-box/compare/v2.1.0...v2.2.0
 [v2.1.0]: https://github.com/Alioth1017/relay-box/compare/v2.0.0...v2.1.0
