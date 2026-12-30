@@ -793,50 +793,153 @@ function formatBytes(bytes) {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+const RELEASE_CACHE_KEY = 'rb_latest_release_v1';
+const RELEASE_CACHE_TTL_MS = 10 * 60 * 1000;
+const ALLOWED_DL_PREFIX = 'https://github.com/Alioth1017/relay-box/releases/download/';
+const RELEASE_SUFFIXES = [
+  'darwin-aarch64.dmg',
+  'darwin-x86_64.dmg',
+  'windows-x86_64_setup.exe',
+  'linux-x86_64.deb',
+  'linux-x86_64.AppImage',
+  'SHA256SUMS.txt',
+];
+
+function parseSemver(tag) {
+  const m = String(tag || '').trim().match(/^v?(\d+)\.(\d+)\.(\d+)/);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+function compareSemver(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  if (!pa || !pb) return 0;
+  for (let i = 0; i < 3; i += 1) {
+    if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
+  }
+  return 0;
+}
+
+function applyReleaseManifest(manifest) {
+  if (!manifest || typeof manifest !== 'object') return false;
+  const tag = typeof manifest.tag === 'string' ? manifest.tag.trim() : '';
+  if (!parseSemver(tag)) return false;
+
+  const pill = document.getElementById('dl-version-pill');
+  if (pill) pill.textContent = tag;
+
+  const allLink = document.getElementById('dl-all-releases-link');
+  if (allLink) allLink.title = tag;
+
+  const assets = manifest.assets && typeof manifest.assets === 'object' ? manifest.assets : {};
+  document.querySelectorAll('[data-release-asset]').forEach((el) => {
+    const suffix = el.getAttribute('data-release-asset');
+    if (!suffix) return;
+    const entry = assets[suffix];
+    if (!entry || typeof entry !== 'object') return;
+    const url = typeof entry.url === 'string' ? entry.url : '';
+    if (url.startsWith(ALLOWED_DL_PREFIX)) {
+      el.setAttribute('href', url);
+    }
+    const sizeEl = document.querySelector(`[data-asset-size="${suffix}"]`);
+    if (sizeEl && entry.size > 0) {
+      sizeEl.textContent = formatBytes(entry.size);
+    }
+  });
+  return true;
+}
+
+function normalizeGithubApiRelease(data) {
+  const tag = typeof data?.tag_name === 'string' ? data.tag_name.trim() : '';
+  if (!parseSemver(tag)) return null;
+  const rawAssets = Array.isArray(data?.assets) ? data.assets : [];
+  const assets = {};
+  for (const item of rawAssets) {
+    if (!item || typeof item.name !== 'string' || typeof item.browser_download_url !== 'string') continue;
+    if (!item.browser_download_url.startsWith(ALLOWED_DL_PREFIX)) continue;
+    const suffix = RELEASE_SUFFIXES.find((s) => item.name.endsWith(s));
+    if (!suffix || assets[suffix]) continue;
+    const size = Number(item.size);
+    assets[suffix] = {
+      name: item.name,
+      url: item.browser_download_url,
+      size: Number.isFinite(size) && size >= 0 ? size : 0,
+    };
+  }
+  return { tag, assets };
+}
+
+function readCachedApiRelease() {
+  try {
+    const raw = sessionStorage.getItem(RELEASE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed.ts !== 'number' || !parsed.manifest) return null;
+    if (Date.now() - parsed.ts > RELEASE_CACHE_TTL_MS) return null;
+    return parsed.manifest;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedApiRelease(manifest) {
+  try {
+    sessionStorage.setItem(RELEASE_CACHE_KEY, JSON.stringify({ ts: Date.now(), manifest }));
+  } catch {}
+}
+
+async function fetchJsonWithTimeout(url, options, timeoutMs) {
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(url, { ...options, signal: ctrl?.signal });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function hydrateLatestRelease() {
   const pill = document.getElementById('dl-version-pill');
   const footerMeta = document.querySelector('.footer-meta');
   const fallbackMatch = footerMeta?.textContent?.match(/v[0-9]+\.[0-9]+\.[0-9]+/);
-  if (pill && fallbackMatch) {
-    pill.textContent = fallbackMatch[0];
+  const footerTag = fallbackMatch ? fallbackMatch[0] : '';
+  if (pill && footerTag) {
+    pill.textContent = footerTag;
   }
 
-  const allowedPrefix = 'https://github.com/Alioth1017/relay-box/releases/download/';
-  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), 6000) : null;
-  try {
-    const res = await fetch('https://api.github.com/repos/Alioth1017/relay-box/releases/latest', {
-      headers: { Accept: 'application/vnd.github+json' },
-      signal: ctrl?.signal,
-    });
-    if (!res.ok) return;
-    const data = await res.json();
-    if (pill && typeof data?.tag_name === 'string' && /^v?[0-9]+\.[0-9]+\.[0-9]+/.test(data.tag_name)) {
-      pill.textContent = data.tag_name;
+  // Tier 1: Same-origin manifest generated during Pages deploy (0 GitHub API calls).
+  let appliedTag = '';
+  const staticManifest = await fetchJsonWithTimeout('./latest-release.json', { cache: 'no-cache' }, 4000);
+  if (staticManifest && applyReleaseManifest(staticManifest)) {
+    appliedTag = staticManifest.tag;
+  }
+
+  // Tier 2: Only hit GitHub REST API if static manifest is missing or older than footer version.
+  const needsApiCheck = !appliedTag || (footerTag && compareSemver(footerTag, appliedTag) > 0);
+  if (!needsApiCheck) return;
+
+  const cached = readCachedApiRelease();
+  if (cached && (!appliedTag || compareSemver(cached.tag, appliedTag) > 0)) {
+    applyReleaseManifest(cached);
+    return;
+  }
+
+  const apiData = await fetchJsonWithTimeout(
+    'https://api.github.com/repos/Alioth1017/relay-box/releases/latest',
+    { headers: { Accept: 'application/vnd.github+json' } },
+    6000
+  );
+  const apiManifest = normalizeGithubApiRelease(apiData);
+  if (apiManifest) {
+    writeCachedApiRelease(apiManifest);
+    if (!appliedTag || compareSemver(apiManifest.tag, appliedTag) > 0) {
+      applyReleaseManifest(apiManifest);
     }
-    const allLink = document.getElementById('dl-all-releases-link');
-    if (allLink && typeof data?.tag_name === 'string' && data.tag_name) {
-      allLink.title = data.tag_name;
-    }
-    const assets = Array.isArray(data?.assets) ? data.assets : [];
-    document.querySelectorAll('[data-release-asset]').forEach((el) => {
-      const suffix = el.getAttribute('data-release-asset');
-      if (!suffix) return;
-      const match = assets.find((a) => typeof a?.name === 'string' && a.name.endsWith(suffix));
-      if (!match) return;
-      const url = typeof match.browser_download_url === 'string' ? match.browser_download_url : '';
-      if (url.startsWith(allowedPrefix)) {
-        el.setAttribute('href', url);
-      }
-      const sizeEl = document.querySelector(`[data-asset-size="${suffix}"]`);
-      if (sizeEl) {
-        sizeEl.textContent = formatBytes(match.size);
-      }
-    });
-  } catch {
-    // Keep safe static /releases/latest fallback silently
-  } finally {
-    if (timer) clearTimeout(timer);
   }
 }
 

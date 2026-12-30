@@ -47,6 +47,9 @@ data/*
 data/baremetal.env
 data/.runtime/
 
+# Generated Pages manifest
+docs/latest-release.json
+
 # iOS client build artifacts & local signing
 ios/Frameworks/Libbox.xcframework/
 ios/Config/LocalSigning.xcconfig

@@ -6,6 +6,12 @@ on:
     paths:
       - "docs/**"
       - ".github/workflows/pages.yml"
+      - "scripts/generate_pages_release_manifest.py"
+  release:
+    types: [published, edited]
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -19,6 +25,7 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -26,6 +33,17 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event_name == 'push' && github.sha || 'main' }}
+
+      - name: Generate latest release manifest for Pages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 scripts/generate_pages_release_manifest.py \
+            --repo "${{ github.repository }}" \
+            --output docs/latest-release.json \
+            --allow-missing
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
