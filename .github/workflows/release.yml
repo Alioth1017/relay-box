@@ -440,7 +440,7 @@ jobs:
             else
               if [ "${SIGNING_ENABLED}" -eq 1 ]; then
                 TMP_UPDATER_CFG="desktop/src-tauri/.tauri.updater.conf.json"
-                printf '{"bundle":{"createUpdaterArtifacts":true}}\n' > "${TMP_UPDATER_CFG}"
+                "${PY}" -c 'import json, os, sys; from pathlib import Path; Path(sys.argv[1]).write_text(json.dumps({"bundle": {"createUpdaterArtifacts": True}, "plugins": {"updater": {"pubkey": os.environ["RELAY_UPDATER_PUBKEY"].strip()}}}) + "\n", encoding="utf-8")' "${TMP_UPDATER_CFG}"
                 ARGS+=(--config ".tauri.updater.conf.json")
               fi
               ARGS+=(--bundles "${BUNDLES}")
