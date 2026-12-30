@@ -567,6 +567,10 @@ body {
 }
 
 .hero-cta-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.75rem;
   margin-block-start: 1.4rem;
 }
 
@@ -574,6 +578,7 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 0.5rem;
   padding: 0.8rem 1.85rem;
   font-size: var(--text-body);
   font-weight: 600;
@@ -589,6 +594,28 @@ body {
   transform: translateY(-1px);
   filter: brightness(1.06);
   box-shadow: 0 14px 32px color-mix(in oklab, var(--accent) 34%, transparent);
+}
+
+.cta-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.8rem 1.55rem;
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--ink);
+  background-color: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  text-decoration: none;
+  transition: transform 180ms var(--ease-out), background-color 180ms var(--ease-out), border-color 180ms var(--ease-out), color 180ms var(--ease-out);
+}
+
+.cta-secondary:hover {
+  transform: translateY(-1px);
+  background-color: var(--surface-2);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 /* ===========================
@@ -762,6 +789,211 @@ body {
   max-inline-size: 65ch;
   font-size: var(--text-body);
   color: var(--muted);
+}
+
+/* ===========================
+   App Download Cards (subgrid-aligned)
+   =========================== */
+.dl-meta-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.625rem 0.9rem;
+  margin-block-start: 1.25rem;
+}
+
+.dl-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.25rem 0.65rem;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink);
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+
+.dl-meta-link {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 0.22em;
+  transition: color 160ms var(--ease-out);
+}
+
+.dl-meta-link:hover {
+  color: var(--accent-hover);
+}
+
+.dl-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(245px, 1fr));
+  gap: 1.125rem;
+  margin-block-start: 1.75rem;
+}
+
+.dl-card {
+  grid-row: span 3;
+  display: grid;
+  /* Same-cascade fallback before subgrid */
+  grid-template-rows: auto 1fr auto;
+  grid-template-rows: subgrid;
+  gap: 0.9rem;
+  min-inline-size: 0;
+  padding: 1.25rem;
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-block-start: 2px solid color-mix(in oklab, var(--accent) 32%, var(--border));
+  border-radius: var(--radius);
+  transition: border-color 180ms var(--ease-out), box-shadow 180ms var(--ease-out);
+}
+
+.dl-card:hover {
+  border-color: var(--border-strong);
+  border-block-start-color: var(--accent);
+}
+
+.dl-card.is-recommended {
+  border-color: color-mix(in oklab, var(--accent) 48%, var(--border));
+  border-block-start: 2px solid var(--accent);
+  box-shadow: 0 12px 32px color-mix(in oklab, var(--accent) 12%, transparent);
+}
+
+.dl-card-head {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  min-inline-size: 0;
+}
+
+.dl-os-icon {
+  flex: none;
+  color: var(--accent);
+  display: block;
+}
+
+.dl-card-title-wrap {
+  min-inline-size: 0;
+  display: grid;
+  gap: 0.1rem;
+}
+
+.dl-card-title-wrap h3 {
+  margin: 0;
+  font-size: 1.0625rem;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--ink);
+}
+
+.dl-card-sub {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.dl-rec-badge {
+  margin-inline-start: auto;
+  flex: none;
+  padding: 0.18rem 0.5rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--accent);
+  background-color: color-mix(in oklab, var(--accent) 12%, transparent);
+  border: 1px solid color-mix(in oklab, var(--accent) 34%, transparent);
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.dl-card-desc {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.dl-card-actions {
+  display: grid;
+  gap: 0.55rem;
+  align-content: end;
+}
+
+.dl-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-block-size: 2.5rem;
+  padding: 0.55rem 0.85rem;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: 1.25;
+  text-decoration: none;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  transition: background-color 160ms var(--ease-out), border-color 160ms var(--ease-out), color 160ms var(--ease-out), transform 140ms var(--ease-out);
+}
+
+.dl-btn:hover {
+  transform: translateY(-1px);
+}
+
+.dl-btn-primary {
+  color: var(--accent-ink);
+  background-color: var(--accent);
+  border-color: var(--accent);
+}
+
+.dl-btn-primary:hover {
+  background-color: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.dl-btn-secondary {
+  color: var(--ink);
+  background-color: color-mix(in oklab, var(--surface-2) 48%, var(--surface));
+  border-color: var(--border);
+}
+
+.dl-btn-secondary:hover {
+  background-color: var(--surface-2);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.dl-size {
+  flex: none;
+  font-size: 0.75rem;
+  font-weight: 500;
+  opacity: 0.84;
+  white-space: nowrap;
+}
+
+.dl-size:empty {
+  display: none;
+}
+
+.dl-footnote {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem 0.75rem;
+  margin: 1.35rem 0 0;
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+
+.dl-inline-link {
+  color: var(--accent);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.22em;
+  white-space: nowrap;
+}
+
+.dl-inline-link:hover {
+  color: var(--accent-hover);
 }
 
 /* Capabilities Editorial Grid (hairline separated, zero card boxes) */
@@ -1335,14 +1567,18 @@ body {
 
 /* Forced Colors Mode support */
 @media (forced-colors: active) {
-  .cta-primary {
+  .cta-primary,
+  .cta-secondary,
+  .dl-btn,
+  .dl-rec-badge {
     border: 2px solid ButtonText;
   }
 
   .topology-stage,
   .panel-frame,
   .table-wrapper,
-  .site-menu {
+  .site-menu,
+  .dl-card {
     border-color: CanvasText;
   }
 

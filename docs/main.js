@@ -19,6 +19,7 @@ const I18N = {
     'skip_link': '跳转到主要内容',
     'nav.aria': '主导航',
     'nav.menu': '菜单',
+    'nav.download': '下载',
     'nav.topology': '架构',
     'nav.capabilities': '特性',
     'nav.console': '控制台',
@@ -30,6 +31,24 @@ const I18N = {
     'hero.title': '一个网关，掌控多地区中转与联邦',
     'hero.subtitle': '基于 sing-box 的自建中转网关与 Tauri v2 桌面客户端：三平台特权 TUN、5 类公网协议、6 格式订阅与 SPKI 锁定远程控制。',
     'hero.cta': '快速部署',
+    'hero.cta_download': '下载客户端',
+    'dl.title': '下载 RelayBox 客户端',
+    'dl.desc': '基于 sing-box v1.14.11 的 macOS、Windows、Linux 与 iOS 原生客户端，支持本地代理、特权 TUN、多订阅管理与 SPKI 证书锁定远程纳管。',
+    'dl.all_releases': '全部版本',
+    'dl.recommended': '当前系统',
+    'dl.macos_desc': '支持菜单栏托盘驻留、utun LaunchDaemon 特权助手、多订阅管理与深浅色主题同步。',
+    'dl.macos_arm': 'macOS Apple Silicon (.dmg)',
+    'dl.macos_intel': 'macOS Intel (.dmg)',
+    'dl.win_desc': 'NSIS 安装包，支持系统代理崩溃自动还原、Wintun 三层 TUN 助手服务与系统凭据管理器。',
+    'dl.win_x64': 'Windows x64 (.exe)',
+    'dl.linux_desc': '提供 Debian 安装包与便携 AppImage，内置 systemd CAP_NET_ADMIN 助手与钥匙串支持。',
+    'dl.linux_deb': 'Linux Debian/Ubuntu (.deb)',
+    'dl.linux_appimage': 'Linux 便携版 (.AppImage)',
+    'dl.ios_desc': '基于 Network Extension 本机运行，支持 AnyTLS、Hysteria2 mport、.srs 规则集与 SPKI 锁定远程管理。',
+    'dl.ios_support': 'iOS 支持与常见问题',
+    'dl.ios_guide': 'TestFlight 与构建指南',
+    'dl.footnote': '安装前建议通过 SHA256SUMS.txt 校验安装包完整性。未签名构建首次运行：macOS 请清除隔离属性，Windows SmartScreen 选择「更多信息 → 仍要运行」。',
+    'dl.verify_link': '查看校验与首次启动命令',
     'topo.tablist_aria': '中转流量路径',
     'topo.tab_public': '公网多协议入站',
     'topo.tab_lan': '局域网与 TUN 网关',
@@ -191,6 +210,7 @@ const I18N = {
     'ports.r4_note': '仅限可信局域网内设备使用，支持账密认证',
     'footer.readme_zh': '中文文档',
     'footer.readme_en': 'English Docs',
+    'footer.ios_support': 'iOS 支持',
   },
   en: {
     'meta.title': 'relay-box: Multi-region sing-box relay & cross-platform desktop client',
@@ -198,6 +218,7 @@ const I18N = {
     'skip_link': 'Skip to main content',
     'nav.aria': 'Primary navigation',
     'nav.menu': 'Menu',
+    'nav.download': 'Download',
     'nav.topology': 'Topology',
     'nav.capabilities': 'Features',
     'nav.console': 'Console',
@@ -209,6 +230,24 @@ const I18N = {
     'hero.title': 'One gateway for every region, protocol, and peer',
     'hero.subtitle': 'Self-hosted sing-box relay gateway and Tauri v2 desktop client with 3-OS TUN, 5 public protocols, 6-format subscriptions, and SPKI-pinned remote control.',
     'hero.cta': 'Quick deploy',
+    'hero.cta_download': 'Download App',
+    'dl.title': 'Download RelayBox App',
+    'dl.desc': 'Native clients for macOS, Windows, Linux, and iOS powered by sing-box v1.14.11 — local proxy, privileged TUN, multi-subscription manager, and SPKI-pinned remote control.',
+    'dl.all_releases': 'All releases',
+    'dl.recommended': 'Your OS',
+    'dl.macos_desc': 'Menu bar tray lifecycle, utun LaunchDaemon helper, multi-subscription manager, and native dark/light theme.',
+    'dl.macos_arm': 'macOS Apple Silicon (.dmg)',
+    'dl.macos_intel': 'macOS Intel (.dmg)',
+    'dl.win_desc': 'NSIS installer with automatic system proxy recovery, Wintun L3 TUN helper service, and OS Credential Manager support.',
+    'dl.win_x64': 'Windows x64 (.exe)',
+    'dl.linux_desc': 'Available as Debian package or portable AppImage with systemd CAP_NET_ADMIN helper and Secret Service Keychain.',
+    'dl.linux_deb': 'Linux Debian/Ubuntu (.deb)',
+    'dl.linux_appimage': 'Linux Portable (.AppImage)',
+    'dl.ios_desc': 'On-device Network Extension with AnyTLS, Hysteria2 mport, .srs rule sets, and SPKI-pinned remote server companion.',
+    'dl.ios_support': 'iOS Support & FAQ',
+    'dl.ios_guide': 'TestFlight & Build Guide',
+    'dl.footnote': 'Verify downloads with SHA256SUMS.txt before installing. On unsigned first launch, clear Gatekeeper quarantine on macOS or choose "More info → Run anyway" in Windows SmartScreen.',
+    'dl.verify_link': 'View checksum & first-run commands',
     'topo.tablist_aria': 'Relay traffic paths',
     'topo.tab_public': 'Public Multi-Protocol',
     'topo.tab_lan': 'LAN & Linux TUN',
@@ -370,6 +409,7 @@ const I18N = {
     'ports.r4_note': 'Trusted LAN clients only with username/password auth',
     'footer.readme_zh': '中文文档',
     'footer.readme_en': 'English Docs',
+    'footer.ios_support': 'iOS Support',
   },
 };
 
@@ -732,6 +772,87 @@ function initCopyButtons() {
   }
 }
 
+function detectVisitorPlatform() {
+  const hint = String(
+    navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || ''
+  ).toLowerCase();
+  const ua = String(navigator.userAgent || '').toLowerCase();
+  if (/iphone|ipad|ipod/.test(ua) || (hint.includes('mac') && navigator.maxTouchPoints > 1)) {
+    return 'ios';
+  }
+  if (hint.includes('mac') || ua.includes('macintosh')) return 'macos';
+  if (hint.includes('win') || ua.includes('windows')) return 'windows';
+  if ((hint.includes('linux') || ua.includes('linux')) && !ua.includes('android')) return 'linux';
+  return null;
+}
+
+function formatBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+async function hydrateLatestRelease() {
+  const pill = document.getElementById('dl-version-pill');
+  const footerMeta = document.querySelector('.footer-meta');
+  const fallbackMatch = footerMeta?.textContent?.match(/v[0-9]+\.[0-9]+\.[0-9]+/);
+  if (pill && fallbackMatch) {
+    pill.textContent = fallbackMatch[0];
+  }
+
+  const allowedPrefix = 'https://github.com/Alioth1017/relay-box/releases/download/';
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 6000) : null;
+  try {
+    const res = await fetch('https://api.github.com/repos/Alioth1017/relay-box/releases/latest', {
+      headers: { Accept: 'application/vnd.github+json' },
+      signal: ctrl?.signal,
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (pill && typeof data?.tag_name === 'string' && /^v?[0-9]+\.[0-9]+\.[0-9]+/.test(data.tag_name)) {
+      pill.textContent = data.tag_name;
+    }
+    const allLink = document.getElementById('dl-all-releases-link');
+    if (allLink && typeof data?.tag_name === 'string' && data.tag_name) {
+      allLink.title = data.tag_name;
+    }
+    const assets = Array.isArray(data?.assets) ? data.assets : [];
+    document.querySelectorAll('[data-release-asset]').forEach((el) => {
+      const suffix = el.getAttribute('data-release-asset');
+      if (!suffix) return;
+      const match = assets.find((a) => typeof a?.name === 'string' && a.name.endsWith(suffix));
+      if (!match) return;
+      const url = typeof match.browser_download_url === 'string' ? match.browser_download_url : '';
+      if (url.startsWith(allowedPrefix)) {
+        el.setAttribute('href', url);
+      }
+      const sizeEl = document.querySelector(`[data-asset-size="${suffix}"]`);
+      if (sizeEl) {
+        sizeEl.textContent = formatBytes(match.size);
+      }
+    });
+  } catch {
+    // Keep safe static /releases/latest fallback silently
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function initDownloads() {
+  const os = detectVisitorPlatform();
+  if (os) {
+    const card = document.querySelector(`.dl-card[data-platform="${os}"]`);
+    if (card) {
+      card.classList.add('is-recommended');
+      const badge = card.querySelector('.dl-rec-badge');
+      if (badge) badge.hidden = false;
+    }
+  }
+  hydrateLatestRelease();
+}
+
 document.querySelectorAll('.lang-btn').forEach((btn) => {
   btn.addEventListener('click', () => applyLanguage(btn.dataset.lang));
 });
@@ -741,4 +862,5 @@ initTopologyTabs();
 initTabGroups();
 initCopyButtons();
 applyLanguage(currentLang);
+initDownloads();
 initHeader();
