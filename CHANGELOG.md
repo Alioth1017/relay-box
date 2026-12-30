@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v3.2.1] - 2026-12-30
+
+### Added
+- **Signed Cross-Platform Auto-Updater (`desktop/scripts/sign_macos_bundle.sh`, `desktop/src-tauri/build.rs`, `.github/workflows/release.yml`)**: Enabled Ed25519-signed Tauri v2 updater builds with embedded `RELAY_UPDATER_PUBKEY`, macOS signed/notarized `.app.tar.gz` + `.sig` archives (`COPYFILE_DISABLE=1`), and `--require-signed` enforcement in `latest.json` across macOS (`arm64`/`x64`), Windows (`x64`), and Linux (`x64`).
+- **GitHub Pages Cross-Platform Download Hub (`docs/`, `scripts/generate_pages_release_manifest.py`, `.github/workflows/pages.yml`)**: Added a 4-platform download section (`macOS`, `Windows`, `Linux`, `iOS`) with OS auto-highlighting and a 3-tier rate-limit-free release manifest (`latest-release.json`) automatically refreshed on Pages deploys and Release completion.
+
+### Fixed
+- **Release Artifact Collection (`.github/workflows/release.yml`)**: Fixed `copy_first()` to iterate across all glob candidates instead of checking only the first argument.
+
 ## [v3.2.0] - 2026-12-30
 
 ### Added
@@ -275,7 +284,8 @@ Major UX and subscription overhaul with isolated multi-subscription exports, opt
 - Embedded Python Web Admin UI, Setup Mode recovery, `relay-cli`, and local file denylist / `ADMIN_PORT` collision guards.
 - Multi-arch Docker image publishing (`linux/amd64`, `linux/arm64` on GHCR), GitHub Actions CI, and cross-platform bare-metal deployment (`systemd` / `launchd`).
 
-[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v3.2.0...HEAD
+[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v3.2.1...HEAD
+[v3.2.1]: https://github.com/Alioth1017/relay-box/compare/v3.2.0...v3.2.1
 [v3.2.0]: https://github.com/Alioth1017/relay-box/compare/v3.1.0...v3.2.0
 [v3.1.0]: https://github.com/Alioth1017/relay-box/compare/v3.0.0...v3.1.0
 [v3.0.0]: https://github.com/Alioth1017/relay-box/compare/v2.2.0...v3.0.0
