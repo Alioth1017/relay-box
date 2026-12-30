@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v3.2.0] - 2026-12-30
+
+### Added
+- **Desktop Multi-Subscription Manager (`desktop/src-tauri/src/supervisor.rs`, `commands.rs`, `desktop/ui/`)**: Added full local multi-subscription CRUD (`local_list_subscriptions`, `local_add_subscription`, `local_save_subscription_item`, `local_delete_subscription`) with automatic unique tag slugging, collision-free `lan_port` allocation, optional node regex filtering, enable/disable switches (enforcing at least one active subscription), and two-step delete confirmation.
+- **Browse-First Region & Node UX with 2-Column Grid (`desktop/ui/desktop.mjs`, `desktop.css`, `index.html`)**: Redesigned the Local Core layout with a compact inline-telemetry hero bar, 3-column equal-height quick controls, and a full-width Region & Node card; separated region browsing (`viewingRegion`) from live outbound switching so clicking a region pill previews and probes its nodes without interrupting active traffic (double-click pill, click a node, or click "Use region" to switch).
+- **System Tray Lifecycle & Startup Preferences (`desktop/src-tauri/src/tray.rs`, `lib.rs`, `config.rs`)**: Added close-to-tray macOS Dock hide/restore (`ActivationPolicy::Accessory`/`Regular`), bilingual tray menus with nested per-region node submenus, quick actions (`Sync Subscription`, `Copy Proxy Env Command`), `auto_connect`, `start_minimized` (`--minimized` autostart), and persisted routing mode / active region / system proxy restoration.
+- **Optimistic Desktop UI & Outdated Helper Detection (`desktop/ui/desktop.mjs`, `desktop/src-tauri/src/commands.rs`)**: Added race-free optimistic updates (`mutationEpoch` / `inflightMutations`) with atomic rollback across connect, routing mode, region/node switches, system proxy, and TUN controls; added automatic `helper_outdated` detection (length, SHA-256, and macOS quarantine check) with a 1-click "Update Helper" button.
+- **Desktop-to-Console Theme & Language Sync (`app/admin_server.py`, `app/web/js/core.mjs`, `app/web/app.js`, `app/web/app.css`)**: Passed allowlisted `theme` and `lang` parameters through `/api/desktop/exchange` plus live `window.__relayApplyDesktopPrefs` updates and aligned full-console sidebar styling with the Desktop shell.
+
+### Fixed
+- **Privileged TUN Helper `EPERM` on macOS (`desktop/helper/src/runner.rs`, `desktop/src-tauri/src/commands.rs`)**: Fixed `sing-box check` privilege dropping by executing `setgroups` → `setgid` → `setuid` inside a single `pre_exec` closure while still root (replacing `Command::uid`/`gid`), added a trusted Unix `PATH` for `sing-box run`, and stripped `com.apple.quarantine` during macOS helper installation.
+- **Single-Active Node Highlighting & Candidate Delays (`desktop/src-tauri/src/commands.rs`, `supervisor.rs`, `desktop/ui/`)**: Resolved the single live active outbound per region from Clash `active_now` instead of highlighting every node in the `top_n` pool, stopped copying group delay onto non-active nodes, removed jitter-causing numeric `ms` labels from region pills (moved to tooltips with static active dots), clamped `top_n` to `1..=5`, and fixed duplicate `#node-list` DOM IDs.
+- **Core Restart & Log Rotation Reliability (`app/supervisor.py`, `app/routes/settings.py`, `desktop/src-tauri/src/core_manager.rs`)**: Added `RELAY_SKIP_INITIAL_CORE_START`, `skip_reload` settings updates with rollback on failed TUN toggle, `restart_singbox_if_active()` so stopped cores remain stopped, 15s TUN capability caching, and 5 MB `relay.log` rotation.
+
 ## [v3.1.0] - 2026-12-30
 
 ### Added
@@ -261,7 +275,8 @@ Major UX and subscription overhaul with isolated multi-subscription exports, opt
 - Embedded Python Web Admin UI, Setup Mode recovery, `relay-cli`, and local file denylist / `ADMIN_PORT` collision guards.
 - Multi-arch Docker image publishing (`linux/amd64`, `linux/arm64` on GHCR), GitHub Actions CI, and cross-platform bare-metal deployment (`systemd` / `launchd`).
 
-[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v3.1.0...HEAD
+[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v3.2.0...HEAD
+[v3.2.0]: https://github.com/Alioth1017/relay-box/compare/v3.1.0...v3.2.0
 [v3.1.0]: https://github.com/Alioth1017/relay-box/compare/v3.0.0...v3.1.0
 [v3.0.0]: https://github.com/Alioth1017/relay-box/compare/v2.2.0...v3.0.0
 [v2.2.0]: https://github.com/Alioth1017/relay-box/compare/v2.1.0...v2.2.0
