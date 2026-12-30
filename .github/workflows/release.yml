@@ -324,10 +324,14 @@ jobs:
           copy_first() {
             local dest_name="$1"
             shift
-            if [ "$#" -gt 0 ] && [ -f "$1" ]; then
-              cp "$1" "dist-release/${dest_name}"
-              echo "Collected: dist-release/${dest_name} (from $1)"
-            fi
+            local src
+            for src in "$@"; do
+              if [ -f "${src}" ]; then
+                cp "${src}" "dist-release/${dest_name}"
+                echo "Collected: dist-release/${dest_name} (from ${src})"
+                return 0
+              fi
+            done
           }
 
           rm -rf dist-release
@@ -408,6 +412,10 @@ jobs:
                   cargo tauri build "${ARGS[@]}" --bundles "${BUNDLES}"
               )
               APP_PATH="desktop/target/${TARGET}/release/bundle/macos/RelayBox.app"
+              UPDATER_TAR=""
+              if [ "${SIGNING_ENABLED}" -eq 1 ]; then
+                UPDATER_TAR="dist-release/relay-box_${VERSION}_${ARCH_LABEL}.app.tar.gz"
+              fi
               SIGN_IDENTITY="${MACOS_SIGN_IDENTITY}" \
               KEYCHAIN_PATH="${MACOS_KEYCHAIN_PATH}" \
               APPLE_ID="${APPLE_ID:-}" \
@@ -417,7 +425,18 @@ jobs:
                   "${APP_PATH}" \
                   "desktop/src-tauri/Entitlements.plist" \
                   "${SB_SHA}" \
-                  "dist-release/relay-box_${VERSION}_${ARCH_LABEL}.dmg"
+                  "dist-release/relay-box_${VERSION}_${ARCH_LABEL}.dmg" \
+                  "${UPDATER_TAR}"
+              if [ "${SIGNING_ENABLED}" -eq 1 ]; then
+                test -f "${UPDATER_TAR}"
+                if cargo tauri signer sign --help 2>&1 | grep -q -- '--app-version'; then
+                  cargo tauri signer sign --app-version "${VERSION}" "${UPDATER_TAR}"
+                else
+                  cargo tauri signer sign "${UPDATER_TAR}"
+                fi
+                test -s "${UPDATER_TAR}.sig"
+                echo "Signed macOS updater archive: ${UPDATER_TAR}.sig"
+              fi
             else
               if [ "${SIGNING_ENABLED}" -eq 1 ]; then
                 TMP_UPDATER_CFG="desktop/src-tauri/.tauri.updater.conf.json"
@@ -530,14 +549,20 @@ jobs:
       - name: Generate updater manifest (latest.json)
         env:
           GITHUB_REPOSITORY: ${{ github.repository }}
+          RELAY_UPDATER_PUBKEY: ${{ secrets.RELAY_UPDATER_PUBKEY }}
         run: |
           set -euo pipefail
+          EXTRA_ARGS=()
+          if [ -n "${RELAY_UPDATER_PUBKEY:-}" ]; then
+            EXTRA_ARGS+=(--require-signed)
+          fi
           python3 desktop/scripts/generate_updater_manifest.py \
             --version "${REL_VER}" \
             --assets-dir release-assets \
             --repo "${GITHUB_REPOSITORY}" \
             --output release-assets/latest.json \
-            --notes-file /tmp/release_notes.md
+            --notes-file /tmp/release_notes.md \
+            "${EXTRA_ARGS[@]}"
           cat release-assets/latest.json
 
       - name: Generate SHA256SUMS.txt

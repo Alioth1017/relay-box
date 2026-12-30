@@ -259,7 +259,7 @@ cmd_package_app() {
   # Optional updater tarball
   if [ -n "${out_tar}" ]; then
     mkdir -p "$(dirname "${out_tar}")"
-    tar -czf "${out_tar}" -C "$(dirname "${app_path}")" "$(basename "${app_path}")"
+    COPYFILE_DISABLE=1 tar -czf "${out_tar}" -C "$(dirname "${app_path}")" "$(basename "${app_path}")"
     echo "Created updater archive: ${out_tar}"
   fi
 
