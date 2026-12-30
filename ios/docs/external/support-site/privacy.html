@@ -1,143 +1,93 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>RelayBox Privacy Policy</title>
-    <style>
-        :root {
-            --primary-color: #007AFF;
-            --background-color: #f5f5f7;
-            --card-background: #ffffff;
-            --text-color: #1d1d1f;
-            --secondary-text: #86868b;
-        }
-
-        body {
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-            background-color: var(--background-color);
-            color: var(--text-color);
-            line-height: 1.6;
-            margin: 0;
-            padding: 0;
-            -webkit-font-smoothing: antialiased;
-        }
-
-        .container {
-            max-width: 800px;
-            margin: 0 auto;
-            padding: 40px 20px;
-        }
-
-        header {
-            text-align: center;
-            margin-bottom: 40px;
-        }
-
-        h1 {
-            font-size: 32px;
-            font-weight: 700;
-            margin-bottom: 10px;
-        }
-
-        .last-updated {
-            color: var(--secondary-text);
-            font-size: 14px;
-        }
-
-        section {
-            background: var(--card-background);
-            border-radius: 18px;
-            padding: 40px;
-            margin-bottom: 30px;
-            box-shadow: 0 2px 8px rgba(0,0,0,0.04);
-        }
-
-        h2 {
-            font-size: 22px;
-            margin-top: 0;
-            margin-bottom: 16px;
-            color: var(--text-color);
-        }
-
-        p {
-            margin-bottom: 16px;
-            color: #333;
-        }
-
-        ul {
-            margin-bottom: 16px;
-            padding-left: 20px;
-        }
-
-        li {
-            margin-bottom: 8px;
-        }
-
-        footer {
-            text-align: center;
-            color: var(--secondary-text);
-            font-size: 13px;
-            margin-top: 40px;
-            padding-bottom: 40px;
-        }
-
-        a {
-            color: var(--primary-color);
-            text-decoration: none;
-        }
-
-        a:hover {
-            text-decoration: underline;
-        }
-    </style>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>RelayBox Privacy Policy</title>
+  <style>
+    :root {
+      --bg-light: #f3f9fa; --bg-dark: #041017;
+      --surface-light: #ffffff; --surface-dark: #0a1b25;
+      --surface-2-light: #e5f3f5; --surface-2-dark: #102735;
+      --ink-light: #071e26; --ink-dark: #edf8fa;
+      --muted-light: #395863; --muted-dark: #93b5c3;
+      --border-light: #c5dfe3; --border-dark: #1a3748;
+      --accent-light: #0b847a; --accent-dark: #2dd4bf;
+      --bg: var(--bg-light); --surface: var(--surface-light); --surface-2: var(--surface-2-light);
+      --ink: var(--ink-light); --muted: var(--muted-light); --border: var(--border-light); --accent: var(--accent-light);
+      color-scheme: light dark;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: var(--bg-dark); --surface: var(--surface-dark); --surface-2: var(--surface-2-dark);
+        --ink: var(--ink-dark); --muted: var(--muted-dark); --border: var(--border-dark); --accent: var(--accent-dark);
+      }
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; background: var(--bg); color: var(--ink); line-height: 1.65; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code { font-family: ui-monospace, Menlo, monospace; font-size: 0.9em; background: var(--surface-2); padding: 0.12em 0.4em; border-radius: 6px; }
+    .container { max-width: 820px; margin: 0 auto; padding: 48px 20px; }
+    header { text-align: center; margin-bottom: 36px; }
+    h1 { margin: 0 0 8px; font-size: 2rem; }
+    .last-updated { color: var(--muted); font-size: 0.92rem; }
+    section { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 28px 30px; margin-bottom: 20px; }
+    h2 { margin: 0 0 12px; font-size: 1.2rem; }
+    ul { margin: 8px 0 0; padding-left: 20px; }
+    li { margin-bottom: 8px; }
+    footer { text-align: center; color: var(--muted); font-size: 0.88rem; margin-top: 36px; }
+  </style>
 </head>
 <body>
-    <div class="container">
-        <header>
-            <h1>Privacy Policy</h1>
-            <div class="last-updated">Last updated: December 29, 2026</div>
-        </header>
+  <div class="container">
+    <header>
+      <h1>Privacy Policy</h1>
+      <div class="last-updated">Last updated: December 30, 2026</div>
+    </header>
 
-        <section>
-            <h2>Introduction</h2>
-            <p>RelayBox (hereinafter referred to as "we", "us", or "our") takes your privacy seriously. This Privacy Policy is intended to explain how we handle, or do not handle, your data when you use the RelayBox application (hereinafter referred to as "the App").</p>
-            <p><strong>In short: We do not collect, store, or share any of your personal data or network traffic data.</strong></p>
-        </section>
+    <section>
+      <h2>Overview</h2>
+      <p>RelayBox ("we", "us", or "the App") is an open-source, privacy-first proxy client for iPhone and iPad. We operate <strong>no backend servers, no analytics endpoints, no crash-reporting services, and no advertising SDKs</strong>. All routing and configuration processing takes place locally on your device.</p>
+    </section>
 
-        <section>
-            <h2>Data Collection and Usage</h2>
-            <p>The App is designed to provide you with secure network proxy services. To achieve this, we need to process your network traffic, but all data processing is <strong>performed locally on your device only</strong>.</p>
-            
-            <h3>1. Personal Information</h3>
-            <p>We <strong>do not collect</strong> any of your personally identifiable information (such as name, email, phone number, etc.).</p>
+    <section>
+      <h2>Data We Do Not Collect</h2>
+      <ul>
+        <li><strong>No Personal Information:</strong> We do not collect names, email addresses, phone numbers, account IDs, or device identifiers.</li>
+        <li><strong>No Network Traffic Logs:</strong> Traffic routed through <code>RelayBoxPacketTunnel</code> stays strictly in device memory and is forwarded directly to your configured server.</li>
+        <li><strong>No Tracking:</strong> <code>NSPrivacyTracking</code> is set to <code>false</code>, with zero third-party tracking domains or ad SDKs.</li>
+      </ul>
+    </section>
 
-            <h3>2. Network Traffic Data</h3>
-            <p>To provide VPN and proxy services, the App needs to intercept and forward your network requests locally. This data <strong>flows only within your device's memory</strong> and is never uploaded to our servers or any third-party servers.</p>
-            
-            <h3>3. Server Configuration and Subscriptions</h3>
-            <p>The server configurations, subscription links, and rule lists you add are stored locally on your device inside the App Group container. Sensitive credentials (such as server passwords and WARP private keys) are isolated in the iOS Keychain using <code>ThisDeviceOnly</code> protection and are never synchronized to iCloud. Only non-sensitive rules and preferences may optionally sync via your iCloud account. We do not have access to your configuration information.</p>
-        </section>
+    <section>
+      <h2>Local Storage &amp; Security</h2>
+      <ul>
+        <li><strong>Profiles &amp; Rules:</strong> Stored locally inside the App Group container protected by the iOS sandbox.</li>
+        <li><strong>Keychain Isolation:</strong> Server credentials, WARP private keys, and remote <code>relay-box</code> gateway admin passwords are stored exclusively in the iOS Keychain using <code>ThisDeviceOnly</code> protection and are never synced to iCloud or logged.</li>
+        <li><strong>Remote Gateway Companion:</strong> Connections to your self-hosted <code>relay-box</code> server use HTTPS, ephemeral zero-cookie sessions, disabled redirects, and optional constant-time ASN.1 DER <strong>SPKI SHA-256</strong> certificate pinning.</li>
+      </ul>
+    </section>
 
-        <section>
-            <h2>Data Security</h2>
-            <p>Since we do not collect any data, there is no risk of server-side data leakage from us. Local configuration metadata is protected by the iOS sandbox and file protection, while credentials are isolated in the device-only Keychain.</p>
-        </section>
+    <section>
+      <h2>Permissions</h2>
+      <ul>
+        <li><strong>VPN Configuration:</strong> Required solely to run the local <code>sing-box</code> packet tunnel when you connect.</li>
+        <li><strong>Camera (Optional):</strong> Used strictly on-device for scanning configuration QR codes.</li>
+        <li><strong>Local Network (Optional):</strong> Used solely for optional LAN proxy sharing and local gateway connectivity checks.</li>
+      </ul>
+    </section>
 
-        <section>
-            <h2>Third-Party Services</h2>
-            <p>The App does not contain any third-party analytics tools (such as Google Analytics, Fabric, etc.) or advertising SDKs.</p>
-        </section>
+    <section>
+      <h2>Contact</h2>
+      <p>Questions about this Privacy Policy may be submitted via <a href="https://github.com/Alioth1017/relay-box/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a>.</p>
+    </section>
 
-        <section>
-            <h2>Contact Us</h2>
-            <p>If you have any questions about this Privacy Policy, please contact us via <a href="https://github.com/Alioth1017/relaybox-ios/issues">GitHub Issues</a>.</p>
-        </section>
-
-        <footer>
-            <p>&copy; 2026 RelayBox. All rights reserved.</p>
-            <p><a href="index.html">Back to Support</a></p>
-        </footer>
-    </div>
+    <footer>
+      <p><a href="index.html">Support Center</a> | <a href="terms.html">Terms of Service</a> | <a href="https://github.com/Alioth1017/relay-box">GitHub</a></p>
+      <p>&copy; 2026 RelayBox. GPL-3.0-or-later (<code>ios/</code>).</p>
+    </footer>
+  </div>
 </body>
 </html>

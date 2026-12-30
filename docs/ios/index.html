@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en" data-active-lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>RelayBox iOS — Support Center</title>
+  <link rel="stylesheet" href="ios-pages.css">
+  <link rel="icon" type="image/svg+xml" href="../assets/icon.svg">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="index.html">
+        <img src="../assets/icon.svg" alt="RelayBox icon" width="30" height="30">
+        <span>RelayBox iOS</span>
+      </a>
+      <div class="nav-group">
+        <nav class="nav-links" aria-label="Legal and support navigation">
+          <a href="index.html" aria-current="page"><span data-lang="en">Support</span><span data-lang="zh">支持</span></a>
+          <a href="privacy.html"><span data-lang="en">Privacy</span><span data-lang="zh">隐私政策</span></a>
+          <a href="terms.html"><span data-lang="en">Terms</span><span data-lang="zh">服务条款</span></a>
+          <a href="../index.html"><span data-lang="en">Homepage</span><span data-lang="zh">项目主页</span></a>
+        </nav>
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" data-set-lang="en" aria-pressed="true">EN</button>
+          <button type="button" data-set-lang="zh" aria-pressed="false">中文</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="hero">
+      <div class="hero-icon">
+        <img src="../assets/icon.svg" alt="RelayBox" width="80" height="80">
+      </div>
+      <h1><span data-lang="en">RelayBox Support Center</span><span data-lang="zh">RelayBox 支持中心</span></h1>
+      <p>
+        <span data-lang="en">Help, FAQs, and issue reporting for RelayBox on iPhone and iPad — a privacy-first sing-box proxy client and self-hosted relay-box gateway companion.</span>
+        <span data-lang="zh">RelayBox（iPhone / iPad）使用帮助、常见问题与问题反馈。隐私优先的 sing-box 代理客户端，并支持安全管理自建 relay-box 网关。</span>
+      </p>
+      <div class="meta-pill">v3.1.0 · sing-box v1.14.11 · iOS 18+ / iPadOS 18+</div>
+    </div>
+
+    <section class="card">
+      <h2><span data-lang="en">Contact &amp; Bug Reports</span><span data-lang="zh">联系与问题反馈</span></h2>
+      <p>
+        <span data-lang="en">RelayBox is open-source software. For bug reports, feature requests, or questions about pairing your self-hosted relay-box server, please open an issue on GitHub. Do not include passwords, private keys, or live subscription tokens in public issues.</span>
+        <span data-lang="zh">RelayBox 为开源软件。如遇问题、功能建议或自建 relay-box 节点配对疑问，请前往 GitHub Issues 提交反馈。请勿在公开 Issue 中粘贴密码、私钥或真实订阅链接。</span>
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="https://github.com/Alioth1017/relay-box/issues" target="_blank" rel="noopener noreferrer">
+          <span data-lang="en">Open GitHub Issue</span><span data-lang="zh">前往 GitHub Issues</span>
+        </a>
+        <a class="btn btn-secondary" href="https://github.com/Alioth1017/relay-box" target="_blank" rel="noopener noreferrer">
+          <span data-lang="en">Source Repository</span><span data-lang="zh">源代码仓库</span>
+        </a>
+      </div>
+    </section>
+
+    <section class="card accordion" aria-labelledby="faq-heading">
+      <h2 id="faq-heading"><span data-lang="en">Frequently Asked Questions</span><span data-lang="zh">常见问题（FAQ）</span></h2>
+
+      <details open>
+        <summary><span data-lang="en">How do I import subscriptions or server nodes?</span><span data-lang="zh">如何导入订阅链接或节点？</span></summary>
+        <div class="faq-body">
+          <div data-lang="en">
+            <p>Tap the <strong>+</strong> button on the Home screen and choose <strong>Scan QR Code</strong>, <strong>Import from Clipboard</strong>, or <strong>Add Subscription</strong>. RelayBox supports 11 protocols (including VLESS Reality, VMess, Trojan, Shadowsocks, Hysteria2 with <code>mport</code> port hopping, AnyTLS, TUIC v5, WireGuard, SOCKS5, and HTTP/HTTPS).</p>
+            <p>You can also import sing-box JSON (with <code>sub_custom_rules</code> and HTTPS <code>.srs</code> rule sets), Clash/Mihomo YAML, Surge <code>.conf</code>, Base64 feeds, or tap a confirmation-gated <code>relaybox://</code> link from your relay-box Web Console.</p>
+          </div>
+          <div data-lang="zh">
+            <p>在首页点击右上角 <strong>+</strong>，选择<strong>扫描二维码</strong>、<strong>从剪贴板导入</strong>或<strong>添加订阅</strong>。支持 11 种协议（含 VLESS Reality、VMess、Trojan、Shadowsocks、支持 <code>mport</code> 端口跳跃的 Hysteria2、AnyTLS、TUIC v5、WireGuard、SOCKS5 及 HTTP/HTTPS）。</p>
+            <p>同时兼容 sing-box JSON（支持 <code>sub_custom_rules</code> 与 HTTPS <code>.srs</code> 规则集）、Clash/Mihomo YAML、Surge <code>.conf</code>、Base64 订阅，以及从 relay-box 控制台唤起的 <code>relaybox://</code> 安全确认深链。</p>
+          </div>
+        </div>
+      </details>
+
+      <details>
+        <summary><span data-lang="en">How do I pair a self-hosted relay-box remote gateway?</span><span data-lang="zh">如何配对并管理自建的 relay-box 远程网关？</span></summary>
+        <div class="faq-body">
+          <div data-lang="en">
+            <p>Open <strong>More &rarr; Remote Nodes</strong> (or the sidebar on iPad), tap <strong>+</strong>, and enter your server's HTTPS URL. RelayBox computes the server's ASN.1 DER <strong>SPKI SHA-256</strong> fingerprint so you can pin it with constant-time verification — matching the desktop client and OpenSSL byte-for-byte.</p>
+            <p>After signing in (with optional 2FA TOTP), you can view server status, certificate expiry, and traffic quota, trigger remote <code>Sync</code> or 7-step <code>Doctor</code> diagnostics, pull your subscription directly into the local VPN, or open the full Web Console inside <code>SFSafariViewController</code>.</p>
+          </div>
+          <div data-lang="zh">
+            <p>进入<strong>更多 → 远程节点</strong>（iPad 可在侧边栏直接打开），点击 <strong>+</strong> 并填入自建服务端的 HTTPS 地址。RelayBox 会计算服务端证书的 ASN.1 DER <strong>SPKI SHA-256</strong> 指纹，支持与桌面端和 OpenSSL 字节一致的恒定时间公钥锁定。</p>
+            <p>登录（支持 2FA TOTP）后可查看运行状态、证书有效期与流量配额，一键执行远程 <code>Sync</code> 与 7 项 <code>Doctor</code> 诊断、拉取订阅到本地 VPN，或通过 <code>SFSafariViewController</code> 打开完整控制台。</p>
+          </div>
+        </div>
+      </details>
+
+      <details>
+        <summary><span data-lang="en">Why does iOS ask to add a VPN configuration on first connect?</span><span data-lang="zh">首次连接时为什么会弹出“添加 VPN 配置”？</span></summary>
+        <div class="faq-body">
+          <div data-lang="en">
+            <p>RelayBox runs an on-device Apple <code>NEPacketTunnelProvider</code> Network Extension powered by <code>sing-box v1.14.11</code>. iOS requires explicit user consent and Face ID / passcode verification before enabling a local packet tunnel. All traffic is processed strictly on your device.</p>
+          </div>
+          <div data-lang="zh">
+            <p>RelayBox 基于 Apple <code>NEPacketTunnelProvider</code> 网络扩展在设备本地运行 <code>sing-box v1.14.11</code>。iOS 安全机制要求用户在首次启用隧道前手动点击“允许”并通过 Face ID 或密码验证。全部流量仅在本机处理。</p>
+          </div>
+        </div>
+      </details>
+
+      <details>
+        <summary><span data-lang="en">What if a connection fails or times out?</span><span data-lang="zh">连接失败或延迟超时怎么办？</span></summary>
+        <div class="faq-body">
+          <div data-lang="en">
+            <p>First verify your device has internet access. Next, run a latency test on the <strong>Proxies</strong> tab to confirm your configured server is reachable. Check the port, password, TLS/Reality SNI, or Hysteria2 <code>mport</code> range, and open <strong>Monitor</strong> to inspect redacted connection logs.</p>
+          </div>
+          <div data-lang="zh">
+            <p>请先确认设备本身网络畅通，然后在<strong>节点</strong>页执行延迟测试确认目标服务器可达；若全部超时，请核对端口、密码、TLS/Reality SNI 或 Hysteria2 <code>mport</code> 范围，并在<strong>监控</strong>页查看脱敏后的实时日志。</p>
+          </div>
+        </div>
+      </details>
+
+      <details>
+        <summary><span data-lang="en">Does RelayBox provide VPN servers or proxy subscriptions?</span><span data-lang="zh">RelayBox 是否内置或提供 VPN 节点？</span></summary>
+        <div class="faq-body">
+          <div data-lang="en">
+            <p><strong>No.</strong> RelayBox is strictly a client-side utility ("bring your own server"). You must configure your own self-hosted server or legitimate third-party profile.</p>
+          </div>
+          <div data-lang="zh">
+            <p><strong>不提供。</strong>RelayBox 仅为纯客户端工具（BYOS），不内置、不出售、也不分发任何代理节点或 VPN 服务。用户需自行配置合法的自建服务器或第三方订阅。</p>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <section class="card">
+      <h2><span data-lang="en">Key Highlights</span><span data-lang="zh">核心特性</span></h2>
+      <div class="badge-row">
+        <span class="badge">sing-box v1.14.11</span>
+        <span class="badge">AnyTLS &amp; Hy2 mport</span>
+        <span class="badge">SPKI SHA-256 Pinning</span>
+        <span class="badge">ThisDeviceOnly Keychain</span>
+        <span class="badge">Zero Analytics &amp; Ads</span>
+        <span class="badge">7 Languages</span>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <div class="footer-links">
+        <a href="privacy.html"><span data-lang="en">Privacy Policy</span><span data-lang="zh">隐私政策</span></a>
+        <a href="terms.html"><span data-lang="en">Terms of Service</span><span data-lang="zh">服务条款</span></a>
+        <a href="https://github.com/Alioth1017/relay-box" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="../index.html"><span data-lang="en">relay-box Homepage</span><span data-lang="zh">relay-box 主页</span></a>
+      </div>
+      <p>&copy; 2026 RelayBox · GPL-3.0-or-later (<code>ios/</code>)</p>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      var html = document.documentElement;
+      var btns = document.querySelectorAll("[data-set-lang]");
+      function apply(lang) {
+        var next = lang === "zh" ? "zh" : "en";
+        html.setAttribute("data-active-lang", next);
+        html.setAttribute("lang", next === "zh" ? "zh-Hans" : "en");
+        btns.forEach(function (b) {
+          b.setAttribute("aria-pressed", String(b.getAttribute("data-set-lang") === next));
+        });
+        try { localStorage.setItem("rb-ios-docs-lang", next); } catch (e) {}
+      }
+      var params = new URLSearchParams(window.location.search);
+      var qLang = params.get("lang");
+      var saved = null;
+      try { saved = localStorage.getItem("rb-ios-docs-lang"); } catch (e) {}
+      apply(qLang === "zh" || (!qLang && saved === "zh") ? "zh" : "en");
+      btns.forEach(function (b) {
+        b.addEventListener("click", function () { apply(b.getAttribute("data-set-lang")); });
+      });
+    })();
+  </script>
+</body>
+</html>
