@@ -1230,10 +1230,22 @@ def make_admin_handler(state: AdminState):
                 f"desktop@{self._effective_client_ip()}",
                 "Web Admin desktop exchange sign-in",
             )
+            location = "/"
+            params: list[str] = []
+            raw_theme = str((qs.get("theme") or [""])[0]).strip().lower()
+            if raw_theme in {"auto", "light", "dark"}:
+                params.append(f"theme={raw_theme}")
+            raw_lang = str((qs.get("lang") or [""])[0]).strip()
+            if raw_lang:
+                norm_lang = "zh-CN" if raw_lang.lower().startswith("zh") else ("en" if raw_lang.lower() == "en" else "")
+                if norm_lang:
+                    params.append(f"lang={norm_lang}")
+            if params:
+                location = "/?" + "&".join(params)
             self.send_response(303)
             self._security_headers()
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Location", "/")
+            self.send_header("Location", location)
             self.send_header("Set-Cookie", self._build_desktop_session_cookie(cookie_val))
             self.send_header("Content-Length", "0")
             self.end_headers()

@@ -51,13 +51,13 @@
   --danger: var(--danger-light);
   --dot-grid: rgba(11, 132, 122, 0.09);
   --bg-wash: linear-gradient(180deg, #f0fbfa 0%, #e8f5fb 50%, #eefaf4 100%);
-  --aurora-1: color-mix(in srgb, var(--accent) 38%, transparent);
-  --aurora-2: color-mix(in srgb, var(--accent-2) 30%, transparent);
-  --aurora-3: color-mix(in srgb, var(--accent-3) 28%, transparent);
-  --sidebar-base: color-mix(in srgb, var(--accent) 7%, var(--surface));
-  --sidebar-glow-1: color-mix(in srgb, var(--accent) 28%, transparent);
-  --sidebar-glow-2: color-mix(in srgb, var(--accent-2) 24%, transparent);
-  --sidebar-glow-3: color-mix(in srgb, var(--accent-3) 22%, transparent);
+  --aurora-1: color-mix(in srgb, var(--accent) 26%, transparent);
+  --aurora-2: color-mix(in srgb, var(--accent-2) 22%, transparent);
+  --aurora-3: color-mix(in srgb, var(--accent-3) 20%, transparent);
+  --sidebar-base: color-mix(in srgb, var(--surface) 84%, var(--bg));
+  --sidebar-glow-1: color-mix(in srgb, var(--accent) 8%, transparent);
+  --sidebar-glow-2: color-mix(in srgb, var(--accent-2) 6%, transparent);
+  --sidebar-glow-3: color-mix(in srgb, var(--accent-3) 6%, transparent);
   --app-canvas: linear-gradient(180deg, color-mix(in srgb, var(--bg) 42%, var(--surface)) 0%, var(--surface) 46%);
 
   /* Strict 2-family typography */
@@ -99,13 +99,13 @@
     --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
     --shadow-lg: 0 24px 52px rgba(0, 0, 0, 0.5);
     --bg-wash: linear-gradient(180deg, #07131a 0%, #081a24 50%, #07191c 100%);
-    --aurora-1: color-mix(in srgb, var(--accent) 22%, transparent);
-    --aurora-2: color-mix(in srgb, var(--accent-2) 20%, transparent);
-    --aurora-3: color-mix(in srgb, var(--accent-3) 18%, transparent);
-    --sidebar-base: color-mix(in srgb, var(--accent) 4%, var(--surface));
-    --sidebar-glow-1: color-mix(in srgb, var(--accent) 20%, transparent);
-    --sidebar-glow-2: color-mix(in srgb, var(--accent-2) 18%, transparent);
-    --sidebar-glow-3: color-mix(in srgb, var(--accent-3) 16%, transparent);
+    --aurora-1: color-mix(in srgb, var(--accent) 18%, transparent);
+    --aurora-2: color-mix(in srgb, var(--accent-2) 16%, transparent);
+    --aurora-3: color-mix(in srgb, var(--accent-3) 14%, transparent);
+    --sidebar-base: color-mix(in srgb, var(--surface) 88%, #040b10);
+    --sidebar-glow-1: color-mix(in srgb, var(--accent) 6%, transparent);
+    --sidebar-glow-2: color-mix(in srgb, var(--accent-2) 5%, transparent);
+    --sidebar-glow-3: color-mix(in srgb, var(--accent-3) 4%, transparent);
   }
 }
 
@@ -129,13 +129,13 @@
   --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
   --shadow-lg: 0 24px 52px rgba(0, 0, 0, 0.5);
   --bg-wash: linear-gradient(180deg, #07131a 0%, #081a24 50%, #07191c 100%);
-  --aurora-1: color-mix(in srgb, var(--accent) 22%, transparent);
-  --aurora-2: color-mix(in srgb, var(--accent-2) 20%, transparent);
-  --aurora-3: color-mix(in srgb, var(--accent-3) 18%, transparent);
-  --sidebar-base: color-mix(in srgb, var(--accent) 4%, var(--surface));
-  --sidebar-glow-1: color-mix(in srgb, var(--accent) 20%, transparent);
-  --sidebar-glow-2: color-mix(in srgb, var(--accent-2) 18%, transparent);
-  --sidebar-glow-3: color-mix(in srgb, var(--accent-3) 16%, transparent);
+  --aurora-1: color-mix(in srgb, var(--accent) 18%, transparent);
+  --aurora-2: color-mix(in srgb, var(--accent-2) 16%, transparent);
+  --aurora-3: color-mix(in srgb, var(--accent-3) 14%, transparent);
+  --sidebar-base: color-mix(in srgb, var(--surface) 88%, #040b10);
+  --sidebar-glow-1: color-mix(in srgb, var(--accent) 6%, transparent);
+  --sidebar-glow-2: color-mix(in srgb, var(--accent-2) 5%, transparent);
+  --sidebar-glow-3: color-mix(in srgb, var(--accent-3) 4%, transparent);
 }
 
 :root[data-theme="light"] {
@@ -446,7 +446,7 @@ p { margin: 0.25rem 0 0; }
     radial-gradient(130% 50% at 112% 52%, var(--sidebar-glow-2), transparent 72%),
     radial-gradient(130% 54% at 18% 94%, var(--sidebar-glow-3), transparent 72%),
     var(--sidebar-base);
-  border-right: 1px solid color-mix(in srgb, var(--accent-2) 26%, var(--border));
+  border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   padding: 1.15rem 0.9rem;

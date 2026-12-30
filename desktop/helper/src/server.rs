@@ -141,6 +141,43 @@ pub async fn run_server(
     }
 }
 
+#[cfg(target_os = "macos")]
+fn lookup_macos_staff_gid() -> Option<u32> {
+    // SAFETY: static NUL-terminated ASCII string passed to getgrnam.
+    unsafe {
+        let gr = libc::getgrnam(c"staff".as_ptr());
+        if gr.is_null() {
+            None
+        } else {
+            Some((*gr).gr_gid)
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn set_macos_staff_group_if_root(path: &Path) -> Result<(), String> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } != 0 {
+        return Ok(());
+    }
+    let gid = lookup_macos_staff_gid()
+        .ok_or_else(|| "cannot locate 'staff' group for macOS helper socket".to_string())?;
+    let c_path = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| format!("path contains NUL byte: {}", path.display()))?;
+    // SAFETY: `c_path` is a valid NUL-terminated path created above.
+    if unsafe { libc::chown(c_path.as_ptr(), 0, gid) } != 0 {
+        return Err(format!(
+            "failed to chown {}: {}",
+            path.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 fn prepare_unix_socket_path(socket_path: &Path) -> Result<(), String> {
     use std::fs;
@@ -151,6 +188,8 @@ fn prepare_unix_socket_path(socket_path: &Path) -> Result<(), String> {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("failed to create socket dir {}: {e}", parent.display()))?;
             let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o755));
+            #[cfg(target_os = "macos")]
+            set_macos_staff_group_if_root(parent)?;
         }
     }
 
@@ -195,6 +234,8 @@ async fn run_unix_server(
     prepare_unix_socket_path(socket_path)?;
     let listener = UnixListener::bind(socket_path)
         .map_err(|e| format!("failed to bind unix socket {}: {e}", socket_path.display()))?;
+    #[cfg(target_os = "macos")]
+    set_macos_staff_group_if_root(socket_path)?;
     fs::set_permissions(socket_path, fs::Permissions::from_mode(0o660))
         .map_err(|e| format!("failed to chmod 0660 {}: {e}", socket_path.display()))?;
 
@@ -486,6 +527,12 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(socket_path.exists(), "unix socket should exist");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&socket_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o660, "unix socket must stay strictly 0660");
+        }
 
         // GetCapabilities
         let caps_resp = roundtrip(&socket_path, &HelperRequest::GetCapabilities).await;
@@ -653,5 +700,11 @@ mod tests {
                 .allowed_exe_prefixes
                 .contains(&PathBuf::from("/opt/relay-box")));
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_staff_group_lookup_succeeds() {
+        assert!(lookup_macos_staff_gid().is_some());
     }
 }

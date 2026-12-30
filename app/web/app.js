@@ -450,4 +450,19 @@ async function init() {
   }
 }
 
+window.__relayApplyDesktopPrefs = (prefs = {}) => {
+  if (!prefs || typeof prefs !== "object") return;
+  const rawTheme = String(prefs.theme || "").trim().toLowerCase();
+  if (rawTheme === "auto" || rawTheme === "light" || rawTheme === "dark") {
+    applyTheme(rawTheme);
+  }
+  const rawLang = String(prefs.lang || "").trim();
+  if (rawLang) {
+    const norm = rawLang.toLowerCase().startsWith("zh") ? "zh-CN" : (rawLang.toLowerCase() === "en" ? "en" : "");
+    if (norm && norm !== state.lang) {
+      applyLanguage(norm);
+    }
+  }
+};
+
 init();

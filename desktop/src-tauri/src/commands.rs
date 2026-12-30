@@ -1,11 +1,10 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use relay_box_ipc::TunCapabilities;
 use relay_box_sysproxy::{default_bypass_list, SysProxyGuard, SystemProxyConfig};
-use reqwest::redirect::Policy;
 use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
@@ -14,14 +13,14 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::config::{
-    normalize_lang, normalize_remote_url, normalize_theme, save_config, validate_node_name,
-    validate_remote_url, validate_spki_pin, validate_sub_url, DesktopConfig, DesktopPaths,
-    DesktopPrefs, RemoteNodeConfig,
+    normalize_lang, normalize_region_pref, normalize_remote_url, normalize_routing_mode,
+    normalize_theme, save_config, validate_node_name, validate_remote_url, validate_spki_pin,
+    validate_sub_url, DesktopConfig, DesktopPaths, DesktopPrefs, RemoteNodeConfig,
 };
 use crate::core_manager::CoreManager;
 use crate::keychain::SecretStore;
 use crate::remote::{probe_remote_cert, CertProbeResult, RemoteManager, RemoteNodeStatus};
-use crate::supervisor::{extract_session_cookie, SupervisorManager};
+use crate::supervisor::{validate_region_tag, LocalSubscriptionItem, SupervisorManager};
 use crate::updater::{check_for_updates, install_update, UpdaterCheckResult};
 
 pub struct AppState {
@@ -33,6 +32,10 @@ pub struct AppState {
     pub sysproxy: Arc<SysProxyGuard>,
     pub keychain: Arc<dyn SecretStore>,
     pub ui: Mutex<LocalUiState>,
+    pub staged_helper_bin: Option<PathBuf>,
+    pub staged_singbox_bin: Option<PathBuf>,
+    pub helper_outdated_cache: Mutex<Option<(tokio::time::Instant, bool)>>,
+    pub tray_lang_zh: AtomicBool,
     pub quitting: AtomicBool,
     pub shutdown_done: Mutex<bool>,
 }
@@ -44,6 +47,21 @@ pub struct LocalUiState {
     pub system_proxy_enabled: bool,
     pub tun_enabled: bool,
     pub last_error: String,
+}
+
+impl LocalUiState {
+    pub fn from_data_dir(data_dir: &Path) -> Self {
+        Self {
+            tun_enabled: read_persisted_tun_enabled(data_dir).unwrap_or(false),
+            ..Self::default()
+        }
+    }
+}
+
+pub(crate) fn read_persisted_tun_enabled(data_dir: &Path) -> Option<bool> {
+    let raw = std::fs::read_to_string(data_dir.join("settings.json")).ok()?;
+    let val: Value = serde_json::from_str(&raw).ok()?;
+    val.get("tun_enabled").and_then(Value::as_bool)
 }
 
 impl Default for LocalUiState {
@@ -59,10 +77,41 @@ impl Default for LocalUiState {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct NodeCandidateView {
+    pub remark: String,
+    pub protocol: String,
+    pub server: String,
+    pub server_port: Option<u16>,
+    pub status: String,
+    pub selected: bool,
+    pub pinned: bool,
+    pub candidate_tag: String,
+    pub delay_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct RegionView {
     pub tag: String,
     pub remark: String,
     pub delay_ms: Option<u64>,
+    pub protocol: String,
+    pub server: String,
+    pub server_port: Option<u16>,
+    pub active_node: String,
+    pub active_candidate: String,
+    pub selector_group: String,
+    pub selectable_count: usize,
+    pub total_nodes: usize,
+    pub top_n: u32,
+    pub nodes: Vec<NodeCandidateView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LocalSyncResult {
+    pub view: LocalStateView,
+    pub changed: bool,
+    pub regions_count: usize,
+    pub cache_fallback_tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -75,10 +124,15 @@ pub struct LocalStateView {
     pub lan_auto_port: u16,
     pub routing_mode: String,
     pub active_region: String,
+    pub resolved_region: String,
+    pub active_node_name: String,
+    pub active_node_protocol: String,
+    pub active_node_server: String,
     pub regions: Vec<RegionView>,
     pub system_proxy_enabled: bool,
     pub tun_enabled: bool,
     pub tun_capability: TunCapabilities,
+    pub helper_outdated: bool,
     pub up_bps: u64,
     pub down_bps: u64,
     pub active_conns: u64,
@@ -104,6 +158,7 @@ pub struct HelperStatusPayload {
     pub dev_tun_ok: bool,
     pub cap_net_admin_ok: bool,
     pub helper_installed: bool,
+    pub helper_outdated: bool,
     pub reason: String,
     pub socket_path: String,
     pub install_supported: bool,
@@ -130,9 +185,34 @@ impl AppState {
         let mut up_bps = 0u64;
         let mut down_bps = 0u64;
         let mut active_conns = 0u64;
+        let mut status_tun_enabled: Option<bool> = None;
+        let mut active_region = ui.active_region.clone();
+        let mut routing_mode = ui.routing_mode.clone();
 
         if sup_running && !setup_mode {
-            if let Ok(status_json) = self.supervisor.fetch_status().await {
+            let (status_res, tel_res, proxy_snapshot, live_mode, tun_capability) = tokio::join!(
+                self.supervisor.fetch_status(),
+                self.supervisor.fetch_telemetry(),
+                async {
+                    if core_status.running {
+                        self.supervisor.clash_fetch_proxy_snapshot().await
+                    } else {
+                        Default::default()
+                    }
+                },
+                async {
+                    if core_status.running {
+                        self.supervisor.clash_fetch_routing_mode().await
+                    } else {
+                        None
+                    }
+                },
+                self.core.query_tun_capabilities(),
+            );
+            let top_n_map = self.supervisor.read_region_top_n_map();
+
+            if let Ok(status_json) = status_res {
+                status_tun_enabled = status_json.get("tun_enabled").and_then(Value::as_bool);
                 if let Some(upstreams) = status_json.get("upstreams").and_then(Value::as_array) {
                     for u in upstreams {
                         let tag = u
@@ -148,15 +228,43 @@ impl AppState {
                             .and_then(Value::as_str)
                             .unwrap_or(&tag)
                             .to_string();
+                        let protocol = u
+                            .get("protocol")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let server = u
+                            .get("server")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let server_port = u
+                            .get("server_port")
+                            .and_then(Value::as_u64)
+                            .and_then(|p| u16::try_from(p).ok());
+                        let top_n = top_n_map
+                            .get(&tag.to_ascii_lowercase())
+                            .copied()
+                            .unwrap_or(1);
                         regions.push(RegionView {
                             tag,
                             remark,
                             delay_ms: None,
+                            protocol,
+                            server,
+                            server_port,
+                            active_node: String::new(),
+                            active_candidate: String::new(),
+                            selector_group: String::new(),
+                            selectable_count: 0,
+                            total_nodes: 0,
+                            top_n,
+                            nodes: Vec::new(),
                         });
                     }
                 }
             }
-            if let Ok(tel_json) = self.supervisor.fetch_telemetry().await {
+            if let Ok(tel_json) = tel_res {
                 up_bps = tel_json.get("up_bps").and_then(Value::as_u64).unwrap_or(0);
                 down_bps = tel_json
                     .get("down_bps")
@@ -167,14 +275,272 @@ impl AppState {
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
             }
-            if core_status.running && !regions.is_empty() {
-                let delays = self.supervisor.clash_fetch_region_delays().await;
-                for r in &mut regions {
-                    if let Some(d) = delays.iter().find(|d| d.tag == r.tag) {
-                        r.delay_ms = d.delay_ms;
+            if let Some(live_region) = proxy_snapshot
+                .active_now
+                .get("desktop-out")
+                .filter(|s| !s.is_empty())
+            {
+                active_region = live_region.clone();
+                if active_region != ui.active_region {
+                    self.ui.lock().await.active_region = active_region.clone();
+                }
+            }
+            if let Some(mode) = live_mode {
+                if mode != ui.routing_mode {
+                    self.ui.lock().await.routing_mode = mode.clone();
+                }
+                routing_mode = mode;
+            }
+
+            let fetch_count = regions.len().min(12);
+            let mut node_set = tokio::task::JoinSet::new();
+            for (idx, r) in regions.iter().take(fetch_count).enumerate() {
+                let sup = Arc::clone(&self.supervisor);
+                let tag = r.tag.clone();
+                node_set.spawn(async move { (idx, sup.fetch_region_nodes(&tag, false).await) });
+            }
+            let mut node_results: Vec<Option<Value>> = vec![None; fetch_count];
+            while let Some(joined) = node_set.join_next().await {
+                if let Ok((idx, Ok(val))) = joined {
+                    if idx < node_results.len() {
+                        node_results[idx] = Some(val);
                     }
                 }
             }
+
+            for (idx, r) in regions.iter_mut().take(fetch_count).enumerate() {
+                r.delay_ms = proxy_snapshot.delays.get(&r.tag).copied();
+                if let Some(ref nodes_json) = node_results[idx] {
+                    let failover = nodes_json.get("failover");
+                    let failover_active_cand = failover
+                        .and_then(|f| f.get("active_candidate"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let failover_active_remark = failover
+                        .and_then(|f| f.get("active_remark"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let failover_group = failover
+                        .and_then(|f| f.get("group"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let failover_delay = failover
+                        .and_then(|f| f.get("last_delay_ms"))
+                        .and_then(Value::as_u64)
+                        .filter(|d| *d > 0);
+
+                    let live_active_cand = proxy_snapshot
+                        .active_now
+                        .get(&format!("{}-hop", r.tag))
+                        .or_else(|| proxy_snapshot.active_now.get(&r.tag))
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| failover_active_cand.clone());
+
+                    if r.delay_ms.is_none() {
+                        r.delay_ms = failover_delay;
+                    }
+                    r.selector_group = failover_group;
+                    r.active_candidate = live_active_cand.clone();
+
+                    let mut raw_nodes: Vec<RawNodeCandidate> = Vec::new();
+                    let mut selectable_count = 0usize;
+                    if let Some(arr) = nodes_json.get("nodes").and_then(Value::as_array) {
+                        for item in arr {
+                            let status = item
+                                .get("status")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            if matches!(status.as_str(), "blocked" | "excluded_regex") {
+                                continue;
+                            }
+                            let remark = item
+                                .get("remark")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .trim()
+                                .to_string();
+                            if remark.is_empty() {
+                                continue;
+                            }
+                            let protocol = item
+                                .get("protocol")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let server = item
+                                .get("server")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let server_port = item
+                                .get("server_port")
+                                .and_then(Value::as_u64)
+                                .and_then(|p| u16::try_from(p).ok());
+                            let in_pool = item
+                                .get("selected")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            let pinned =
+                                item.get("pinned").and_then(Value::as_bool).unwrap_or(false);
+                            let candidate_tag = item
+                                .get("candidate_tag")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            if !candidate_tag.is_empty() {
+                                selectable_count += 1;
+                            }
+                            let delay_ms = item
+                                .get("delay_ms")
+                                .and_then(Value::as_u64)
+                                .filter(|d| *d > 0)
+                                .or_else(|| {
+                                    if !candidate_tag.is_empty() {
+                                        proxy_snapshot.delays.get(&candidate_tag).copied()
+                                    } else {
+                                        None
+                                    }
+                                });
+                            raw_nodes.push(RawNodeCandidate {
+                                view: NodeCandidateView {
+                                    remark,
+                                    protocol,
+                                    server,
+                                    server_port,
+                                    status,
+                                    selected: false,
+                                    pinned,
+                                    candidate_tag,
+                                    delay_ms,
+                                },
+                                in_pool,
+                            });
+                        }
+                    }
+
+                    let group_delay = proxy_snapshot.delays.get(&r.tag).copied();
+                    let mut parsed_nodes =
+                        apply_single_active_node(raw_nodes, &live_active_cand, group_delay);
+
+                    parsed_nodes.sort_by_key(|n| {
+                        let rank = if n.selected {
+                            0u8
+                        } else if !n.candidate_tag.is_empty() {
+                            1u8
+                        } else {
+                            2u8
+                        };
+                        (rank, n.candidate_tag.clone())
+                    });
+
+                    r.total_nodes = parsed_nodes.len();
+                    r.selectable_count = selectable_count;
+                    if let Some(sel_node) = parsed_nodes.iter().find(|n| n.selected) {
+                        r.active_node = sel_node.remark.clone();
+                    } else if !failover_active_remark.is_empty() {
+                        r.active_node = failover_active_remark;
+                    }
+                    r.nodes = parsed_nodes;
+                }
+            }
+
+            let resolved_region = if active_region == "direct" {
+                "direct".to_string()
+            } else if active_region == "auto" {
+                proxy_snapshot
+                    .active_now
+                    .get("auto")
+                    .cloned()
+                    .or_else(|| regions.first().map(|r| r.tag.clone()))
+                    .unwrap_or_default()
+            } else {
+                active_region.clone()
+            };
+
+            let (active_node_name, active_node_protocol, active_node_server) =
+                if resolved_region == "direct" {
+                    (String::new(), "direct".to_string(), String::new())
+                } else if let Some(reg) = regions.iter().find(|r| r.tag == resolved_region) {
+                    let sel = reg.nodes.iter().find(|n| n.selected);
+                    let name = if !reg.active_node.is_empty() {
+                        reg.active_node.clone()
+                    } else if let Some(n) = sel {
+                        n.remark.clone()
+                    } else {
+                        String::new()
+                    };
+                    let proto = sel
+                        .map(|n| n.protocol.clone())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| reg.protocol.clone());
+                    let host = sel
+                        .map(|n| (n.server.as_str(), n.server_port))
+                        .filter(|(s, _)| !s.is_empty())
+                        .unwrap_or((reg.server.as_str(), reg.server_port));
+                    let server_disp = if host.0.is_empty() {
+                        String::new()
+                    } else if let Some(p) = host.1 {
+                        format!("{}:{p}", host.0)
+                    } else {
+                        host.0.to_string()
+                    };
+                    (name, proto, server_disp)
+                } else {
+                    (String::new(), String::new(), String::new())
+                };
+
+            let last_error = if !ui.last_error.is_empty() {
+                ui.last_error
+            } else {
+                core_err
+            };
+
+            let effective_tun = if core_status.mode == "helper_tun" {
+                true
+            } else if let Some(backend_tun) = status_tun_enabled {
+                backend_tun
+            } else {
+                ui.tun_enabled
+            };
+            if effective_tun != ui.tun_enabled {
+                self.ui.lock().await.tun_enabled = effective_tun;
+            }
+
+            let helper_outdated = if tun_capability.helper_installed {
+                self.is_helper_outdated().await
+            } else {
+                false
+            };
+
+            return LocalStateView {
+                running: core_status.running,
+                setup_mode,
+                connected: core_status.running,
+                core_mode: core_status.mode.to_string(),
+                admin_port,
+                lan_auto_port,
+                routing_mode,
+                active_region,
+                resolved_region,
+                active_node_name,
+                active_node_protocol,
+                active_node_server,
+                regions,
+                system_proxy_enabled: ui.system_proxy_enabled && self.sysproxy.is_active(),
+                tun_enabled: effective_tun,
+                tun_capability,
+                helper_outdated,
+                up_bps,
+                down_bps,
+                active_conns,
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                last_error,
+            };
         }
 
         let last_error = if !ui.last_error.is_empty() {
@@ -183,7 +549,23 @@ impl AppState {
             core_err
         };
 
+        let effective_tun = if core_status.mode == "helper_tun" {
+            true
+        } else if let Some(backend_tun) = status_tun_enabled {
+            backend_tun
+        } else {
+            ui.tun_enabled
+        };
+        if effective_tun != ui.tun_enabled {
+            self.ui.lock().await.tun_enabled = effective_tun;
+        }
+
         let tun_capability = self.core.query_tun_capabilities().await;
+        let helper_outdated = if tun_capability.helper_installed {
+            self.is_helper_outdated().await
+        } else {
+            false
+        };
 
         LocalStateView {
             running: core_status.running,
@@ -193,11 +575,16 @@ impl AppState {
             admin_port,
             lan_auto_port,
             routing_mode: ui.routing_mode,
-            active_region: ui.active_region,
+            active_region,
+            resolved_region: String::new(),
+            active_node_name: String::new(),
+            active_node_protocol: String::new(),
+            active_node_server: String::new(),
             regions,
             system_proxy_enabled: ui.system_proxy_enabled && self.sysproxy.is_active(),
-            tun_enabled: ui.tun_enabled,
+            tun_enabled: effective_tun,
             tun_capability,
+            helper_outdated,
             up_bps,
             down_bps,
             active_conns,
@@ -258,6 +645,86 @@ impl AppState {
         self.quitting.store(value, Ordering::SeqCst);
     }
 
+    pub fn current_tray_lang(&self) -> String {
+        if self.tray_lang_zh.load(Ordering::SeqCst) {
+            "zh".to_string()
+        } else {
+            "en".to_string()
+        }
+    }
+
+    pub fn set_tray_lang(&self, lang: &str) {
+        let is_zh = lang.trim().to_ascii_lowercase().starts_with("zh");
+        self.tray_lang_zh.store(is_zh, Ordering::SeqCst);
+    }
+
+    pub async fn persist_prefs_patch<F>(&self, mutate: F)
+    where
+        F: FnOnce(&mut DesktopPrefs),
+    {
+        let mut cfg = self.config.lock().await;
+        mutate(&mut cfg.prefs);
+        if let Err(err) = save_config(&self.paths.nodes_file, &cfg) {
+            self.core
+                .push_log(&format!("[desktop] failed to persist preferences: {err}"));
+        }
+    }
+
+    pub async fn apply_saved_clash_state(&self) {
+        let (routing_mode, active_region) = {
+            let ui = self.ui.lock().await;
+            (ui.routing_mode.clone(), ui.active_region.clone())
+        };
+        if routing_mode == "rule" && active_region == "auto" {
+            return;
+        }
+        let mut ready = false;
+        for _ in 0..12 {
+            if self.supervisor.clash_fetch_routing_mode().await.is_some() {
+                ready = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        if !ready {
+            return;
+        }
+        if routing_mode != "rule" {
+            let _ = self.supervisor.clash_set_routing_mode(&routing_mode).await;
+        }
+        if active_region != "auto" {
+            let _ = self.supervisor.clash_switch_region(&active_region).await;
+        }
+    }
+
+    pub async fn invalidate_helper_outdated_cache(&self) {
+        *self.helper_outdated_cache.lock().await = None;
+    }
+
+    pub async fn is_helper_outdated(&self) -> bool {
+        {
+            let guard = self.helper_outdated_cache.lock().await;
+            if let Some((at, outdated)) = *guard {
+                if at.elapsed() < Duration::from_secs(15) {
+                    return outdated;
+                }
+            }
+        }
+        self.is_helper_outdated_fresh().await
+    }
+
+    pub async fn is_helper_outdated_fresh(&self) -> bool {
+        let helper = self.staged_helper_bin.clone();
+        let singbox = self.staged_singbox_bin.clone();
+        let outdated = tokio::task::spawn_blocking(move || {
+            detect_helper_outdated(helper.as_deref(), singbox.as_deref())
+        })
+        .await
+        .unwrap_or(false);
+        *self.helper_outdated_cache.lock().await = Some((tokio::time::Instant::now(), outdated));
+        outdated
+    }
+
     pub async fn graceful_shutdown(&self) {
         let mut done = self.shutdown_done.lock().await;
         if *done {
@@ -313,9 +780,11 @@ async fn run_quick_connect(state: &AppState, raw_sub_url: &str) -> Result<LocalS
 
 #[tauri::command]
 pub async fn desktop_get_state(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<DesktopStateResponse, String> {
     let local = state.build_local_view().await;
+    crate::tray::sync_tray(&app, &local);
     let (raw_nodes, prefs) = {
         let cfg = state.config.lock().await;
         (cfg.nodes.clone(), cfg.prefs.clone())
@@ -357,6 +826,7 @@ pub async fn set_local_connected(
         if state.supervisor.is_setup_mode() {
             return Err("Please paste a subscription URL first".to_string());
         }
+        state.core.set_user_disconnected(false);
         if !state.supervisor.is_running().await {
             if let Err(err) = state.supervisor.start().await {
                 state.ui.lock().await.last_error = err.clone();
@@ -368,7 +838,9 @@ pub async fn set_local_connected(
             return Err(msg);
         }
         state.ui.lock().await.last_error.clear();
+        state.apply_saved_clash_state().await;
     } else {
+        state.core.set_user_disconnected(true);
         if state.sysproxy.is_active() {
             let _ = state.sysproxy.disable();
         }
@@ -400,6 +872,10 @@ pub async fn switch_local_region(state: &AppState, target: &str) -> Result<Local
         state.supervisor.clash_switch_region(trimmed).await?;
     }
     state.ui.lock().await.active_region = trimmed.to_string();
+    let pref_region = normalize_region_pref(trimmed);
+    state
+        .persist_prefs_patch(|p| p.last_active_region = pref_region)
+        .await;
     Ok(state.build_local_view().await)
 }
 
@@ -410,6 +886,119 @@ pub async fn local_switch_region(
     target: String,
 ) -> Result<LocalStateView, String> {
     let view = switch_local_region(&state, &target).await?;
+    emit_local_state(&app, &view);
+    Ok(view)
+}
+
+pub async fn select_local_node(
+    state: &AppState,
+    region_tag: &str,
+    node_remark: &str,
+    candidate_tag: Option<&str>,
+) -> Result<LocalStateView, String> {
+    let clean_tag = validate_region_tag(region_tag)?;
+    let clean_remark = node_remark.trim();
+    if clean_remark.is_empty() || clean_remark.chars().any(char::is_control) {
+        return Err("invalid node remark".to_string());
+    }
+
+    let mut switched_instantly = false;
+    if let Some(cand) = candidate_tag.map(str::trim).filter(|s| !s.is_empty()) {
+        if state.core.status().await.running {
+            let snap = state.supervisor.clash_fetch_proxy_snapshot().await;
+            let hop_group = format!("{clean_tag}-hop");
+            for group in [hop_group.as_str(), clean_tag.as_str()] {
+                if let Some(members) = snap.group_members.get(group) {
+                    if members.len() > 1 && members.iter().any(|m| m == cand) {
+                        state
+                            .supervisor
+                            .select_region_candidate(group, cand)
+                            .await?;
+                        switched_instantly = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if !switched_instantly {
+        state
+            .supervisor
+            .pin_region_node(&clean_tag, clean_remark)
+            .await?;
+        tokio::time::sleep(Duration::from_millis(350)).await;
+    }
+
+    if state.core.status().await.running {
+        let _ = state.supervisor.clash_switch_region(&clean_tag).await;
+    }
+    state.ui.lock().await.active_region = clean_tag.clone();
+    state
+        .persist_prefs_patch(|p| p.last_active_region = clean_tag)
+        .await;
+    Ok(state.build_local_view().await)
+}
+
+#[tauri::command]
+pub async fn local_select_node(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    region_tag: String,
+    node_remark: String,
+    candidate_tag: Option<String>,
+) -> Result<LocalStateView, String> {
+    let view =
+        select_local_node(&state, &region_tag, &node_remark, candidate_tag.as_deref()).await?;
+    emit_local_state(&app, &view);
+    Ok(view)
+}
+
+#[tauri::command]
+pub async fn local_probe_delays(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    region_tag: Option<String>,
+) -> Result<LocalStateView, String> {
+    let clean_tag = match region_tag.as_deref() {
+        Some(raw) if !raw.trim().is_empty() && raw.trim() != "auto" && raw.trim() != "direct" => {
+            Some(validate_region_tag(raw)?)
+        }
+        _ => None,
+    };
+
+    if state.core.status().await.running {
+        let mut probe_set = tokio::task::JoinSet::new();
+        {
+            let sup = Arc::clone(&state.supervisor);
+            let tag = clean_tag.clone();
+            probe_set.spawn(async move {
+                let _ = sup.probe_region_delay(tag.as_deref(), None).await;
+            });
+        }
+        if let Some(ref tag) = clean_tag {
+            let snap = state.supervisor.clash_fetch_proxy_snapshot().await;
+            let hop_group = format!("{tag}-hop");
+            for group in [hop_group.as_str(), tag.as_str()] {
+                if let Some(members) = snap.group_members.get(group) {
+                    if members.len() > 1 {
+                        for cand in members.iter().take(8) {
+                            let sup = Arc::clone(&state.supervisor);
+                            let t = tag.clone();
+                            let c = cand.clone();
+                            probe_set.spawn(async move {
+                                let _ = sup.probe_region_delay(Some(&t), Some(&c)).await;
+                            });
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        while probe_set.join_next().await.is_some() {}
+    }
+
+    let view = state.build_local_view().await;
     emit_local_state(&app, &view);
     Ok(view)
 }
@@ -426,6 +1015,10 @@ pub async fn set_local_routing_mode(
         state.supervisor.clash_set_routing_mode(trimmed).await?;
     }
     state.ui.lock().await.routing_mode = trimmed.to_string();
+    let pref_mode = normalize_routing_mode(trimmed);
+    state
+        .persist_prefs_patch(|p| p.last_routing_mode = pref_mode)
+        .await;
     Ok(state.build_local_view().await)
 }
 
@@ -464,6 +1057,9 @@ pub async fn set_local_system_proxy(
             .map_err(|e| format!("failed to disable system proxy: {e}"))?;
     }
     state.ui.lock().await.system_proxy_enabled = enabled;
+    state
+        .persist_prefs_patch(|p| p.restore_sysproxy = enabled)
+        .await;
     Ok(state.build_local_view().await)
 }
 
@@ -478,90 +1074,387 @@ pub async fn local_set_system_proxy(
     Ok(view)
 }
 
-async fn update_tun_setting_via_admin(state: &AppState, enabled: bool) -> Result<(), String> {
+pub fn format_terminal_proxy_command(port: u16) -> String {
+    if cfg!(windows) {
+        format!("set http_proxy=http://127.0.0.1:{port} && set https_proxy=http://127.0.0.1:{port}")
+    } else {
+        format!(
+            "export https_proxy=http://127.0.0.1:{port} http_proxy=http://127.0.0.1:{port} all_proxy=socks5://127.0.0.1:{port}"
+        )
+    }
+}
+
+pub fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut child = Command::new("pbcopy")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("failed to launch pbcopy: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(text.as_bytes())
+                .map_err(|e| format!("failed to write to pbcopy: {e}"))?;
+        }
+        let status = child
+            .wait()
+            .map_err(|e| format!("failed waiting for pbcopy: {e}"))?;
+        if !status.success() {
+            return Err("pbcopy exited with non-zero status".to_string());
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut child = Command::new("cmd")
+            .args(["/C", "clip"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("failed to launch clip: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(text.as_bytes())
+                .map_err(|e| format!("failed to write to clip: {e}"))?;
+        }
+        let status = child
+            .wait()
+            .map_err(|e| format!("failed waiting for clip: {e}"))?;
+        if !status.success() {
+            return Err("clip exited with non-zero status".to_string());
+        }
+        Ok(())
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let candidates: &[(&str, &[&str])] = &[
+            ("wl-copy", &[]),
+            ("xclip", &["-selection", "clipboard"]),
+            ("xsel", &["--clipboard", "--input"]),
+        ];
+        let mut last_err = "no clipboard tool found (install wl-copy, xclip, or xsel)".to_string();
+        for (bin, args) in candidates {
+            match Command::new(bin)
+                .args(*args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                Ok(mut child) => {
+                    if let Some(mut stdin) = child.stdin.take() {
+                        if let Err(e) = stdin.write_all(text.as_bytes()) {
+                            last_err = format!("failed to write to {bin}: {e}");
+                            continue;
+                        }
+                    }
+                    match child.wait() {
+                        Ok(status) if status.success() => return Ok(()),
+                        Ok(_) => last_err = format!("{bin} exited with non-zero status"),
+                        Err(e) => last_err = format!("failed waiting for {bin}: {e}"),
+                    }
+                }
+                Err(e) => {
+                    last_err = format!("{bin} unavailable: {e}");
+                }
+            }
+        }
+        Err(last_err)
+    }
+}
+
+pub async fn sync_local_subscription(state: &AppState) -> Result<LocalSyncResult, String> {
+    if state.supervisor.is_setup_mode() {
+        return Err("Please paste a subscription URL first".to_string());
+    }
     if !state.supervisor.is_running().await {
         state.supervisor.start().await?;
     }
-    let (port, code) = state.supervisor.request_exchange_code().await?;
-    let client = reqwest::Client::builder()
-        .redirect(Policy::none())
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|e| format!("failed to build loopback HTTP client: {e}"))?;
-
-    let ex_url = format!("http://127.0.0.1:{port}/api/desktop/exchange?code={code}");
-    let ex_resp = client
-        .get(&ex_url)
-        .send()
-        .await
-        .map_err(|e| format!("local desktop exchange failed: {e}"))?;
-    let cookie = extract_session_cookie(ex_resp.headers())
-        .ok_or_else(|| "missing relay_session cookie from desktop exchange".to_string())?;
-    let cookie_hdr = format!("relay_session={cookie}");
-
-    let me_url = format!("http://127.0.0.1:{port}/api/me");
-    let me_json: Value = client
-        .get(&me_url)
-        .header("Cookie", &cookie_hdr)
-        .send()
-        .await
-        .map_err(|e| format!("local /api/me failed: {e}"))?
-        .json()
-        .await
-        .map_err(|e| format!("invalid /api/me JSON: {e}"))?;
-    let csrf = me_json
-        .get("csrf_token")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "missing csrf_token from local /api/me".to_string())?;
-
-    let settings_url = format!("http://127.0.0.1:{port}/api/settings");
-    let get_resp = client
-        .get(&settings_url)
-        .header("Cookie", &cookie_hdr)
-        .send()
-        .await
-        .map_err(|e| format!("local GET /api/settings failed: {e}"))?;
-    if !get_resp.status().is_success() {
-        return Err(format!(
-            "local GET /api/settings returned HTTP {}",
-            get_resp.status()
-        ));
-    }
-    let body: Value = get_resp
-        .json()
-        .await
-        .map_err(|e| format!("invalid /api/settings JSON: {e}"))?;
-    let mut settings = body
-        .get("settings")
-        .cloned()
-        .ok_or_else(|| "missing settings object in GET /api/settings".to_string())?;
-    let obj = settings
-        .as_object_mut()
-        .ok_or_else(|| "settings payload is not an object".to_string())?;
-    obj.insert("tun_enabled".to_string(), Value::Bool(enabled));
-
-    let put_resp = client
-        .put(&settings_url)
-        .header("Cookie", &cookie_hdr)
-        .header("X-CSRF-Token", csrf)
-        .json(&json!({ "settings": settings }))
-        .send()
-        .await
-        .map_err(|e| format!("local PUT /api/settings failed: {e}"))?;
-    if !put_resp.status().is_success() {
-        let status = put_resp.status();
-        let err_body: Value = put_resp.json().await.unwrap_or_default();
-        let detail = err_body
-            .get("error")
-            .and_then(Value::as_str)
-            .unwrap_or("failed to update tun_enabled setting");
-        return Err(format!("TUN update failed (HTTP {status}): {detail}"));
-    }
-    Ok(())
+    let res = state.supervisor.sync_subscriptions(false).await?;
+    let changed = res.get("changed").and_then(Value::as_bool).unwrap_or(false);
+    let regions_count = res
+        .get("regions_count")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0);
+    let cache_fallback_tags: Vec<String> = res
+        .get("cache_fallback_tags")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let view = state.build_local_view().await;
+    Ok(LocalSyncResult {
+        view,
+        changed,
+        regions_count,
+        cache_fallback_tags,
+    })
 }
 
-fn locate_staged_helper_bin(app: &AppHandle) -> Option<PathBuf> {
+#[tauri::command]
+pub async fn local_sync_subscription(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<LocalSyncResult, String> {
+    let res = sync_local_subscription(&state).await?;
+    emit_local_state(&app, &res.view);
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn local_get_subscription(state: State<'_, Arc<AppState>>) -> Result<Value, String> {
+    let (sub_url, region_count, default_region_tag, top_n) =
+        state.supervisor.read_local_subscription_summary();
+    Ok(json!({
+        "sub_url": sub_url,
+        "region_count": region_count,
+        "default_region_tag": default_region_tag,
+        "top_n": top_n,
+    }))
+}
+
+#[tauri::command]
+pub async fn local_update_subscription(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    sub_url: String,
+) -> Result<LocalStateView, String> {
+    let clean_url = validate_sub_url(&sub_url).map_err(|e| e.to_string())?;
+    if state.supervisor.is_setup_mode() {
+        let view = run_quick_connect(&state, &clean_url).await?;
+        emit_local_state(&app, &view);
+        return Ok(view);
+    }
+    if !state.supervisor.is_running().await {
+        state.supervisor.start().await?;
+    }
+    let was_running = state.core.status().await.running;
+    state
+        .supervisor
+        .update_subscription_url(&clean_url, true)
+        .await?;
+    if was_running {
+        if let Err((_code, msg)) = state.core.restart_singbox().await {
+            state.ui.lock().await.last_error = msg.clone();
+            return Err(msg);
+        }
+        state.ui.lock().await.last_error.clear();
+        state.apply_saved_clash_state().await;
+    }
+    let view = state.build_local_view().await;
+    emit_local_state(&app, &view);
+    Ok(view)
+}
+
+#[tauri::command]
+pub async fn local_list_subscriptions(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<LocalSubscriptionItem>, String> {
+    Ok(state.supervisor.list_local_subscriptions())
+}
+
+#[tauri::command]
+pub async fn local_add_subscription(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    remark: String,
+    sub_url: String,
+    node_regex: Option<String>,
+) -> Result<LocalStateView, String> {
+    let clean_url = validate_sub_url(&sub_url).map_err(|e| e.to_string())?;
+    let clean_remark = remark.trim();
+    if clean_remark.chars().any(char::is_control) || clean_remark.chars().count() > 64 {
+        return Err("invalid subscription name".to_string());
+    }
+    let clean_regex = node_regex.unwrap_or_default();
+    if clean_regex.chars().any(char::is_control) || clean_regex.len() > 256 {
+        return Err("invalid node filter regex".to_string());
+    }
+    if state.supervisor.is_setup_mode() {
+        let view = run_quick_connect(&state, &clean_url).await?;
+        emit_local_state(&app, &view);
+        return Ok(view);
+    }
+    if !state.supervisor.is_running().await {
+        state.supervisor.start().await?;
+    }
+    let was_running = state.core.status().await.running;
+    state
+        .supervisor
+        .add_local_subscription(clean_remark, &clean_url, &clean_regex, true)
+        .await?;
+    if was_running {
+        if let Err((_code, msg)) = state.core.restart_singbox().await {
+            state.ui.lock().await.last_error = msg.clone();
+            return Err(msg);
+        }
+        state.ui.lock().await.last_error.clear();
+        state.apply_saved_clash_state().await;
+    }
+    let view = state.build_local_view().await;
+    emit_local_state(&app, &view);
+    Ok(view)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn local_save_subscription_item(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    tag: String,
+    remark: Option<String>,
+    sub_url: Option<String>,
+    enabled: Option<bool>,
+    top_n: Option<u32>,
+    node_regex: Option<String>,
+) -> Result<LocalStateView, String> {
+    let clean_url = match sub_url {
+        Some(raw) if !raw.trim().is_empty() => {
+            Some(validate_sub_url(&raw).map_err(|e| e.to_string())?)
+        }
+        _ => None,
+    };
+    if let Some(ref r) = remark {
+        if r.trim().chars().any(char::is_control) || r.trim().chars().count() > 64 {
+            return Err("invalid subscription name".to_string());
+        }
+    }
+    if let Some(ref rx) = node_regex {
+        if rx.chars().any(char::is_control) || rx.len() > 256 {
+            return Err("invalid node filter regex".to_string());
+        }
+    }
+    if state.supervisor.is_setup_mode() {
+        return Err("Please paste a subscription URL first".to_string());
+    }
+    if !state.supervisor.is_running().await {
+        state.supervisor.start().await?;
+    }
+    let was_running = state.core.status().await.running;
+    state
+        .supervisor
+        .update_local_subscription_item(
+            &tag,
+            remark.as_deref(),
+            clean_url.as_deref(),
+            enabled,
+            top_n,
+            node_regex.as_deref(),
+            true,
+        )
+        .await?;
+    if enabled == Some(false) {
+        let mut ui = state.ui.lock().await;
+        if ui.active_region.eq_ignore_ascii_case(tag.trim()) {
+            ui.active_region = "auto".to_string();
+            drop(ui);
+            state
+                .persist_prefs_patch(|p| p.last_active_region = "auto".to_string())
+                .await;
+        }
+    }
+    if was_running {
+        if let Err((_code, msg)) = state.core.restart_singbox().await {
+            state.ui.lock().await.last_error = msg.clone();
+            return Err(msg);
+        }
+        state.ui.lock().await.last_error.clear();
+        state.apply_saved_clash_state().await;
+    }
+    let view = state.build_local_view().await;
+    emit_local_state(&app, &view);
+    Ok(view)
+}
+
+#[tauri::command]
+pub async fn local_delete_subscription(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    tag: String,
+) -> Result<LocalStateView, String> {
+    if state.supervisor.is_setup_mode() {
+        return Err("Please paste a subscription URL first".to_string());
+    }
+    if !state.supervisor.is_running().await {
+        state.supervisor.start().await?;
+    }
+    let was_running = state.core.status().await.running;
+    state
+        .supervisor
+        .delete_local_subscription_item(&tag, true)
+        .await?;
+    {
+        let mut ui = state.ui.lock().await;
+        if ui.active_region.eq_ignore_ascii_case(tag.trim()) {
+            ui.active_region = "auto".to_string();
+            drop(ui);
+            state
+                .persist_prefs_patch(|p| p.last_active_region = "auto".to_string())
+                .await;
+        }
+    }
+    if was_running {
+        if let Err((_code, msg)) = state.core.restart_singbox().await {
+            state.ui.lock().await.last_error = msg.clone();
+            return Err(msg);
+        }
+        state.ui.lock().await.last_error.clear();
+        state.apply_saved_clash_state().await;
+    }
+    let view = state.build_local_view().await;
+    emit_local_state(&app, &view);
+    Ok(view)
+}
+
+#[tauri::command]
+pub async fn local_upgrade_node_pool(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    region_tag: String,
+    top_n: Option<u32>,
+) -> Result<LocalStateView, String> {
+    if state.supervisor.is_setup_mode() {
+        return Err("Please paste a subscription URL first".to_string());
+    }
+    if !state.supervisor.is_running().await {
+        state.supervisor.start().await?;
+    }
+    let n = top_n.unwrap_or(5).clamp(1, 5);
+    let was_running = state.core.status().await.running;
+    state
+        .supervisor
+        .set_region_top_n(&region_tag, n, true)
+        .await?;
+    if was_running {
+        if let Err((_code, msg)) = state.core.restart_singbox().await {
+            state.ui.lock().await.last_error = msg.clone();
+            return Err(msg);
+        }
+        state.ui.lock().await.last_error.clear();
+        state.apply_saved_clash_state().await;
+    }
+    let view = state.build_local_view().await;
+    emit_local_state(&app, &view);
+    Ok(view)
+}
+
+pub(crate) fn locate_staged_helper_bin(app: &AppHandle) -> Option<PathBuf> {
     let exe_name = if cfg!(windows) {
         "relay-box-helper.exe"
     } else {
@@ -609,7 +1502,7 @@ fn locate_staged_helper_bin(app: &AppHandle) -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
-fn locate_staged_singbox_bin(app: &AppHandle) -> Option<PathBuf> {
+pub(crate) fn locate_staged_singbox_bin(app: &AppHandle) -> Option<PathBuf> {
     if let Ok(current_exe) = std::env::current_exe() {
         if let Some(dir) = current_exe.parent() {
             let sibling = dir.join("sing-box");
@@ -627,6 +1520,128 @@ fn locate_staged_singbox_bin(app: &AppHandle) -> Option<PathBuf> {
     None
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn sha256_file_hex(path: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Some(hex::encode(hasher.finalize()))
+}
+
+#[cfg(target_os = "macos")]
+fn has_quarantine_xattr(path: &Path) -> bool {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let name = c"com.apple.quarantine";
+    // SAFETY: valid NUL-terminated strings; zero-length probe reads no buffer.
+    let rc = unsafe {
+        libc::getxattr(
+            c_path.as_ptr(),
+            name.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            0,
+            0,
+        )
+    };
+    rc >= 0
+}
+
+pub fn detect_helper_outdated(staged_helper: Option<&Path>, staged_singbox: Option<&Path>) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let installed_helper =
+            Path::new("/Library/Application Support/RelayBox/bin/relay-box-helper");
+        if !installed_helper.is_file() {
+            return false;
+        }
+        if has_quarantine_xattr(installed_helper) {
+            return true;
+        }
+        if let Some(src_helper) = staged_helper.filter(|p| p.is_file()) {
+            let src_len = std::fs::metadata(src_helper).ok().map(|m| m.len());
+            let dst_len = std::fs::metadata(installed_helper).ok().map(|m| m.len());
+            if src_len != dst_len {
+                return true;
+            }
+            if let (Some(a), Some(b)) = (
+                sha256_file_hex(src_helper),
+                sha256_file_hex(installed_helper),
+            ) {
+                if a != b {
+                    return true;
+                }
+            }
+        }
+        let installed_sb = Path::new("/Library/Application Support/RelayBox/bin/sing-box");
+        if installed_sb.is_file() {
+            if has_quarantine_xattr(installed_sb) {
+                return true;
+            }
+            if let Some(src_sb) = staged_singbox.filter(|p| p.is_file()) {
+                let src_len = std::fs::metadata(src_sb).ok().map(|m| m.len());
+                let dst_len = std::fs::metadata(installed_sb).ok().map(|m| m.len());
+                if src_len != dst_len {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let _ = staged_singbox;
+        let installed_helper = Path::new("/usr/local/lib/relay-box/relay-box-helper");
+        if !installed_helper.is_file() {
+            return false;
+        }
+        if let Some(src_helper) = staged_helper.filter(|p| p.is_file()) {
+            let src_len = std::fs::metadata(src_helper).ok().map(|m| m.len());
+            let dst_len = std::fs::metadata(installed_helper).ok().map(|m| m.len());
+            if src_len != dst_len {
+                return true;
+            }
+            if let (Some(a), Some(b)) = (
+                sha256_file_hex(src_helper),
+                sha256_file_hex(installed_helper),
+            ) {
+                if a != b {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let _ = (staged_helper, staged_singbox);
+        false
+    }
+}
+
+pub(crate) fn apply_native_window_theme(window: &tauri::WebviewWindow, theme: &str) {
+    let target = match theme.trim().to_ascii_lowercase().as_str() {
+        "dark" => Some(tauri::Theme::Dark),
+        "light" => Some(tauri::Theme::Light),
+        _ => None,
+    };
+    let _ = window.set_theme(target);
+}
+
 #[cfg(target_os = "macos")]
 fn shell_single_quote(raw: &str) -> String {
     format!("'{}'", raw.replace('\'', "'\\''"))
@@ -637,15 +1652,20 @@ fn applescript_escape(raw: &str) -> String {
     raw.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-#[tauri::command]
-pub async fn helper_status(state: State<'_, Arc<AppState>>) -> Result<HelperStatusPayload, String> {
-    let caps = state.core.query_tun_capabilities().await;
-    Ok(HelperStatusPayload {
+async fn build_helper_status_payload(state: &AppState) -> HelperStatusPayload {
+    let caps = state.core.query_tun_capabilities_fresh().await;
+    let helper_outdated = if caps.helper_installed {
+        state.is_helper_outdated_fresh().await
+    } else {
+        false
+    };
+    HelperStatusPayload {
         capable: caps.capable,
         platform_ok: caps.platform_ok,
         dev_tun_ok: caps.dev_tun_ok,
         cap_net_admin_ok: caps.cap_net_admin_ok,
         helper_installed: caps.helper_installed,
+        helper_outdated,
         reason: caps.reason,
         socket_path: state
             .core
@@ -653,7 +1673,12 @@ pub async fn helper_status(state: State<'_, Arc<AppState>>) -> Result<HelperStat
             .to_string_lossy()
             .into_owned(),
         install_supported: cfg!(any(target_os = "macos", target_os = "linux")),
-    })
+    }
+}
+
+#[tauri::command]
+pub async fn helper_status(state: State<'_, Arc<AppState>>) -> Result<HelperStatusPayload, String> {
+    Ok(build_helper_status_payload(&state).await)
 }
 
 #[tauri::command]
@@ -674,6 +1699,7 @@ pub async fn helper_install(
         let sock = "/var/run/relay-box/helper.sock";
         let mut script = format!(
             "mkdir -p '/Library/Application Support/RelayBox/bin' '/var/run/relay-box' && \
+             chown root:staff '/var/run/relay-box' && chmod 0755 '/var/run/relay-box' && \
              install -o root -g wheel -m 0755 {} {} && ",
             shell_single_quote(&helper_src.to_string_lossy()),
             shell_single_quote(helper_dest),
@@ -685,11 +1711,15 @@ pub async fn helper_install(
                 shell_single_quote(singbox_dest),
             ));
         }
+        script.push_str(
+            "(xattr -d com.apple.quarantine '/Library/Application Support/RelayBox/bin/relay-box-helper' '/Library/Application Support/RelayBox/bin/sing-box' 2>/dev/null || true) && ",
+        );
         script.push_str(&format!(
             "{} --print-manifest --socket {} > {} && \
              chown root:wheel {} && chmod 0644 {} && \
              (launchctl bootout system/io.github.alioth1017.relay-box-helper 2>/dev/null || true) && \
-             launchctl bootstrap system {}",
+             launchctl bootstrap system {} && \
+             (launchctl kickstart -k system/io.github.alioth1017.relay-box-helper >/dev/null 2>&1 || true)",
             shell_single_quote(helper_dest),
             shell_single_quote(sock),
             shell_single_quote(plist_dest),
@@ -748,15 +1778,49 @@ pub async fn helper_install(
 
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = tokio::time::sleep(Duration::from_millis(300)).await;
-        helper_status(state).await
+        state.invalidate_helper_outdated_cache().await;
+        let mut last = build_helper_status_payload(&state).await;
+        for _ in 0..15 {
+            if last.helper_installed {
+                state.core.invalidate_tun_capabilities_cache().await;
+                state.invalidate_helper_outdated_cache().await;
+                let view = state.build_local_view().await;
+                emit_local_state(&app, &view);
+                return Ok(last);
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            last = build_helper_status_payload(&state).await;
+        }
+        if last.helper_installed {
+            state.core.invalidate_tun_capabilities_cache().await;
+            state.invalidate_helper_outdated_cache().await;
+            let view = state.build_local_view().await;
+            emit_local_state(&app, &view);
+            Ok(last)
+        } else if last.reason.trim().is_empty() {
+            Err("helper installed, but IPC socket did not become reachable".to_string())
+        } else {
+            Err(last.reason)
+        }
     }
 }
 
 #[tauri::command]
 pub async fn helper_uninstall(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<HelperStatusPayload, String> {
+    if state.core.status().await.mode == "helper_tun" {
+        let _ = state.core.stop_singbox().await;
+    }
+    if !state.supervisor.is_setup_mode()
+        && read_persisted_tun_enabled(&state.paths.data_dir) == Some(true)
+    {
+        if !state.supervisor.is_running().await {
+            let _ = state.supervisor.start().await;
+        }
+        let _ = state.supervisor.set_tun_enabled(false, true).await;
+    }
     #[cfg(target_os = "macos")]
     {
         let script = "(launchctl bootout system/io.github.alioth1017.relay-box-helper 2>/dev/null || true) && \
@@ -808,13 +1872,25 @@ pub async fn helper_uninstall(
     #[cfg(not(target_os = "windows"))]
     {
         state.ui.lock().await.tun_enabled = false;
-        helper_status(state).await
+        state.core.invalidate_tun_capabilities_cache().await;
+        state.invalidate_helper_outdated_cache().await;
+        let mut last = build_helper_status_payload(&state).await;
+        for _ in 0..10 {
+            if !last.helper_installed {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            last = build_helper_status_payload(&state).await;
+        }
+        let view = state.build_local_view().await;
+        emit_local_state(&app, &view);
+        Ok(last)
     }
 }
 
 pub async fn set_local_tun(state: &AppState, enabled: bool) -> Result<LocalStateView, String> {
     if enabled {
-        let caps = state.core.query_tun_capabilities().await;
+        let caps = state.core.query_tun_capabilities_fresh().await;
         if !caps.capable {
             return Err(if caps.reason.is_empty() {
                 "Privileged TUN helper is not installed or capable".to_string()
@@ -822,12 +1898,44 @@ pub async fn set_local_tun(state: &AppState, enabled: bool) -> Result<LocalState
                 caps.reason
             });
         }
+        if state.is_helper_outdated_fresh().await {
+            return Err(
+                "Privileged TUN helper is outdated. Click 'Update Helper' first.".to_string(),
+            );
+        }
     }
     if state.supervisor.is_setup_mode() {
         return Err("Please paste a subscription URL first".to_string());
     }
-    update_tun_setting_via_admin(state, enabled).await?;
+    if !state.supervisor.is_running().await {
+        state.supervisor.start().await?;
+    }
+    let was_running = state.core.status().await.running;
+    state.supervisor.set_tun_enabled(enabled, true).await?;
+    if was_running {
+        if let Err((_code, msg)) = state.core.restart_singbox().await {
+            if enabled {
+                let _ = state.supervisor.set_tun_enabled(false, true).await;
+                state.ui.lock().await.tun_enabled = false;
+                let _ = state.core.start_singbox().await;
+            }
+            state.ui.lock().await.last_error = msg.clone();
+            return Err(msg);
+        }
+        state.ui.lock().await.last_error.clear();
+        state.apply_saved_clash_state().await;
+    }
     state.ui.lock().await.tun_enabled = enabled;
+    if enabled {
+        let had_sysproxy = state.ui.lock().await.system_proxy_enabled || state.sysproxy.is_active();
+        if had_sysproxy {
+            let _ = state.sysproxy.disable();
+            state.ui.lock().await.system_proxy_enabled = false;
+            state
+                .core
+                .push_log("[desktop] disabled system proxy after enabling TUN mode");
+        }
+    }
     Ok(state.build_local_view().await)
 }
 
@@ -857,12 +1965,18 @@ pub async fn open_console_window(
     state: &AppState,
     node_id: &str,
 ) -> Result<Value, String> {
+    let (pref_theme, pref_lang) = {
+        let cfg = state.config.lock().await;
+        (cfg.prefs.theme.clone(), cfg.prefs.lang.clone())
+    };
     let (label, title, target_url) = if node_id == "local" {
         if !state.supervisor.is_running().await {
             state.supervisor.start().await?;
         }
         let (port, code) = state.supervisor.request_exchange_code().await?;
-        let url_str = format!("http://127.0.0.1:{port}/api/desktop/exchange?code={code}");
+        let url_str = format!(
+            "http://127.0.0.1:{port}/api/desktop/exchange?code={code}&theme={pref_theme}&lang={pref_lang}"
+        );
         let url = Url::parse(&url_str).map_err(|e| e.to_string())?;
         (
             "console-local".to_string(),
@@ -877,17 +1991,23 @@ pub async fn open_console_window(
         (label, title, url)
     };
 
+    crate::tray::activate_app_window(app);
+
     if let Some(existing) = app.get_webview_window(&label) {
+        apply_native_window_theme(&existing, &pref_theme);
         let _ = existing.navigate(target_url);
+        let _ = existing.show();
         let _ = existing.unminimize();
         let _ = existing.set_focus();
     } else {
-        WebviewWindowBuilder::new(app, &label, WebviewUrl::External(target_url))
+        let win = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(target_url))
             .title(title)
             .inner_size(1200.0, 780.0)
             .min_inner_size(900.0, 600.0)
             .build()
             .map_err(|e| format!("failed to open console window: {e}"))?;
+        apply_native_window_theme(&win, &pref_theme);
+        let _ = win.set_focus();
     }
 
     Ok(json!({ "opened": true, "nodeId": node_id }))
@@ -1127,13 +2247,128 @@ pub async fn node_import_sub_to_local(
 
 #[tauri::command]
 pub async fn save_prefs(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     theme: String,
     lang: String,
+    auto_connect: Option<bool>,
+    start_minimized: Option<bool>,
 ) -> Result<Value, String> {
-    let mut cfg = state.config.lock().await;
-    cfg.prefs.theme = normalize_theme(&theme);
-    cfg.prefs.lang = normalize_lang(&lang);
-    save_config(&state.paths.nodes_file, &cfg).map_err(|e| e.to_string())?;
-    Ok(json!({ "ok": true }))
+    let norm_lang = normalize_lang(&lang);
+    let norm_theme = normalize_theme(&theme);
+    let updated_prefs = {
+        let mut cfg = state.config.lock().await;
+        cfg.prefs.theme = norm_theme.clone();
+        cfg.prefs.lang = norm_lang.clone();
+        if let Some(v) = auto_connect {
+            cfg.prefs.auto_connect = v;
+        }
+        if let Some(v) = start_minimized {
+            cfg.prefs.start_minimized = v;
+        }
+        save_config(&state.paths.nodes_file, &cfg).map_err(|e| e.to_string())?;
+        cfg.prefs.clone()
+    };
+    for win in app.webview_windows().values() {
+        apply_native_window_theme(win, &norm_theme);
+    }
+    if let Some(console_win) = app.get_webview_window("console-local") {
+        let payload = serde_json::to_string(&json!({
+            "theme": norm_theme,
+            "lang": norm_lang,
+        }))
+        .unwrap_or_else(|_| "{}".to_string());
+        let js = format!(
+            "window.__relayApplyDesktopPrefs && window.__relayApplyDesktopPrefs({payload});"
+        );
+        let _ = console_win.eval(&js);
+    }
+    state.set_tray_lang(&norm_lang);
+    let view = state.build_local_view().await;
+    crate::tray::sync_tray_with_lang(&app, &view, &norm_lang);
+    Ok(json!({ "ok": true, "prefs": updated_prefs }))
+}
+
+struct RawNodeCandidate {
+    view: NodeCandidateView,
+    in_pool: bool,
+}
+
+fn apply_single_active_node(
+    mut items: Vec<RawNodeCandidate>,
+    active_cand: &str,
+    group_delay_ms: Option<u64>,
+) -> Vec<NodeCandidateView> {
+    let mut active_idx: Option<usize> = None;
+    if !active_cand.is_empty() {
+        active_idx = items.iter().position(|it| {
+            !it.view.candidate_tag.is_empty() && it.view.candidate_tag == active_cand
+        });
+    }
+    if active_idx.is_none() {
+        active_idx = items
+            .iter()
+            .position(|it| !it.view.candidate_tag.is_empty())
+            .or_else(|| items.iter().position(|it| it.in_pool));
+    }
+    for (idx, it) in items.iter_mut().enumerate() {
+        let is_active = active_idx == Some(idx);
+        it.view.selected = is_active;
+        if it.view.delay_ms.is_none() && is_active {
+            it.view.delay_ms = group_delay_ms;
+        }
+    }
+    items.into_iter().map(|it| it.view).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_terminal_proxy_command_includes_port() {
+        let cmd = format_terminal_proxy_command(21810);
+        assert!(cmd.contains("127.0.0.1:21810"));
+        if cfg!(windows) {
+            assert!(cmd.contains("http_proxy=http://127.0.0.1:21810"));
+        } else {
+            assert!(cmd.contains("export https_proxy=http://127.0.0.1:21810"));
+            assert!(cmd.contains("all_proxy=socks5://127.0.0.1:21810"));
+        }
+    }
+
+    #[test]
+    fn pick_single_active_candidate_marks_only_one_node() {
+        let mk = |remark: &str, cand: &str, in_pool: bool, delay: Option<u64>| RawNodeCandidate {
+            view: NodeCandidateView {
+                remark: remark.to_string(),
+                protocol: "anytls".to_string(),
+                server: "1.2.3.4".to_string(),
+                server_port: Some(443),
+                status: "selected".to_string(),
+                selected: false,
+                pinned: false,
+                candidate_tag: cand.to_string(),
+                delay_ms: delay,
+            },
+            in_pool,
+        };
+        let items = vec![
+            mk("n1", "la#1", true, None),
+            mk("n2", "la#2", true, None),
+            mk("n3", "la#3", true, Some(310)),
+            mk("n4", "", false, None),
+        ];
+        let out = apply_single_active_node(items, "la#2", Some(491));
+        let active: Vec<&str> = out
+            .iter()
+            .filter(|n| n.selected)
+            .map(|n| n.remark.as_str())
+            .collect();
+        assert_eq!(active, vec!["n2"]);
+        assert_eq!(out[0].delay_ms, None);
+        assert_eq!(out[1].delay_ms, Some(491));
+        assert_eq!(out[2].delay_ms, Some(310));
+        assert_eq!(out[3].delay_ms, None);
+    }
 }

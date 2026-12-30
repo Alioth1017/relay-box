@@ -1,6 +1,7 @@
 //! Strict `sing-box` process runner, SHA-256 verification, and staged config
 //! lifecycle management for the privileged helper daemon.
 
+use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -24,6 +25,7 @@ const STAGED_DIRNAME: &str = "staged";
 const CACHE_DB_FILENAME: &str = "cache.db";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 const STOP_GRACEFUL_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_STDERR_LINES: usize = 50;
 static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Optional compile-time pinned SHA-256 digest for the `sing-box` binary.
@@ -144,8 +146,45 @@ struct ActiveRun {
     pid: u32,
     staged_config: PathBuf,
     child: Option<Child>,
+    recent_stderr: Arc<std::sync::Mutex<VecDeque<String>>>,
     #[cfg(windows)]
     _job: Option<JobObjectGuard>,
+}
+
+fn push_recent_stderr(buf: &std::sync::Mutex<VecDeque<String>>, line: &str) {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = buf.lock() {
+        if guard.len() >= MAX_STDERR_LINES {
+            guard.pop_front();
+        }
+        guard.push_back(trimmed.to_string());
+    }
+}
+
+fn format_unexpected_exit_error(
+    exit: std::process::ExitStatus,
+    recent: &VecDeque<String>,
+) -> String {
+    let tail: Vec<&str> = recent
+        .iter()
+        .rev()
+        .take(3)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if tail.is_empty() {
+        format!("sing-box exited unexpectedly: {exit}")
+    } else {
+        format!(
+            "sing-box exited unexpectedly ({exit}): {}",
+            tail.join(" | ")
+        )
+    }
 }
 
 struct RunnerState {
@@ -244,8 +283,13 @@ impl HelperRunner {
                 match child.try_wait() {
                     Ok(Some(exit)) => {
                         let staged = active.staged_config.clone();
+                        let msg = active
+                            .recent_stderr
+                            .lock()
+                            .map(|buf| format_unexpected_exit_error(exit, &buf))
+                            .unwrap_or_else(|_| format!("sing-box exited unexpectedly: {exit}"));
                         st.active = None;
-                        st.last_error = Some(format!("sing-box exited unexpectedly: {exit}"));
+                        st.last_error = Some(msg.clone());
                         drop(st);
                         let _ = fs::remove_file(staged);
                         let _ = self.net_backup.restore_if_present();
@@ -253,7 +297,7 @@ impl HelperRunner {
                             mode: CoreMode::Stopped,
                             running: false,
                             pid: None,
-                            last_error: Some(format!("sing-box exited unexpectedly: {exit}")),
+                            last_error: Some(msg),
                         };
                     }
                     Ok(None) => {
@@ -366,6 +410,9 @@ impl HelperRunner {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
+        #[cfg(unix)]
+        cmd.env("PATH", "/usr/sbin:/sbin:/usr/bin:/bin");
+
         #[cfg(windows)]
         {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -394,10 +441,20 @@ impl HelperRunner {
         };
 
         let pid = child.id().unwrap_or(0);
+        let recent_stderr = Arc::new(std::sync::Mutex::new(VecDeque::with_capacity(
+            MAX_STDERR_LINES,
+        )));
         if let Some(stderr) = child.stderr.take() {
+            let stderr_buf = Arc::clone(&recent_stderr);
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stderr).lines();
-                while let Ok(Some(_)) = lines.next_line().await {}
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        push_recent_stderr(&stderr_buf, trimmed);
+                        eprintln!("[sing-box-tun] {trimmed}");
+                    }
+                }
             });
         }
 
@@ -411,6 +468,7 @@ impl HelperRunner {
                 pid,
                 staged_config: staged_cfg.clone(),
                 child: Some(child),
+                recent_stderr,
                 #[cfg(windows)]
                 _job: job,
             });
@@ -446,8 +504,15 @@ impl HelperRunner {
                     Some(child) => match child.try_wait() {
                         Ok(Some(exit)) => {
                             let staged = active.staged_config.clone();
+                            let msg = active
+                                .recent_stderr
+                                .lock()
+                                .map(|buf| format_unexpected_exit_error(exit, &buf))
+                                .unwrap_or_else(|_| {
+                                    format!("sing-box exited unexpectedly: {exit}")
+                                });
                             st.active = None;
-                            st.last_error = Some(format!("sing-box exited unexpectedly: {exit}"));
+                            st.last_error = Some(msg);
                             Some(staged)
                         }
                         Ok(None) => None,
@@ -677,23 +742,32 @@ async fn run_singbox_check(
             effective_cfg = copy_path.clone();
             check_copy = Some((check_dir, copy_path));
 
-            // Clear supplementary groups before dropping to nobody.
-            // SAFETY: setgroups(0, NULL) is async-signal-safe on Linux/macOS.
+            // Drop supplementary groups, primary GID, then UID in strict POSIX order while
+            // still root (Rust's Command::uid/gid runs BEFORE pre_exec, which causes
+            // setgroups() to fail with EPERM).
+            // SAFETY: setgroups/setgid/setuid/geteuid/getegid are async-signal-safe on Unix.
             unsafe {
-                cmd.pre_exec(|| {
-                    #[cfg(target_os = "linux")]
-                    let rc = libc::setgroups(0, std::ptr::null());
-                    #[cfg(target_os = "macos")]
-                    let rc = libc::setgroups(0, std::ptr::null());
+                cmd.pre_exec(move || {
+                    let gids = [gid as libc::gid_t];
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    let rc_groups = libc::setgroups(1, gids.as_ptr());
                     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-                    let rc = 0;
-                    if rc != 0 {
+                    let rc_groups = 0;
+                    if rc_groups != 0 {
                         return Err(io::Error::last_os_error());
+                    }
+                    if libc::setgid(gid) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if libc::setuid(uid) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if libc::geteuid() != uid || libc::getegid() != gid {
+                        return Err(io::Error::from_raw_os_error(libc::EPERM));
                     }
                     Ok(())
                 });
             }
-            cmd.uid(uid).gid(gid);
         }
     }
     #[cfg(not(unix))]
@@ -893,5 +967,43 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recent_stderr_buffer_is_bounded_and_formats_tail() {
+        let buf = std::sync::Mutex::new(VecDeque::new());
+        for i in 0..(MAX_STDERR_LINES + 5) {
+            push_recent_stderr(&buf, &format!("line {i}"));
+        }
+        let guard = buf.lock().unwrap();
+        assert_eq!(guard.len(), MAX_STDERR_LINES);
+        assert_eq!(guard.front().map(String::as_str), Some("line 5"));
+
+        #[cfg(unix)]
+        let status = std::process::Command::new("sh")
+            .args(["-c", "exit 1"])
+            .status()
+            .expect("exit status");
+        #[cfg(windows)]
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "exit 1"])
+            .status()
+            .expect("exit status");
+
+        let empty = VecDeque::new();
+        let msg_empty = format_unexpected_exit_error(status, &empty);
+        assert!(msg_empty.starts_with("sing-box exited unexpectedly:"));
+
+        let msg_tail = format_unexpected_exit_error(status, &guard);
+        assert!(msg_tail.contains("line 52 | line 53 | line 54"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lookup_nobody_ids_succeeds_on_unix() {
+        let ids = lookup_nobody_ids();
+        assert!(ids.is_some(), "expected 'nobody' user to exist on Unix");
+        let (uid, _gid) = ids.unwrap();
+        assert_ne!(uid, 0, "'nobody' UID must be non-root");
     }
 }

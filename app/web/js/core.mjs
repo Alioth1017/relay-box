@@ -95,7 +95,41 @@ const state = {
   loginLockUntil: 0,
   lastTlsJobState: "",
   qrCopyValue: "",
-  themePref: localStorage.getItem("relay-theme") || "auto",
+  themePref: (() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      let consumed = false;
+      const qTheme = (params.get("theme") || "").trim().toLowerCase();
+      if (qTheme === "auto" || qTheme === "light" || qTheme === "dark") {
+        localStorage.setItem("relay-theme", qTheme);
+        params.delete("theme");
+        consumed = true;
+      }
+      const qLang = (params.get("lang") || "").trim();
+      if (qLang) {
+        const norm = qLang.toLowerCase().startsWith("zh") ? "zh-CN" : (qLang.toLowerCase() === "en" ? "en" : "");
+        if (norm) {
+          localStorage.setItem("relay-lang", norm);
+          params.delete("lang");
+          consumed = true;
+        }
+      }
+      if (consumed) {
+        const rest = params.toString();
+        const nextUrl = window.location.pathname + (rest ? `?${rest}` : "") + window.location.hash;
+        window.history.replaceState(null, "", nextUrl);
+      }
+      const pref = localStorage.getItem("relay-theme") || "auto";
+      if (pref === "dark" || pref === "light") {
+        document.documentElement.setAttribute("data-theme", pref);
+      } else {
+        document.documentElement.removeAttribute("data-theme");
+      }
+      return pref;
+    } catch {
+      return localStorage.getItem("relay-theme") || "auto";
+    }
+  })(),
   lang: window.RELAY_I18N.detectInitialLang(),
 };
 

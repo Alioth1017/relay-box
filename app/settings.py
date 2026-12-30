@@ -738,6 +738,7 @@ def desktop_settings_template() -> dict[str, Any]:
         }
     )
     tpl["regions"][0]["lan_port"] = 21811
+    tpl["regions"][0]["top_n"] = 5
     return tpl
 
 

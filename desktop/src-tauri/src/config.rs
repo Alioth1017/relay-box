@@ -129,18 +129,55 @@ pub struct RemoteNodeConfig {
     pub has_saved_credential: bool,
 }
 
+fn default_theme() -> String {
+    "auto".to_string()
+}
+
+fn default_lang() -> String {
+    "en".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_routing_mode() -> String {
+    "rule".to_string()
+}
+
+fn default_active_region() -> String {
+    "auto".to_string()
+}
+
 /// Persisted desktop UI preferences.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesktopPrefs {
+    #[serde(default = "default_theme")]
     pub theme: String,
+    #[serde(default = "default_lang")]
     pub lang: String,
+    #[serde(default = "default_true")]
+    pub auto_connect: bool,
+    #[serde(default)]
+    pub start_minimized: bool,
+    #[serde(default = "default_routing_mode")]
+    pub last_routing_mode: String,
+    #[serde(default = "default_active_region")]
+    pub last_active_region: String,
+    #[serde(default)]
+    pub restore_sysproxy: bool,
 }
 
 impl Default for DesktopPrefs {
     fn default() -> Self {
         Self {
-            theme: "auto".to_string(),
-            lang: "en".to_string(),
+            theme: default_theme(),
+            lang: default_lang(),
+            auto_connect: true,
+            start_minimized: false,
+            last_routing_mode: default_routing_mode(),
+            last_active_region: default_active_region(),
+            restore_sysproxy: false,
         }
     }
 }
@@ -168,6 +205,23 @@ pub fn normalize_lang(raw: &str) -> String {
         "zh-CN".to_string()
     } else {
         "en".to_string()
+    }
+}
+
+pub fn normalize_routing_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "global" => "global".to_string(),
+        "direct" => "direct".to_string(),
+        _ => "rule".to_string(),
+    }
+}
+
+pub fn normalize_region_pref(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) || trimmed.chars().count() > 48 {
+        "auto".to_string()
+    } else {
+        trimmed.to_string()
     }
 }
 
@@ -370,6 +424,8 @@ pub fn load_config(path: &Path) -> Result<DesktopConfig, ConfigError> {
             let mut cfg: DesktopConfig = serde_json::from_slice(&bytes)?;
             cfg.prefs.theme = normalize_theme(&cfg.prefs.theme);
             cfg.prefs.lang = normalize_lang(&cfg.prefs.lang);
+            cfg.prefs.last_routing_mode = normalize_routing_mode(&cfg.prefs.last_routing_mode);
+            cfg.prefs.last_active_region = normalize_region_pref(&cfg.prefs.last_active_region);
             Ok(cfg)
         }
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(DesktopConfig::default()),
@@ -519,6 +575,7 @@ mod tests {
             prefs: DesktopPrefs {
                 theme: "dark".to_string(),
                 lang: "zh-CN".to_string(),
+                ..DesktopPrefs::default()
             },
         };
         save_config(&paths.nodes_file, &cfg).expect("save config");
@@ -540,6 +597,33 @@ mod tests {
 
         let loaded = load_config(&paths.nodes_file).expect("load config");
         assert_eq!(loaded, cfg);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn desktop_prefs_deserializes_legacy_json_with_defaults() {
+        let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "relay-box-desktop-legacy-cfg-{}-{seq}",
+            std::process::id()
+        ));
+        let paths = DesktopPaths::from_root(dir.clone());
+        paths.ensure_dirs().expect("ensure dirs");
+        fs::write(
+            &paths.nodes_file,
+            r#"{"nodes":[],"prefs":{"theme":"dark","lang":"zh-CN"}}"#,
+        )
+        .expect("write legacy config");
+
+        let loaded = load_config(&paths.nodes_file).expect("load legacy config");
+        assert_eq!(loaded.prefs.theme, "dark");
+        assert_eq!(loaded.prefs.lang, "zh-CN");
+        assert!(loaded.prefs.auto_connect);
+        assert!(!loaded.prefs.start_minimized);
+        assert_eq!(loaded.prefs.last_routing_mode, "rule");
+        assert_eq!(loaded.prefs.last_active_region, "auto");
+        assert!(!loaded.prefs.restore_sysproxy);
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -75,20 +75,34 @@
               <span class="switch-track"><span class="switch-thumb"></span></span>
             </button>
           </div>
+          <div class="rail-control-row">
+            <span id="toggle-auto-connect-label" class="rail-control-label" data-i18n="nav.auto_connect">Auto-connect</span>
+            <button type="button" id="toggle-auto-connect" class="switch switch-sm" role="switch" aria-checked="true" aria-labelledby="toggle-auto-connect-label">
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+            </button>
+          </div>
+          <div class="rail-control-row">
+            <span id="toggle-start-minimized-label" class="rail-control-label" data-i18n="nav.start_minimized">Start in Tray</span>
+            <button type="button" id="toggle-start-minimized" class="switch switch-sm" role="switch" aria-checked="false" aria-labelledby="toggle-start-minimized-label">
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+            </button>
+          </div>
           <div class="rail-update-row">
             <button type="button" id="btn-check-updates" class="btn btn-secondary btn-sm rail-update-btn" data-i18n="nav.check_updates">Check Updates</button>
             <button type="button" id="btn-install-update" class="btn btn-primary btn-sm rail-update-btn" hidden data-i18n="nav.install_update">Install Update</button>
           </div>
           <p id="updater-status" class="rail-update-status" role="status" hidden></p>
         </div>
-        <div class="segmented segmented-sm" role="group" data-i18n-aria-label="nav.theme_label" aria-label="Theme">
-          <button type="button" class="seg-btn" data-set-theme="auto" data-i18n="theme.auto">Auto</button>
-          <button type="button" class="seg-btn" data-set-theme="light" data-i18n="theme.light">Light</button>
-          <button type="button" class="seg-btn" data-set-theme="dark" data-i18n="theme.dark">Dark</button>
-        </div>
-        <div class="segmented segmented-sm segmented-lang" role="group" data-i18n-aria-label="nav.lang_label" aria-label="Language">
-          <button type="button" class="seg-btn" data-set-lang="en">EN</button>
-          <button type="button" class="seg-btn" data-set-lang="zh-CN">中文</button>
+        <div class="rail-appearance-row">
+          <div class="segmented segmented-sm" role="group" data-i18n-aria-label="nav.theme_label" aria-label="Theme">
+            <button type="button" class="seg-btn" data-set-theme="auto" data-i18n="theme.auto">Auto</button>
+            <button type="button" class="seg-btn" data-set-theme="light" data-i18n="theme.light">Light</button>
+            <button type="button" class="seg-btn" data-set-theme="dark" data-i18n="theme.dark">Dark</button>
+          </div>
+          <div class="segmented segmented-sm segmented-lang" role="group" data-i18n-aria-label="nav.lang_label" aria-label="Language">
+            <button type="button" class="seg-btn" data-set-lang="en">EN</button>
+            <button type="button" class="seg-btn" data-set-lang="zh-CN">中文</button>
+          </div>
         </div>
       </footer>
     </aside>
@@ -102,16 +116,17 @@
 
       <!-- Local Core View -->
       <section id="view-local" class="stage-view">
-        <header class="stage-header">
+        <header class="stage-header stage-header-compact">
           <div class="stage-heading">
             <div class="title-row">
               <h1 data-i18n="local.title">Local Core</h1>
               <span id="local-status-pill" class="pill pill-status">Stopped</span>
             </div>
-            <p id="local-subtitle" class="muted">Core is stopped. Click Connect to start local routing.</p>
           </div>
           <div class="stage-actions">
-            <button type="button" id="btn-local-console" class="btn btn-secondary">
+            <button type="button" id="btn-local-sync" class="btn btn-ghost btn-sm" data-i18n="local.sync_sub">Sync Sub</button>
+            <button type="button" id="btn-local-edit-sub" class="btn btn-ghost btn-sm" data-i18n="local.manage_subs">Subscriptions</button>
+            <button type="button" id="btn-local-console" class="btn btn-secondary btn-sm">
               <svg class="btn-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M6.5 3.5H3.5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-3"/>
                 <path d="M9.5 2.5h4v4"/>
@@ -154,107 +169,98 @@
           </form>
         </section>
 
-        <!-- Hero Control Bar -->
+        <!-- Hero Control Bar with Inline Live Telemetry -->
         <section id="local-hero" class="card hero-card">
           <div class="hero-copy">
             <div class="hero-indicator" id="hero-indicator" aria-hidden="true">
               <span class="hero-ring"></span>
               <span class="hero-dot"></span>
             </div>
-            <div>
-              <h2 id="hero-title">Ready to connect</h2>
+            <div class="hero-text">
+              <div class="hero-title-row">
+                <h2 id="hero-title">Ready to connect</h2>
+                <span id="hero-node-pill" class="pill pill-xs pill-accent mono" hidden></span>
+              </div>
+              <div id="hero-metrics" class="hero-metrics" hidden>
+                <span class="hero-metric-item">↑ <strong id="metric-up" class="tabular">0 B/s</strong></span>
+                <span class="hero-metric-item">↓ <strong id="metric-down" class="tabular">0 B/s</strong></span>
+                <span class="hero-metric-item"><strong id="metric-conns" class="tabular">0</strong> <span data-i18n="local.metric_conns_short">conns</span></span>
+                <span class="hero-metric-item mono tabular">127.0.0.1:<strong id="metric-port">21810</strong></span>
+              </div>
               <p id="hero-desc" class="muted mono tabular">127.0.0.1:21810</p>
             </div>
           </div>
-          <button type="button" id="btn-local-toggle" class="btn btn-connect">
-            <svg class="power-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M10 2.75v6.5"/>
-              <path d="M5.4 5.65a6.5 6.5 0 1 0 9.2 0"/>
-            </svg>
-            <span id="btn-local-toggle-label" data-i18n="local.connect">Connect</span>
-          </button>
+          <div class="hero-actions">
+            <button type="button" id="btn-copy-proxy-cmd" class="btn btn-secondary btn-sm" data-i18n="local.copy_proxy_cmd">Copy Proxy Cmd</button>
+            <button type="button" id="btn-local-toggle" class="btn btn-connect">
+              <svg class="power-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M10 2.75v6.5"/>
+                <path d="M5.4 5.65a6.5 6.5 0 1 0 9.2 0"/>
+              </svg>
+              <span id="btn-local-toggle-label" data-i18n="local.connect">Connect</span>
+            </button>
+          </div>
         </section>
 
-        <!-- Two-Column Quick Controls -->
-        <div id="local-controls" class="grid-2">
-          <section class="card control-card">
-            <div class="card-head">
-              <div>
-                <h2 data-i18n="local.routing_title">Routing Mode</h2>
-                <p class="muted" data-i18n="local.routing_desc">Instant switch via local clash_mode (0 ms)</p>
-              </div>
+        <!-- Plan B Top 3-Column Equal-Height Quick Controls -->
+        <div id="local-quick-row" class="grid-3">
+          <section class="card quick-card">
+            <div class="quick-card-head">
+              <h2 data-i18n="local.routing_title">Routing Mode</h2>
+              <span class="pill pill-xs" data-i18n="local.routing_hint_short">CN direct</span>
             </div>
             <div class="segmented segmented-full" role="group" data-i18n-aria-label="local.routing_title" aria-label="Routing Mode">
-              <button type="button" class="seg-btn" data-routing-mode="rule" data-i18n="mode.rule_long">Rule (CN Direct)</button>
+              <button type="button" class="seg-btn" data-routing-mode="rule" data-i18n="mode.rule_long">Rule</button>
               <button type="button" class="seg-btn" data-routing-mode="global" data-i18n="mode.global">Global</button>
               <button type="button" class="seg-btn" data-routing-mode="direct" data-i18n="mode.direct">Direct</button>
             </div>
           </section>
 
-          <section class="card control-card">
-            <div class="card-head">
-              <div>
-                <h2 data-i18n="local.region_title">Region Selector</h2>
-                <p class="muted" data-i18n="local.region_desc">Instant outbound switch via desktop-out (0 ms)</p>
-              </div>
+          <article class="card quick-card">
+            <div class="quick-card-head">
+              <h2 data-i18n="local.sysproxy_title">System Proxy</h2>
+              <button type="button" id="toggle-sysproxy" class="switch switch-sm" role="switch" aria-checked="false" aria-labelledby="toggle-sysproxy-label">
+                <span id="toggle-sysproxy-label" class="visually-hidden" data-i18n="local.sysproxy_title">System Proxy</span>
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+              </button>
             </div>
-            <div id="region-pills" class="pill-group" role="group" aria-label="Region Selector"></div>
-          </section>
-        </div>
-
-        <!-- Two Toggle Cards -->
-        <div id="local-toggles" class="grid-2">
-          <article class="card toggle-card">
-            <div class="toggle-copy">
-              <div class="toggle-title-row">
-                <h2 data-i18n="local.sysproxy_title">System Proxy</h2>
-                <span class="pill pill-xs pill-ok-soft" id="sysproxy-guard-pill" data-i18n="local.sysproxy_guard">Crash-guard enabled</span>
-              </div>
-              <p class="muted mono tabular" id="sysproxy-desc">127.0.0.1:21810</p>
+            <div class="quick-card-meta">
+              <span class="mono tabular muted" id="sysproxy-desc">127.0.0.1:21810</span>
+              <span class="pill pill-xs pill-ok-soft" id="sysproxy-guard-pill" data-i18n="local.sysproxy_guard_short">Crash-guard</span>
             </div>
-            <button type="button" id="toggle-sysproxy" class="switch" role="switch" aria-checked="false" aria-labelledby="toggle-sysproxy-label">
-              <span id="toggle-sysproxy-label" class="visually-hidden" data-i18n="local.sysproxy_title">System Proxy</span>
-              <span class="switch-track"><span class="switch-thumb"></span></span>
-            </button>
           </article>
 
-          <article class="card toggle-card" id="tun-card">
-            <div class="toggle-copy">
-              <div class="toggle-title-row">
-                <h2 data-i18n="local.tun_title">TUN Virtual NIC</h2>
-                <span class="pill pill-xs" id="tun-badge">TUN</span>
-                <span class="pill pill-xs pill-warn-soft" id="tun-helper-pill" data-i18n="local.helper_not_installed">Not Installed</span>
-              </div>
-              <p class="muted" id="tun-desc">Transparent L3 capture for all apps and UDP traffic</p>
-              <div class="toggle-meta-row">
-                <button type="button" id="btn-helper-action" class="btn btn-secondary btn-sm" data-i18n="local.helper_install">Install Helper</button>
-              </div>
+          <article class="card quick-card" id="tun-card">
+            <div class="quick-card-head">
+              <h2 data-i18n="local.tun_title">TUN Virtual NIC</h2>
+              <button type="button" id="toggle-tun" class="switch switch-sm" role="switch" aria-checked="false" aria-labelledby="toggle-tun-label">
+                <span id="toggle-tun-label" class="visually-hidden" data-i18n="local.tun_title">TUN Virtual NIC</span>
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+              </button>
             </div>
-            <button type="button" id="toggle-tun" class="switch" role="switch" aria-checked="false" aria-labelledby="toggle-tun-label">
-              <span id="toggle-tun-label" class="visually-hidden" data-i18n="local.tun_title">TUN Virtual NIC</span>
-              <span class="switch-track"><span class="switch-thumb"></span></span>
-            </button>
+            <div class="quick-card-meta">
+              <span class="pill pill-xs" id="tun-badge">TUN</span>
+              <span class="pill pill-xs pill-warn-soft" id="tun-helper-pill" data-i18n="local.helper_not_installed">Not Installed</span>
+              <button type="button" id="btn-helper-action" class="btn btn-ghost btn-xs" data-i18n="local.helper_install">Install Helper</button>
+            </div>
+            <p class="quick-card-note muted" id="tun-desc">All apps &amp; UDP L3 capture</p>
           </article>
         </div>
 
-        <!-- Telemetry Strip -->
-        <section class="metrics-strip" aria-label="Telemetry">
-          <div class="metric-card">
-            <span class="metric-label" data-i18n="local.metric_up">Upload Rate</span>
-            <strong class="metric-value tabular" id="metric-up">0 B/s</strong>
+        <!-- Plan B Full-Width Region & 2-Column Node Grid -->
+        <section id="local-nodes-card" class="card nodes-card">
+          <div class="nodes-card-head">
+            <div class="nodes-head-left">
+              <h2 data-i18n="local.region_title">Region &amp; Node</h2>
+              <div id="region-pills" class="pill-group" role="group" aria-label="Region Selector"></div>
+            </div>
+            <div class="nodes-head-actions">
+              <button type="button" id="btn-probe-delays" class="btn btn-secondary btn-sm" data-i18n="local.probe_delays">Test</button>
+              <button type="button" id="btn-nodes-toggle" class="btn btn-ghost btn-sm" hidden></button>
+            </div>
           </div>
-          <div class="metric-card">
-            <span class="metric-label" data-i18n="local.metric_down">Download Rate</span>
-            <strong class="metric-value tabular" id="metric-down">0 B/s</strong>
-          </div>
-          <div class="metric-card">
-            <span class="metric-label" data-i18n="local.metric_conns">Active Connections</span>
-            <strong class="metric-value tabular" id="metric-conns">0</strong>
-          </div>
-          <div class="metric-card">
-            <span class="metric-label" data-i18n="local.metric_port">Active Port</span>
-            <strong class="metric-value mono tabular" id="metric-port">21810</strong>
-          </div>
+          <div id="active-node-bar" class="active-node-bar" hidden></div>
+          <div id="region-node-list" class="region-node-list" role="listbox" aria-label="Node list" hidden></div>
         </section>
 
         <!-- Collapsible Live Logs Drawer -->
@@ -272,6 +278,7 @@
                 <input type="checkbox" id="logs-autoscroll" checked>
                 <span data-i18n="local.logs_autoscroll">Auto-scroll</span>
               </label>
+              <button type="button" id="btn-logs-copy" class="btn btn-ghost btn-sm" data-i18n="local.logs_copy">Copy</button>
               <button type="button" id="btn-logs-refresh" class="btn btn-ghost btn-sm" data-i18n="local.logs_refresh">Refresh</button>
               <button type="button" id="btn-logs-clear" class="btn btn-ghost btn-sm" data-i18n="local.logs_clear">Clear</button>
             </div>
@@ -386,7 +393,7 @@
   </div>
 
   <!-- Add Remote Node Dialog -->
-  <dialog id="add-node-dialog" class="modal" aria-labelledby="add-node-title">
+  <dialog id="add-node-dialog" class="modal" closedby="any" aria-labelledby="add-node-title">
     <form id="add-node-form" class="modal-body" novalidate>
       <div class="modal-head">
         <div>
@@ -446,7 +453,7 @@
   </dialog>
 
   <!-- Confirm Remove Remote Node Dialog -->
-  <dialog id="confirm-remove-dialog" class="modal modal-sm" aria-labelledby="confirm-remove-title">
+  <dialog id="confirm-remove-dialog" class="modal modal-sm" closedby="any" aria-labelledby="confirm-remove-title">
     <div class="modal-body">
       <div class="modal-head">
         <h2 id="confirm-remove-title" data-i18n="dialog.remove_title">Remove Remote Node</h2>
@@ -457,6 +464,78 @@
         <button type="button" id="btn-cancel-remove" class="btn btn-ghost" data-i18n="dialog.cancel">Cancel</button>
         <button type="button" id="btn-confirm-remove" class="btn btn-danger" data-i18n="dialog.remove_confirm">Remove Node</button>
       </div>
+    </div>
+  </dialog>
+
+  <!-- Manage Local Subscriptions Dialog -->
+  <dialog id="edit-sub-dialog" class="modal" closedby="any" aria-labelledby="edit-sub-title">
+    <div class="modal-body">
+      <div class="modal-head">
+        <div>
+          <h2 id="edit-sub-title" data-i18n="dialog.manage_subs_title">Subscriptions</h2>
+          <p class="muted" data-i18n="dialog.manage_subs_desc">Add, enable, edit, or remove local subscription sources.</p>
+        </div>
+        <button type="button" id="btn-close-edit-sub-dialog" class="icon-btn" aria-label="Close">×</button>
+      </div>
+
+      <ul id="sub-manager-list" class="sub-manager-list" aria-label="Subscriptions"></ul>
+      <p id="sub-manager-empty" class="muted sub-manager-empty" hidden data-i18n="dialog.sub_empty">No subscriptions configured yet.</p>
+
+      <form id="edit-sub-form" class="sub-form-section" novalidate>
+        <div class="sub-form-head">
+          <h3 id="sub-form-heading" data-i18n="dialog.sub_form_add">Add Subscription</h3>
+          <button type="button" id="btn-sub-form-reset" class="btn btn-ghost btn-xs" hidden data-i18n="dialog.sub_reset_edit">Cancel Edit</button>
+        </div>
+        <div class="sub-form-grid">
+          <div class="field-group">
+            <label class="field-label" for="edit-sub-name" data-i18n="dialog.sub_name_label">Name</label>
+            <input
+              type="text"
+              id="edit-sub-name"
+              class="input"
+              maxlength="64"
+              autocomplete="off"
+              data-i18n-placeholder="dialog.sub_name_placeholder"
+              placeholder="e.g. Tokyo / Backup"
+            >
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="edit-sub-regex" data-i18n="dialog.sub_regex_label">Node Filter (Optional Regex)</label>
+            <input
+              type="text"
+              id="edit-sub-regex"
+              class="input mono"
+              maxlength="256"
+              autocomplete="off"
+              spellcheck="false"
+              data-i18n-placeholder="dialog.sub_regex_placeholder"
+              placeholder="e.g. JP|Tokyo"
+            >
+          </div>
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="edit-sub-url" data-i18n="local.sub_url_label">Subscription URL</label>
+          <div class="input-row">
+            <input
+              type="url"
+              id="edit-sub-url"
+              class="input mono"
+              autocomplete="off"
+              spellcheck="false"
+              data-i18n-placeholder="local.sub_url_placeholder"
+              placeholder="https://example.com/sub/..."
+              aria-describedby="edit-sub-hint"
+            >
+            <button type="button" id="btn-edit-sub-paste" class="btn btn-ghost" data-i18n="local.paste_btn">Paste</button>
+          </div>
+          <p id="edit-sub-hint" class="field-hint" data-i18n="local.sub_url_hint">Supports standard relay-box, Clash, or sing-box subscription links.</p>
+        </div>
+        <p id="edit-sub-error" class="field-error" role="alert" hidden></p>
+        <div class="modal-actions">
+          <button type="button" id="btn-cancel-edit-sub" class="btn btn-ghost" data-i18n="dialog.sub_close">Close</button>
+          <button type="submit" id="btn-submit-edit-sub" class="btn btn-primary" data-i18n="dialog.sub_add_btn">Add &amp; Sync</button>
+        </div>
+      </form>
     </div>
   </dialog>
 

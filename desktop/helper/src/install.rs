@@ -88,6 +88,8 @@ pub fn render_macos_launchd_plist(helper_bin: &Path, socket_path: &Path) -> Stri
 <dict>
   <key>Label</key>
   <string>io.github.alioth1017.relay-box-helper</string>
+  <key>GroupName</key>
+  <string>staff</string>
   <key>ProgramArguments</key>
   <array>
     <string>{bin}</string>
@@ -195,6 +197,16 @@ mod tests {
         assert!(plist.contains("helper&quot;&apos;&amp;.sock"));
         assert!(!plist.contains("App & <Support>"));
         assert!(plist.contains("<string>--run-daemon</string>"));
+    }
+
+    #[test]
+    fn macos_plist_sets_staff_group_name() {
+        let plist = render_macos_launchd_plist(
+            Path::new("/Library/Application Support/RelayBox/bin/relay-box-helper"),
+            Path::new("/var/run/relay-box/helper.sock"),
+        );
+        assert!(plist.contains("<key>GroupName</key>"));
+        assert!(plist.contains("<string>staff</string>"));
     }
 
     #[test]

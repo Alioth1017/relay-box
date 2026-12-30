@@ -19,18 +19,58 @@ const previewState = {
     lan_auto_port: 21810,
     routing_mode: "rule",
     active_region: "auto",
+    resolved_region: "us",
+    active_node_name: "anytls-us-01",
+    active_node_protocol: "anytls",
+    active_node_server: "us.example.com:23876",
     regions: [
-      { tag: "us", remark: "relay-US", delay_ms: 112 },
-      { tag: "jp", remark: "relay-JP", delay_ms: 48 },
-      { tag: "sg", remark: "relay-SG", delay_ms: 66 },
-      { tag: "de", remark: "relay-DE", delay_ms: 184 }
+      {
+        tag: "us",
+        remark: "relay-US",
+        delay_ms: 112,
+        protocol: "anytls",
+        server: "us.example.com",
+        server_port: 23876,
+        active_node: "anytls-us-01",
+        active_candidate: "us#1",
+        selector_group: "us",
+        selectable_count: 3,
+        total_nodes: 3,
+        top_n: 5,
+        nodes: [
+          { remark: "anytls-us-01", protocol: "anytls", server: "us.example.com", server_port: 23876, status: "selected", selected: true, pinned: false, candidate_tag: "us#1", delay_ms: 112 },
+          { remark: "vl-reality-us-02", protocol: "vless", server: "us2.example.com", server_port: 443, status: "selected", selected: false, pinned: false, candidate_tag: "us#2", delay_ms: 138 },
+          { remark: "hy2-us-03", protocol: "hysteria2", server: "us3.example.com", server_port: 8443, status: "selected", selected: false, pinned: false, candidate_tag: "us#3", delay_ms: 156 }
+        ]
+      },
+      {
+        tag: "jp",
+        remark: "relay-JP",
+        delay_ms: 48,
+        protocol: "vless",
+        server: "jp.example.com",
+        server_port: 443,
+        active_node: "vl-tokyo-01",
+        active_candidate: "jp",
+        selector_group: "jp",
+        selectable_count: 1,
+        total_nodes: 2,
+        top_n: 1,
+        nodes: [
+          { remark: "vl-tokyo-01", protocol: "vless", server: "jp.example.com", server_port: 443, status: "selected", selected: true, pinned: false, candidate_tag: "jp", delay_ms: 48 },
+          { remark: "anytls-osaka-02", protocol: "anytls", server: "jp2.example.com", server_port: 8443, status: "candidate", selected: false, pinned: false, candidate_tag: "", delay_ms: null }
+        ]
+      },
+      { tag: "sg", remark: "relay-SG", delay_ms: 66, protocol: "vless", server: "", server_port: null, active_node: "", active_candidate: "", selector_group: "", selectable_count: 0, total_nodes: 0, top_n: 1, nodes: [] },
+      { tag: "de", remark: "relay-DE", delay_ms: 184, protocol: "anytls", server: "", server_port: null, active_node: "", active_candidate: "", selector_group: "", selectable_count: 0, total_nodes: 0, top_n: 1, nodes: [] }
     ],
     system_proxy_enabled: false,
     tun_enabled: false,
+    helper_outdated: false,
     tun_capability: {
       capable: false,
       helper_installed: false,
-      reason: "M2 privileged helper is not installed yet."
+      reason: "Privileged TUN helper is not installed yet."
     },
     up_bps: 184320,
     down_bps: 2457600,
@@ -65,9 +105,18 @@ const previewState = {
   ],
   prefs: {
     theme: "auto",
-    lang: "en"
+    lang: "en",
+    auto_connect: true,
+    start_minimized: false
   }
 };
+
+const previewSubscriptions = [
+  { tag: "us", remark: "relay-US", sub_url: "https://sub-us.example.com/demo", enabled: true, top_n: 5, node_regex: "", lan_port: 21811 },
+  { tag: "jp", remark: "relay-JP", sub_url: "https://sub-jp.example.com/demo", enabled: true, top_n: 1, node_regex: "JP|Tokyo", lan_port: 21812 },
+  { tag: "sg", remark: "relay-SG", sub_url: "https://sub-sg.example.com/demo", enabled: true, top_n: 1, node_regex: "", lan_port: 21813 },
+  { tag: "de", remark: "relay-DE", sub_url: "https://sub-de.example.com/demo", enabled: true, top_n: 1, node_regex: "", lan_port: 21814 }
+];
 
 const state = {
   data: null,
@@ -75,17 +124,44 @@ const state = {
   theme: "auto",
   lang: "en",
   autostartEnabled: false,
+  autoConnect: true,
+  startMinimized: false,
   busyLocal: false,
   busyHelper: false,
+  busyProbe: false,
+  busySync: false,
+  busyUpgradePool: false,
   busyUpdater: false,
+  busySubSubmit: false,
+  subscriptions: [],
+  editingSubTag: null,
+  pendingDeleteSubTag: null,
+  deleteConfirmTimer: null,
   updaterResult: null,
+  viewingRegion: null,
+  nodesExpanded: null,
   logsOpen: false,
   logs: [],
   doctorByNode: new Map(),
   probeResult: null,
   pendingRemoveId: null,
-  pollTimer: null
+  pollTimer: null,
+  lastRefreshAt: 0,
+  mutationEpoch: 0,
+  inflightMutations: 0,
+  pendingKeys: new Set()
 };
+
+function beginOptimistic(key) {
+  state.mutationEpoch += 1;
+  state.inflightMutations += 1;
+  if (key) state.pendingKeys.add(key);
+}
+
+function endOptimistic(key) {
+  state.inflightMutations = Math.max(0, state.inflightMutations - 1);
+  if (key) state.pendingKeys.delete(key);
+}
 
 const $ = (id) => document.getElementById(id);
 
@@ -149,6 +225,63 @@ function showToast(message, variant = "ok") {
   }, 3400);
 }
 
+const copyTimers = new WeakMap();
+
+function legacyCopyText(text) {
+  const previousFocus = document.activeElement;
+  const field = document.createElement("textarea");
+  field.value = text;
+  field.setAttribute("readonly", "");
+  field.style.cssText = "position:fixed;inset-block-start:0;opacity:0";
+  document.body.append(field);
+  field.select();
+  try {
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    field.remove();
+    if (previousFocus && typeof previousFocus.focus === "function") {
+      previousFocus.focus({ preventScroll: true });
+    }
+  }
+}
+
+async function copyTextWithFeedback(button, text, okMsgKey = "toast.copied") {
+  if (!text) return false;
+  let ok = false;
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    } else {
+      ok = legacyCopyText(text);
+    }
+  } catch {
+    ok = legacyCopyText(text);
+  }
+  if (button) {
+    clearTimeout(copyTimers.get(button));
+    button.removeAttribute("data-copied");
+    button.removeAttribute("data-failed");
+    button.setAttribute(ok ? "data-copied" : "data-failed", "");
+    copyTimers.set(button, window.setTimeout(() => {
+      button.removeAttribute("data-copied");
+      button.removeAttribute("data-failed");
+    }, 1800));
+  }
+  showToast(ok ? tr(okMsgKey) : tr("toast.copy_failed"), ok ? "ok" : "warn");
+  return ok;
+}
+
+function buildTerminalProxyCommand(port) {
+  const p = Number(port) || 21810;
+  if (navigator.userAgent.toLowerCase().includes("win")) {
+    return `set http_proxy=http://127.0.0.1:${p} && set https_proxy=http://127.0.0.1:${p}`;
+  }
+  return `export https_proxy=http://127.0.0.1:${p} http_proxy=http://127.0.0.1:${p} all_proxy=socks5://127.0.0.1:${p}`;
+}
+
 async function ipcCall(cmd, args = {}) {
   if (IS_TAURI) {
     return tauriInvoke(cmd, args);
@@ -182,7 +315,154 @@ function previewInvoke(cmd, args) {
       return structuredClone(previewState.local);
     case "local_switch_region":
       previewState.local.active_region = String(args.target || "auto");
+      previewState.local.resolved_region = previewState.local.active_region === "auto"
+        ? (previewState.local.regions[0]?.tag || "")
+        : previewState.local.active_region;
+      {
+        const reg = previewState.local.regions.find((r) => r.tag === previewState.local.resolved_region);
+        previewState.local.active_node_name = reg?.active_node || "";
+        previewState.local.active_node_protocol = reg?.protocol || "";
+        previewState.local.active_node_server = reg?.server
+          ? (reg.server_port ? `${reg.server}:${reg.server_port}` : reg.server)
+          : "";
+      }
       return structuredClone(previewState.local);
+    case "local_select_node": {
+      const reg = previewState.local.regions.find((r) => r.tag === args.regionTag);
+      if (reg && Array.isArray(reg.nodes)) {
+        for (const n of reg.nodes) {
+          n.selected = n.remark === args.nodeRemark;
+        }
+        reg.active_node = String(args.nodeRemark || "");
+        previewState.local.active_region = reg.tag;
+        previewState.local.resolved_region = reg.tag;
+        previewState.local.active_node_name = reg.active_node;
+        const chosen = reg.nodes.find((n) => n.selected);
+        if (chosen) {
+          previewState.local.active_node_protocol = chosen.protocol || "";
+          previewState.local.active_node_server = chosen.server
+            ? (chosen.server_port ? `${chosen.server}:${chosen.server_port}` : chosen.server)
+            : "";
+        }
+      }
+      return structuredClone(previewState.local);
+    }
+    case "local_probe_delays":
+      return structuredClone(previewState.local);
+    case "local_sync_subscription":
+      return {
+        view: structuredClone(previewState.local),
+        changed: false,
+        regions_count: previewState.local.regions.length,
+        cache_fallback_tags: []
+      };
+    case "local_get_subscription":
+      return {
+        sub_url: "https://sub.example.com/demo",
+        region_count: previewState.local.regions.length,
+        default_region_tag: previewState.local.regions[0]?.tag || "us",
+        top_n: previewState.local.regions[0]?.top_n || 5
+      };
+    case "local_update_subscription":
+      previewState.local.setup_mode = false;
+      return structuredClone(previewState.local);
+    case "local_list_subscriptions":
+      return structuredClone(previewSubscriptions);
+    case "local_add_subscription": {
+      const slugBase = String(args.remark || "sub").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "sub";
+      let tag = slugBase;
+      let i = 2;
+      while (previewSubscriptions.some((s) => s.tag === tag)) {
+        tag = `${slugBase}-${i++}`;
+      }
+      const nextPort = 21811 + previewSubscriptions.length;
+      const item = {
+        tag,
+        remark: String(args.remark || tag),
+        sub_url: String(args.subUrl || ""),
+        enabled: true,
+        top_n: 5,
+        node_regex: String(args.nodeRegex || ""),
+        lan_port: nextPort
+      };
+      previewSubscriptions.push(item);
+      previewState.local.regions.push({
+        tag: item.tag,
+        remark: item.remark,
+        delay_ms: null,
+        protocol: "",
+        server: "",
+        server_port: null,
+        active_node: "",
+        active_candidate: "",
+        selector_group: "",
+        selectable_count: 0,
+        total_nodes: 0,
+        top_n: 5,
+        nodes: []
+      });
+      previewState.local.setup_mode = false;
+      return structuredClone(previewState.local);
+    }
+    case "local_save_subscription_item": {
+      const item = previewSubscriptions.find((s) => s.tag === args.tag);
+      if (!item) throw new Error(`subscription '${args.tag}' not found`);
+      if (args.enabled === false && previewSubscriptions.filter((s) => s.enabled && s.tag !== item.tag).length === 0) {
+        throw new Error("At least one subscription must remain enabled");
+      }
+      if (args.remark != null && String(args.remark).trim()) item.remark = String(args.remark).trim();
+      if (args.subUrl != null && String(args.subUrl).trim()) item.sub_url = String(args.subUrl).trim();
+      if (typeof args.enabled === "boolean") item.enabled = args.enabled;
+      if (typeof args.topN === "number") item.top_n = Math.min(5, Math.max(1, args.topN));
+      if (args.nodeRegex != null) item.node_regex = String(args.nodeRegex).trim();
+      const regIdx = previewState.local.regions.findIndex((r) => r.tag === item.tag);
+      if (!item.enabled && regIdx >= 0) {
+        previewState.local.regions.splice(regIdx, 1);
+      } else if (item.enabled && regIdx < 0) {
+        previewState.local.regions.push({
+          tag: item.tag,
+          remark: item.remark,
+          delay_ms: null,
+          protocol: "",
+          server: "",
+          server_port: null,
+          active_node: "",
+          active_candidate: "",
+          selector_group: "",
+          selectable_count: 0,
+          total_nodes: 0,
+          top_n: item.top_n,
+          nodes: []
+        });
+      } else if (regIdx >= 0) {
+        previewState.local.regions[regIdx].remark = item.remark;
+        previewState.local.regions[regIdx].top_n = item.top_n;
+      }
+      return structuredClone(previewState.local);
+    }
+    case "local_delete_subscription": {
+      if (previewSubscriptions.length <= 1) throw new Error("Cannot delete the last subscription");
+      const idx = previewSubscriptions.findIndex((s) => s.tag === args.tag);
+      if (idx < 0) throw new Error(`subscription '${args.tag}' not found`);
+      const othersEnabled = previewSubscriptions.some((s, i) => i !== idx && s.enabled);
+      if (!othersEnabled) throw new Error("At least one enabled subscription must remain");
+      previewSubscriptions.splice(idx, 1);
+      const regIdx = previewState.local.regions.findIndex((r) => r.tag === args.tag);
+      if (regIdx >= 0) previewState.local.regions.splice(regIdx, 1);
+      if (previewState.local.active_region === args.tag) previewState.local.active_region = "auto";
+      return structuredClone(previewState.local);
+    }
+    case "local_upgrade_node_pool": {
+      const reg = previewState.local.regions.find((r) => r.tag === args.regionTag);
+      if (reg) {
+        reg.top_n = Math.min(5, Math.max(1, Number(args.topN) || 5));
+        reg.selectable_count = reg.nodes.length;
+        reg.nodes.forEach((n, idx) => {
+          n.candidate_tag = `${reg.tag}#${idx + 1}`;
+        });
+      }
+      return structuredClone(previewState.local);
+    }
     case "local_set_routing_mode":
       previewState.local.routing_mode = String(args.mode || "rule");
       return structuredClone(previewState.local);
@@ -194,6 +474,9 @@ function previewInvoke(cmd, args) {
         throw new Error(previewState.local.tun_capability?.reason || "TUN helper unavailable");
       }
       previewState.local.tun_enabled = Boolean(args.enabled);
+      if (args.enabled && previewState.local.system_proxy_enabled) {
+        previewState.local.system_proxy_enabled = false;
+      }
       return structuredClone(previewState.local);
     case "helper_status":
       return {
@@ -210,13 +493,16 @@ function previewInvoke(cmd, args) {
         helper_installed: true,
         reason: ""
       };
+      previewState.local.helper_outdated = false;
       return {
         ...structuredClone(previewState.local.tun_capability),
+        helper_outdated: false,
         socket_path: "/var/run/relay-box/helper.sock",
         install_supported: true
       };
     case "helper_uninstall":
       previewState.local.tun_enabled = false;
+      previewState.local.helper_outdated = false;
       previewState.local.tun_capability = {
         capable: false,
         platform_ok: true,
@@ -333,8 +619,14 @@ function previewInvoke(cmd, args) {
     case "node_import_sub_to_local":
       return { ok: true };
     case "save_prefs":
-      previewState.prefs = { theme: args.theme, lang: args.lang };
-      return { ok: true };
+      previewState.prefs = {
+        ...previewState.prefs,
+        theme: args.theme,
+        lang: args.lang,
+        auto_connect: args.autoConnect ?? previewState.prefs.auto_connect,
+        start_minimized: args.startMinimized ?? previewState.prefs.start_minimized
+      };
+      return { ok: true, prefs: structuredClone(previewState.prefs) };
     default:
       throw new Error(`Unsupported command: ${cmd}`);
   }
@@ -374,7 +666,12 @@ async function persistPrefs() {
     // ignore storage errors in restricted webviews
   }
   try {
-    await ipcCall("save_prefs", { theme: state.theme, lang: state.lang });
+    await ipcCall("save_prefs", {
+      theme: state.theme,
+      lang: state.lang,
+      autoConnect: Boolean(state.autoConnect),
+      startMinimized: Boolean(state.startMinimized)
+    });
   } catch {
     // non-fatal preference save error
   }
@@ -494,6 +791,20 @@ function renderRail() {
   }
 }
 
+function getViewedRegion(local) {
+  const regions = Array.isArray(local?.regions) ? local.regions : [];
+  const activeRegion = local?.active_region || "auto";
+  const resolvedTag = local?.resolved_region || (activeRegion === "auto" ? (regions[0]?.tag || "") : activeRegion);
+  if (state.viewingRegion) {
+    const found = regions.find((r) => r && r.tag === state.viewingRegion);
+    if (found) return found;
+  }
+  if (resolvedTag && resolvedTag !== "direct") {
+    return regions.find((r) => r && r.tag === resolvedTag) || null;
+  }
+  return null;
+}
+
 function renderLocalView() {
   const local = state.data?.local;
   if (!local) return;
@@ -521,9 +832,12 @@ function renderLocalView() {
     statusPill.className = "pill";
   }
 
-  $("local-subtitle").textContent = isSetup
-    ? tr("local.subtitle_setup")
-    : (isConnected ? tr("local.subtitle_running", { mode: modeText }) : tr("local.subtitle_stopped"));
+  const subtitleEl = $("local-subtitle");
+  if (subtitleEl) {
+    subtitleEl.textContent = isSetup
+      ? tr("local.subtitle_setup")
+      : (isConnected ? tr("local.subtitle_running", { mode: modeText }) : tr("local.subtitle_stopped"));
+  }
 
   const errBanner = $("local-error-banner");
   if (local.last_error) {
@@ -535,21 +849,45 @@ function renderLocalView() {
 
   $("local-onboarding").hidden = !isSetup;
   $("local-hero").hidden = isSetup;
-  $("local-controls").hidden = isSetup;
-  $("local-toggles").hidden = isSetup;
+  const quickRow = $("local-quick-row");
+  if (quickRow) quickRow.hidden = isSetup;
+  const nodesCard = $("local-nodes-card");
+  if (nodesCard) nodesCard.hidden = isSetup;
+  const syncBtnHeader = $("btn-local-sync");
+  const editSubBtnHeader = $("btn-local-edit-sub");
+  if (syncBtnHeader) {
+    syncBtnHeader.hidden = isSetup;
+    syncBtnHeader.disabled = state.busySync || state.busyLocal;
+    syncBtnHeader.textContent = state.busySync ? tr("local.syncing_sub") : tr("local.sync_sub");
+  }
+  if (editSubBtnHeader) {
+    editSubBtnHeader.hidden = isSetup;
+    editSubBtnHeader.disabled = state.busySync || state.busyLocal;
+  }
 
-  // Hero card
+  // Hero card with inline live telemetry
   const heroCard = $("local-hero");
   const heroInd = $("hero-indicator");
+  const heroNodePill = $("hero-node-pill");
+  const heroMetrics = $("hero-metrics");
+  const heroDesc = $("hero-desc");
   heroCard.classList.toggle("is-connected", isConnected);
   heroInd.classList.toggle("is-connected", isConnected && !state.busyLocal);
   heroInd.classList.toggle("is-busy", state.busyLocal);
   $("hero-title").textContent = isConnected
     ? tr("local.hero_connected_title")
     : tr("local.hero_stopped_title");
-  $("hero-desc").textContent = isConnected
-    ? tr("local.hero_connected_desc", { port, version: local.version || "—" })
-    : tr("local.hero_stopped_desc", { port });
+  if (heroNodePill) {
+    const showNodePill = isConnected && Boolean(local.active_node_name) && local.active_region !== "direct";
+    heroNodePill.hidden = !showNodePill;
+    heroNodePill.textContent = showNodePill ? local.active_node_name : "";
+    heroNodePill.title = showNodePill ? local.active_node_name : "";
+  }
+  if (heroMetrics) heroMetrics.hidden = !isConnected;
+  if (heroDesc) {
+    heroDesc.hidden = isConnected;
+    if (!isConnected) heroDesc.textContent = tr("local.hero_stopped_desc", { port });
+  }
 
   const toggleBtn = $("btn-local-toggle");
   toggleBtn.disabled = state.busyLocal;
@@ -560,18 +898,29 @@ function renderLocalView() {
 
   // Routing mode segmented buttons
   const activeMode = local.routing_mode || "rule";
+  const routingPending = state.pendingKeys.has("routing");
   document.querySelectorAll("[data-routing-mode]").forEach((btn) => {
     const active = btn.getAttribute("data-routing-mode") === activeMode;
     btn.classList.toggle("is-active", active);
+    btn.classList.toggle("is-pending", active && routingPending);
     btn.setAttribute("aria-pressed", String(active));
-    btn.disabled = state.busyLocal;
+    btn.disabled = false;
   });
 
-  // Region selector pills
+  // Region selector pills (click region to preview nodes; double-click or button to switch live traffic)
   const regionBox = $("region-pills");
   regionBox.replaceChildren();
   const activeRegion = local.active_region || "auto";
-  const makeRegionPill = (target, label, delayMs = null) => {
+  const regions = Array.isArray(local.regions) ? local.regions : [];
+  const resolvedTag = local.resolved_region || (activeRegion === "auto" ? (regions[0]?.tag || "") : activeRegion);
+  if (state.viewingRegion && !regions.some((r) => r && r.tag === state.viewingRegion)) {
+    state.viewingRegion = null;
+  }
+  const viewedRegObj = getViewedRegion(local);
+  const viewedTag = viewedRegObj?.tag || "";
+  const isLiveRegion = (tag) => activeRegion !== "direct" && tag === resolvedTag;
+
+  const makeSpecialPill = (target, label) => {
     const b = document.createElement("button");
     b.type = "button";
     const active = activeRegion === target;
@@ -581,57 +930,361 @@ function renderLocalView() {
     const lbl = document.createElement("span");
     lbl.textContent = label;
     b.appendChild(lbl);
-    if (typeof delayMs === "number" && Number.isFinite(delayMs) && delayMs > 0) {
-      const d = document.createElement("span");
-      d.className = "region-delay";
-      if (delayMs < 100) d.classList.add("is-fast");
-      else if (delayMs < 200) d.classList.add("is-mid");
-      else d.classList.add("is-slow");
-      d.textContent = tr("local.delay_ms", { ms: Math.round(delayMs) });
-      b.appendChild(d);
-    }
-    b.addEventListener("click", () => onSwitchRegion(target));
+    b.addEventListener("click", () => {
+      if (target === "auto" && activeRegion === "auto") {
+        state.viewingRegion = null;
+        render();
+        return;
+      }
+      onSwitchRegion(target);
+    });
     return b;
   };
-  regionBox.appendChild(makeRegionPill("auto", tr("local.region_auto")));
-  const regions = Array.isArray(local.regions) ? local.regions : [];
+
+  const makeRegionPill = (r) => {
+    const target = r.tag;
+    const label = r.remark || r.tag;
+    const delayMs = r.delay_ms;
+    const b = document.createElement("button");
+    b.type = "button";
+    const live = isLiveRegion(target);
+    const viewing = viewedTag === target;
+    const directActive = activeRegion === target;
+    if (directActive && viewing) {
+      b.className = "region-pill is-active";
+    } else if (state.viewingRegion === target && viewing && live) {
+      b.className = "region-pill is-viewing is-live-region";
+    } else if (viewing && !live) {
+      b.className = "region-pill is-viewing";
+    } else if (live) {
+      b.className = "region-pill is-live-region";
+    } else {
+      b.className = "region-pill";
+    }
+    b.setAttribute("aria-pressed", String(viewing || directActive));
+    b.disabled = state.busyLocal;
+    const tipParts = [];
+    if (typeof delayMs === "number" && Number.isFinite(delayMs) && delayMs > 0) {
+      tipParts.push(tr("local.delay_ms", { ms: Math.round(delayMs) }));
+    }
+    if (live) {
+      tipParts.push(
+        activeRegion === "auto"
+          ? tr("local.region_auto_resolved_tip", { region: label })
+          : tr("local.region_live_tip")
+      );
+    }
+    tipParts.push(tr("local.region_browse_tip"));
+    b.title = tipParts.join(" · ");
+    if (live) {
+      const dot = document.createElement("span");
+      dot.className = "region-live-dot";
+      dot.setAttribute("aria-hidden", "true");
+      b.appendChild(dot);
+    }
+    const lbl = document.createElement("span");
+    lbl.textContent = label;
+    b.appendChild(lbl);
+    b.addEventListener("click", () => {
+      state.viewingRegion = target;
+      state.nodesExpanded = true;
+      render();
+    });
+    b.addEventListener("dblclick", () => onSwitchRegion(target));
+    return b;
+  };
+
+  regionBox.appendChild(makeSpecialPill("auto", tr("local.region_auto")));
   for (const r of regions) {
     if (!r || !r.tag) continue;
-    regionBox.appendChild(makeRegionPill(r.tag, r.remark || r.tag, r.delay_ms));
+    regionBox.appendChild(makeRegionPill(r));
   }
-  regionBox.appendChild(makeRegionPill("direct", tr("local.region_direct")));
+  regionBox.appendChild(makeSpecialPill("direct", tr("local.region_direct")));
+
+  // Probe delays button
+  const probeBtn = $("btn-probe-delays");
+  if (probeBtn) {
+    probeBtn.disabled = state.busyLocal || state.busyProbe || !isConnected;
+    probeBtn.textContent = state.busyProbe ? tr("local.probing_delays") : tr("local.probe_delays");
+  }
+
+  // Active / previewed node summary bar & 2-column node grid
+  const activeNodeBar = $("active-node-bar");
+  const toggleNodesBtn = $("btn-nodes-toggle");
+  const nodeListEl = $("region-node-list");
+  if (activeNodeBar && nodeListEl) {
+    const nodeItems = Array.isArray(viewedRegObj?.nodes) ? viewedRegObj.nodes : [];
+
+    if (!viewedRegObj) {
+      activeNodeBar.hidden = true;
+      activeNodeBar.classList.remove("is-browsing");
+      nodeListEl.hidden = true;
+      activeNodeBar.replaceChildren();
+      nodeListEl.replaceChildren();
+      if (toggleNodesBtn) toggleNodesBtn.hidden = true;
+    } else {
+      const isViewingLive = activeRegion !== "direct" && viewedRegObj.tag === resolvedTag;
+      const expanded = state.nodesExpanded === null ? nodeItems.length > 1 : Boolean(state.nodesExpanded);
+      if (toggleNodesBtn) {
+        toggleNodesBtn.hidden = nodeItems.length === 0;
+        toggleNodesBtn.textContent = expanded
+          ? tr("local.nodes_hide")
+          : tr("local.nodes_show", { count: nodeItems.length });
+      }
+
+      activeNodeBar.replaceChildren();
+      activeNodeBar.classList.toggle("is-browsing", !isViewingLive);
+      const metaRow = document.createElement("div");
+      metaRow.className = "active-node-meta";
+
+      const actionsRow = document.createElement("div");
+      actionsRow.className = "active-node-actions";
+
+      const viewedLabel = viewedRegObj.remark || viewedRegObj.tag;
+      if (!isViewingLive) {
+        const liveRegObj = resolvedTag && resolvedTag !== "direct"
+          ? regions.find((r) => r.tag === resolvedTag) || null
+          : null;
+        let liveLabel = "";
+        if (activeRegion === "direct") {
+          liveLabel = tr("local.region_direct");
+        } else if (liveRegObj) {
+          const base = liveRegObj.remark || liveRegObj.tag;
+          liveLabel = activeRegion === "auto" ? `${tr("local.region_auto")} → ${base}` : base;
+        }
+        const previewSpan = document.createElement("span");
+        previewSpan.textContent = liveLabel
+          ? tr("local.browsing_region_meta", { region: viewedLabel, count: nodeItems.length, live: liveLabel })
+          : tr("local.browsing_region_simple", { region: viewedLabel, count: nodeItems.length });
+        metaRow.appendChild(previewSpan);
+        if (typeof viewedRegObj.delay_ms === "number" && viewedRegObj.delay_ms > 0) {
+          const dEl = document.createElement("span");
+          dEl.className = "region-delay";
+          if (viewedRegObj.delay_ms < 100) dEl.classList.add("is-fast");
+          else if (viewedRegObj.delay_ms < 200) dEl.classList.add("is-mid");
+          else dEl.classList.add("is-slow");
+          dEl.textContent = tr("local.delay_ms", { ms: Math.round(viewedRegObj.delay_ms) });
+          metaRow.appendChild(dEl);
+        }
+      } else {
+        const nodeNameText = local.active_node_name || viewedRegObj.active_node || viewedLabel;
+        if (activeRegion === "auto") {
+          const autoSpan = document.createElement("span");
+          autoSpan.textContent = tr("local.active_node_auto_via", {
+            region: viewedLabel,
+            node: nodeNameText
+          });
+          metaRow.appendChild(autoSpan);
+        } else if (!expanded) {
+          const curSpan = document.createElement("span");
+          curSpan.textContent = `${tr("local.active_node_label")}: ${nodeNameText}`;
+          metaRow.appendChild(curSpan);
+        } else {
+          const exitLbl = document.createElement("span");
+          exitLbl.textContent = tr("local.landing_label");
+          metaRow.appendChild(exitLbl);
+        }
+
+        const proto = local.active_node_protocol || viewedRegObj.protocol || "";
+        if (proto) {
+          const pPill = document.createElement("span");
+          pPill.className = "pill pill-xs";
+          pPill.textContent = proto;
+          metaRow.appendChild(pPill);
+        }
+        const serverDisp = local.active_node_server || (
+          viewedRegObj.server
+            ? (viewedRegObj.server_port ? `${viewedRegObj.server}:${viewedRegObj.server_port}` : viewedRegObj.server)
+            : ""
+        );
+        if (serverDisp) {
+          const sEl = document.createElement("span");
+          sEl.className = "mono tabular";
+          sEl.textContent = serverDisp;
+          metaRow.appendChild(sEl);
+        }
+        if (typeof viewedRegObj.delay_ms === "number" && viewedRegObj.delay_ms > 0) {
+          const dEl = document.createElement("span");
+          dEl.className = "region-delay";
+          if (viewedRegObj.delay_ms < 100) dEl.classList.add("is-fast");
+          else if (viewedRegObj.delay_ms < 200) dEl.classList.add("is-mid");
+          else dEl.classList.add("is-slow");
+          dEl.textContent = tr("local.delay_ms", { ms: Math.round(viewedRegObj.delay_ms) });
+          metaRow.appendChild(dEl);
+        }
+      }
+      activeNodeBar.appendChild(metaRow);
+
+      const topN = Number(viewedRegObj.top_n) || 1;
+      const canUpgrade = nodeItems.length > 1 && (Number(viewedRegObj.selectable_count) || 0) <= 1 && topN <= 1;
+      if (canUpgrade) {
+        const poolInline = document.createElement("div");
+        poolInline.className = "node-pool-inline";
+        const hintSpan = document.createElement("span");
+        hintSpan.textContent = tr("local.node_pool_short");
+        const upBtn = document.createElement("button");
+        upBtn.type = "button";
+        upBtn.className = "btn btn-secondary btn-xs";
+        upBtn.disabled = state.busyUpgradePool || state.busyLocal;
+        upBtn.textContent = state.busyUpgradePool ? tr("local.node_pool_upgrading") : tr("local.node_pool_upgrade");
+        upBtn.addEventListener("click", () => onUpgradeNodePool(viewedRegObj.tag, 5));
+        poolInline.appendChild(hintSpan);
+        poolInline.appendChild(upBtn);
+        actionsRow.appendChild(poolInline);
+      }
+
+      if (!isViewingLive) {
+        if (resolvedTag && resolvedTag !== "direct") {
+          const backBtn = document.createElement("button");
+          backBtn.type = "button";
+          backBtn.className = "btn btn-ghost btn-xs";
+          backBtn.textContent = tr("local.back_to_active");
+          backBtn.addEventListener("click", () => {
+            state.viewingRegion = null;
+            render();
+          });
+          actionsRow.appendChild(backBtn);
+        }
+        const switchBtn = document.createElement("button");
+        switchBtn.type = "button";
+        switchBtn.className = "btn btn-primary btn-xs";
+        switchBtn.disabled = state.busyLocal;
+        switchBtn.textContent = tr("local.switch_to_region", { region: viewedLabel });
+        switchBtn.addEventListener("click", () => onSwitchRegion(viewedRegObj.tag));
+        actionsRow.appendChild(switchBtn);
+      } else if (activeRegion === "auto" && state.viewingRegion === viewedRegObj.tag) {
+        const pinBtn = document.createElement("button");
+        pinBtn.type = "button";
+        pinBtn.className = "btn btn-secondary btn-xs";
+        pinBtn.disabled = state.busyLocal;
+        pinBtn.textContent = tr("local.lock_to_region", { region: viewedLabel });
+        pinBtn.addEventListener("click", () => onSwitchRegion(viewedRegObj.tag));
+        actionsRow.appendChild(pinBtn);
+      }
+
+      if (actionsRow.childElementCount > 0) {
+        activeNodeBar.appendChild(actionsRow);
+      }
+      activeNodeBar.hidden = metaRow.childElementCount === 0 && actionsRow.childElementCount === 0;
+
+      nodeListEl.hidden = !expanded;
+      nodeListEl.replaceChildren();
+      if (expanded) {
+        if (!nodeItems.length) {
+          const empty = document.createElement("div");
+          empty.className = "node-empty";
+          empty.textContent = tr("local.nodes_empty");
+          nodeListEl.appendChild(empty);
+        } else {
+          for (const n of nodeItems) {
+            const row = document.createElement("button");
+            row.type = "button";
+            const nodeKey = `node:${viewedRegObj.tag}:${n.remark}`;
+            const isActiveLiveNode = isViewingLive && Boolean(n.selected);
+            const isStandbyNode = !isViewingLive && Boolean(n.selected);
+            row.className = isActiveLiveNode
+              ? "node-row is-active"
+              : (isStandbyNode ? "node-row is-standby" : "node-row");
+            if (state.pendingKeys.has(nodeKey)) row.classList.add("is-pending");
+            row.setAttribute("role", "option");
+            row.setAttribute("aria-selected", String(isActiveLiveNode));
+            row.disabled = false;
+            row.title = n.server
+              ? (n.server_port ? `${n.remark} (${n.server}:${n.server_port})` : `${n.remark} (${n.server})`)
+              : n.remark;
+
+            const left = document.createElement("span");
+            left.className = "node-row-left";
+            const dot = document.createElement("span");
+            dot.className = "node-dot";
+            const nName = document.createElement("span");
+            nName.className = "node-row-name";
+            nName.textContent = n.remark;
+            left.appendChild(dot);
+            left.appendChild(nName);
+            row.appendChild(left);
+
+            const right = document.createElement("span");
+            right.className = "node-row-right";
+            if (n.protocol) {
+              const pBadge = document.createElement("span");
+              pBadge.className = "pill pill-xs";
+              pBadge.textContent = n.protocol;
+              right.appendChild(pBadge);
+            }
+            if (n.candidate_tag && viewedRegObj.selectable_count > 1) {
+              const iBadge = document.createElement("span");
+              iBadge.className = "pill pill-xs pill-ok-soft";
+              iBadge.textContent = tr("local.node_instant");
+              right.appendChild(iBadge);
+            }
+            if (typeof n.delay_ms === "number" && n.delay_ms > 0) {
+              const d = document.createElement("span");
+              d.className = "region-delay";
+              if (n.delay_ms < 100) d.classList.add("is-fast");
+              else if (n.delay_ms < 200) d.classList.add("is-mid");
+              else d.classList.add("is-slow");
+              d.textContent = tr("local.delay_ms", { ms: Math.round(n.delay_ms) });
+              right.appendChild(d);
+            }
+            row.appendChild(right);
+
+            row.addEventListener("click", () => {
+              onSelectNode(viewedRegObj.tag, n.remark, n.candidate_tag || null);
+            });
+            nodeListEl.appendChild(row);
+          }
+        }
+      }
+    }
+  }
 
   // System Proxy card
-  $("sysproxy-desc").textContent = tr("local.sysproxy_desc", { port });
+  $("sysproxy-desc").textContent = `127.0.0.1:${port}`;
   const sysBtn = $("toggle-sysproxy");
   sysBtn.setAttribute("aria-checked", String(Boolean(local.system_proxy_enabled)));
-  sysBtn.disabled = state.busyLocal;
+  sysBtn.classList.toggle("is-pending", state.pendingKeys.has("sysproxy"));
+  sysBtn.disabled = false;
 
   // TUN card
   const driver = detectTunDriver();
   const tunCap = local.tun_capability || {};
   const tunCapable = Boolean(tunCap.capable);
   const helperInstalled = Boolean(tunCap.helper_installed);
+  const helperOutdated = Boolean(helperInstalled && local.helper_outdated);
   const tunBadge = $("tun-badge");
   const helperPill = $("tun-helper-pill");
   const helperBtn = $("btn-helper-action");
   const tunCard = $("tun-card");
   const tunBtn = $("toggle-tun");
-  tunCard.classList.toggle("is-disabled", !tunCapable);
-  if (tunCapable) {
+  const tunDescEl = $("tun-desc");
+  tunCard.classList.toggle("is-disabled", !tunCapable || helperOutdated);
+  if (helperOutdated) {
+    tunBadge.textContent = tr("local.tun_badge_unavailable", { driver });
+    tunBadge.className = "pill pill-xs pill-warn-soft";
+    const hint = tr("local.helper_outdated_hint");
+    tunDescEl.textContent = hint;
+    tunDescEl.setAttribute("title", hint);
+    tunCard.setAttribute("title", hint);
+  } else if (tunCapable) {
     tunBadge.textContent = tr("local.tun_badge_capable", { driver });
     tunBadge.className = local.tun_enabled ? "pill pill-xs pill-ok-soft" : "pill pill-xs pill-accent";
-    $("tun-desc").textContent = tr("local.tun_desc");
+    tunDescEl.textContent = tr("local.tun_desc_short");
+    tunDescEl.removeAttribute("title");
     tunCard.removeAttribute("title");
   } else {
     tunBadge.textContent = tr("local.tun_badge_unavailable", { driver });
     tunBadge.className = "pill pill-xs pill-warn-soft";
     const reason = tunCap.reason || tr("local.tun_helper_hint");
-    $("tun-desc").textContent = reason;
+    tunDescEl.textContent = reason;
+    tunDescEl.setAttribute("title", reason);
     tunCard.setAttribute("title", reason);
   }
   if (helperPill) {
-    if (helperInstalled && tunCapable) {
+    if (helperOutdated) {
+      helperPill.textContent = tr("local.helper_outdated");
+      helperPill.className = "pill pill-xs pill-warn-soft";
+    } else if (helperInstalled && tunCapable) {
       helperPill.textContent = tr("local.helper_ready");
       helperPill.className = "pill pill-xs pill-ok-soft";
     } else if (helperInstalled) {
@@ -643,15 +1296,20 @@ function renderLocalView() {
     }
   }
   if (helperBtn) {
-    helperBtn.disabled = state.busyHelper || state.busyLocal;
+    helperBtn.disabled = state.busyHelper;
+    helperBtn.className = helperOutdated ? "btn btn-primary btn-xs" : "btn btn-ghost btn-xs";
     if (state.busyHelper) {
-      helperBtn.textContent = helperInstalled ? tr("local.helper_uninstalling") : tr("local.helper_installing");
+      if (helperOutdated) helperBtn.textContent = tr("local.helper_updating");
+      else helperBtn.textContent = helperInstalled ? tr("local.helper_uninstalling") : tr("local.helper_installing");
+    } else if (helperOutdated) {
+      helperBtn.textContent = tr("local.helper_update");
     } else {
       helperBtn.textContent = helperInstalled ? tr("local.helper_uninstall") : tr("local.helper_install");
     }
   }
   tunBtn.setAttribute("aria-checked", String(Boolean(local.tun_enabled)));
-  tunBtn.disabled = state.busyLocal || (!tunCapable && !local.tun_enabled);
+  tunBtn.classList.toggle("is-pending", state.pendingKeys.has("tun"));
+  tunBtn.disabled = (!tunCapable || helperOutdated) && !local.tun_enabled;
 
   // Telemetry strip
   $("metric-up").textContent = formatRate(local.up_bps);
@@ -805,100 +1463,570 @@ function render() {
   }
 }
 
-async function refreshState() {
+async function refreshState(force = false) {
+  if (!force && state.inflightMutations > 0) return;
+  const epoch = state.mutationEpoch;
+  state.lastRefreshAt = Date.now();
   try {
     const next = await ipcCall("desktop_get_state");
-    if (next && typeof next === "object") {
-      state.data = next;
-      render();
+    if (!next || typeof next !== "object") return;
+    if (!force && (state.mutationEpoch !== epoch || state.inflightMutations > 0)) {
+      return;
     }
+    state.data = next;
+    render();
   } catch (err) {
     showToast(tr("toast.error_prefix", { msg: extractErrorMessage(err) }), "danger");
   }
 }
 
-async function onToggleLocalConnect() {
-  if (state.busyLocal || !state.data?.local) return;
-  const targetConnected = !state.data.local.connected;
-  state.busyLocal = true;
+function refreshStateThrottled(minGapMs = 800) {
+  if (Date.now() - state.lastRefreshAt >= minGapMs && state.inflightMutations === 0) {
+    refreshState();
+  }
+}
+
+async function onSyncLocalSubscription() {
+  if (state.busySync || state.busyLocal || !state.data?.local) return;
+  state.busySync = true;
   render();
   try {
-    await ipcCall("local_set_connected", { connected: targetConnected });
-    await refreshState();
-    showToast(targetConnected ? tr("toast.connected") : tr("toast.disconnected"), "ok");
+    const res = await ipcCall("local_sync_subscription");
+    if (res?.view && typeof res.view === "object") {
+      state.data.local = { ...state.data.local, ...res.view };
+    }
+    if (res?.changed) {
+      showToast(tr("toast.sub_synced_changed", { count: res.regions_count || 0 }), "ok");
+    } else {
+      showToast(tr("toast.sub_synced_noop"), "ok");
+    }
   } catch (err) {
     showToast(tr("toast.error_prefix", { msg: extractErrorMessage(err) }), "danger");
   } finally {
+    state.busySync = false;
+    render();
+  }
+}
+
+function resetSubForm() {
+  state.editingSubTag = null;
+  const heading = $("sub-form-heading");
+  const resetBtn = $("btn-sub-form-reset");
+  const nameInput = $("edit-sub-name");
+  const urlInput = $("edit-sub-url");
+  const regexInput = $("edit-sub-regex");
+  const errEl = $("edit-sub-error");
+  const submitBtn = $("btn-submit-edit-sub");
+  if (heading) heading.textContent = tr("dialog.sub_form_add");
+  if (resetBtn) resetBtn.hidden = true;
+  if (nameInput) nameInput.value = "";
+  if (urlInput) urlInput.value = "";
+  if (regexInput) regexInput.value = "";
+  if (errEl) errEl.hidden = true;
+  if (submitBtn && !state.busySubSubmit) submitBtn.textContent = tr("dialog.sub_add_btn");
+  renderSubManagerList();
+}
+
+function startEditSubItem(item) {
+  if (!item) return;
+  state.editingSubTag = item.tag;
+  const heading = $("sub-form-heading");
+  const resetBtn = $("btn-sub-form-reset");
+  const nameInput = $("edit-sub-name");
+  const urlInput = $("edit-sub-url");
+  const regexInput = $("edit-sub-regex");
+  const errEl = $("edit-sub-error");
+  const submitBtn = $("btn-submit-edit-sub");
+  if (heading) heading.textContent = tr("dialog.sub_form_edit", { name: item.remark || item.tag, tag: item.tag });
+  if (resetBtn) resetBtn.hidden = false;
+  if (nameInput) nameInput.value = item.remark || item.tag;
+  if (urlInput) urlInput.value = item.sub_url || "";
+  if (regexInput) regexInput.value = item.node_regex || "";
+  if (errEl) errEl.hidden = true;
+  if (submitBtn && !state.busySubSubmit) submitBtn.textContent = tr("dialog.sub_save_btn");
+  renderSubManagerList();
+  urlInput?.focus();
+}
+
+function renderSubManagerList() {
+  const listEl = $("sub-manager-list");
+  const emptyEl = $("sub-manager-empty");
+  if (!listEl || !emptyEl) return;
+  const items = Array.isArray(state.subscriptions) ? state.subscriptions : [];
+  emptyEl.hidden = items.length > 0;
+  listEl.hidden = items.length === 0;
+  listEl.replaceChildren();
+  const enabledCount = items.filter((it) => it.enabled).length;
+
+  for (const item of items) {
+    const li = document.createElement("li");
+    li.className = "sub-item";
+    if (!item.enabled) li.classList.add("is-disabled");
+    if (state.editingSubTag === item.tag) li.classList.add("is-editing");
+
+    const main = document.createElement("div");
+    main.className = "sub-item-main";
+    const head = document.createElement("div");
+    head.className = "sub-item-head";
+    const nameEl = document.createElement("span");
+    nameEl.className = "sub-item-name";
+    nameEl.textContent = item.remark || item.tag;
+    const tagBadge = document.createElement("span");
+    tagBadge.className = "pill pill-xs mono";
+    tagBadge.textContent = item.tag;
+    head.appendChild(nameEl);
+    head.appendChild(tagBadge);
+    if (item.node_regex) {
+      const rxBadge = document.createElement("span");
+      rxBadge.className = "pill pill-xs mono";
+      rxBadge.textContent = item.node_regex;
+      head.appendChild(rxBadge);
+    }
+    const urlEl = document.createElement("span");
+    urlEl.className = "sub-item-url mono";
+    urlEl.textContent = formatHostname(item.sub_url) || item.sub_url || "—";
+    urlEl.title = item.sub_url || "";
+    main.appendChild(head);
+    main.appendChild(urlEl);
+
+    const actions = document.createElement("div");
+    actions.className = "sub-item-actions";
+
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "switch switch-sm";
+    toggle.setAttribute("role", "switch");
+    toggle.setAttribute("aria-checked", String(Boolean(item.enabled)));
+    toggle.setAttribute("aria-label", tr("dialog.sub_enable_aria", { name: item.remark || item.tag }));
+    toggle.disabled = state.busySubSubmit || (item.enabled && enabledCount <= 1);
+    const track = document.createElement("span");
+    track.className = "switch-track";
+    const thumb = document.createElement("span");
+    thumb.className = "switch-thumb";
+    track.appendChild(thumb);
+    toggle.appendChild(track);
+    toggle.addEventListener("click", () => onToggleSubEnabled(item));
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "btn btn-ghost btn-xs";
+    editBtn.disabled = state.busySubSubmit;
+    editBtn.textContent = tr("dialog.sub_edit_btn");
+    editBtn.addEventListener("click", () => startEditSubItem(item));
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    const isConfirming = state.pendingDeleteSubTag === item.tag;
+    delBtn.className = isConfirming ? "btn btn-danger btn-xs" : "btn btn-danger-ghost btn-xs";
+    const otherEnabled = items.some((s) => s.tag !== item.tag && s.enabled);
+    delBtn.disabled = state.busySubSubmit || items.length <= 1 || !otherEnabled;
+    delBtn.textContent = isConfirming ? tr("dialog.sub_delete_confirm") : tr("dialog.sub_delete_btn");
+    delBtn.addEventListener("click", () => onDeleteSubItem(item));
+
+    actions.appendChild(toggle);
+    actions.appendChild(editBtn);
+    actions.appendChild(delBtn);
+
+    li.appendChild(main);
+    li.appendChild(actions);
+    listEl.appendChild(li);
+  }
+}
+
+async function reloadSubscriptionsList() {
+  try {
+    const items = await ipcCall("local_list_subscriptions");
+    state.subscriptions = Array.isArray(items) ? items : [];
+  } catch {
+    state.subscriptions = [];
+  }
+  renderSubManagerList();
+}
+
+async function onToggleSubEnabled(item) {
+  if (!item || state.busySubSubmit) return;
+  const prev = Boolean(item.enabled);
+  const next = !prev;
+  item.enabled = next;
+  state.busySubSubmit = true;
+  renderSubManagerList();
+  try {
+    const updated = await ipcCall("local_save_subscription_item", {
+      tag: item.tag,
+      enabled: next
+    });
+    if (updated && typeof updated === "object" && "regions" in updated) {
+      state.data.local = { ...state.data.local, ...updated };
+      render();
+    }
+    showToast(tr(next ? "toast.sub_toggled_on" : "toast.sub_toggled_off", { name: item.remark || item.tag }), "ok");
+  } catch (err) {
+    item.enabled = prev;
+    showToast(tr("toast.error_prefix", { msg: extractErrorMessage(err) }), "danger");
+  } finally {
+    state.busySubSubmit = false;
+    await reloadSubscriptionsList();
+  }
+}
+
+async function onDeleteSubItem(item) {
+  if (!item || state.busySubSubmit) return;
+  if (state.pendingDeleteSubTag !== item.tag) {
+    state.pendingDeleteSubTag = item.tag;
+    window.clearTimeout(state.deleteConfirmTimer);
+    state.deleteConfirmTimer = window.setTimeout(() => {
+      state.pendingDeleteSubTag = null;
+      renderSubManagerList();
+    }, 4000);
+    renderSubManagerList();
+    return;
+  }
+  window.clearTimeout(state.deleteConfirmTimer);
+  state.pendingDeleteSubTag = null;
+  state.busySubSubmit = true;
+  renderSubManagerList();
+  try {
+    const updated = await ipcCall("local_delete_subscription", { tag: item.tag });
+    if (updated && typeof updated === "object" && "regions" in updated) {
+      state.data.local = { ...state.data.local, ...updated };
+      render();
+    }
+    if (state.editingSubTag === item.tag) resetSubForm();
+    showToast(tr("toast.sub_deleted", { name: item.remark || item.tag }), "ok");
+  } catch (err) {
+    showToast(tr("toast.error_prefix", { msg: extractErrorMessage(err) }), "danger");
+  } finally {
+    state.busySubSubmit = false;
+    await reloadSubscriptionsList();
+  }
+}
+
+async function openEditSubDialog() {
+  state.pendingDeleteSubTag = null;
+  window.clearTimeout(state.deleteConfirmTimer);
+  resetSubForm();
+  await reloadSubscriptionsList();
+  const dialog = $("edit-sub-dialog");
+  if (typeof dialog.showModal === "function") dialog.showModal();
+  $("edit-sub-name")?.focus();
+}
+
+async function onEditSubSubmit(ev) {
+  ev.preventDefault();
+  if (state.busySubSubmit) return;
+  const nameInput = $("edit-sub-name");
+  const urlInput = $("edit-sub-url");
+  const regexInput = $("edit-sub-regex");
+  const errEl = $("edit-sub-error");
+  const btn = $("btn-submit-edit-sub");
+  const remark = nameInput.value.trim();
+  const subUrl = urlInput.value.trim();
+  const nodeRegex = regexInput.value.trim();
+  errEl.hidden = true;
+  if (!remark) {
+    errEl.textContent = tr("dialog.err_sub_name_required");
+    errEl.hidden = false;
+    nameInput.focus();
+    return;
+  }
+  if (!isValidHttpUrl(subUrl, false)) {
+    errEl.textContent = tr("local.sub_url_invalid");
+    errEl.hidden = false;
+    urlInput.focus();
+    return;
+  }
+  const editingTag = state.editingSubTag;
+  state.busySubSubmit = true;
+  btn.disabled = true;
+  btn.textContent = tr("dialog.sub_saving");
+  renderSubManagerList();
+  try {
+    let updated;
+    if (editingTag) {
+      updated = await ipcCall("local_save_subscription_item", {
+        tag: editingTag,
+        remark,
+        subUrl,
+        nodeRegex
+      });
+      showToast(tr("toast.sub_updated"), "ok");
+    } else {
+      updated = await ipcCall("local_add_subscription", {
+        remark,
+        subUrl,
+        nodeRegex
+      });
+      showToast(tr("toast.sub_added", { name: remark }), "ok");
+    }
+    if (updated && typeof updated === "object" && "regions" in updated) {
+      state.data.local = { ...state.data.local, ...updated };
+      render();
+    }
+    resetSubForm();
+    await reloadSubscriptionsList();
+  } catch (err) {
+    errEl.textContent = extractErrorMessage(err);
+    errEl.hidden = false;
+  } finally {
+    state.busySubSubmit = false;
+    btn.disabled = false;
+    btn.textContent = state.editingSubTag ? tr("dialog.sub_save_btn") : tr("dialog.sub_add_btn");
+    renderSubManagerList();
+  }
+}
+
+async function onUpgradeNodePool(regionTag, topN = 5) {
+  if (state.busyUpgradePool || state.busyLocal || !regionTag) return;
+  state.busyUpgradePool = true;
+  render();
+  try {
+    const updated = await ipcCall("local_upgrade_node_pool", { regionTag, topN });
+    if (updated && typeof updated === "object" && "regions" in updated) {
+      state.data.local = { ...state.data.local, ...updated };
+    }
+    showToast(tr("toast.node_pool_upgraded", { count: topN }), "ok");
+  } catch (err) {
+    showToast(tr("toast.error_prefix", { msg: extractErrorMessage(err) }), "danger");
+  } finally {
+    state.busyUpgradePool = false;
+    render();
+  }
+}
+
+async function onToggleLocalConnect() {
+  if (!state.data?.local) return;
+  const prevLocal = structuredClone(state.data.local);
+  const targetConnected = !state.data.local.connected;
+  beginOptimistic("connect");
+  state.busyLocal = true;
+  state.data.local.connected = targetConnected;
+  state.data.local.running = targetConnected;
+  state.data.local.last_error = "";
+  if (!targetConnected) {
+    state.data.local.up_bps = 0;
+    state.data.local.down_bps = 0;
+    state.data.local.active_conns = 0;
+    state.data.local.system_proxy_enabled = false;
+  }
+  render();
+  try {
+    const updated = await ipcCall("local_set_connected", { connected: targetConnected });
+    if (updated && typeof updated === "object" && "connected" in updated) {
+      state.data.local = { ...state.data.local, ...updated };
+    }
+    showToast(targetConnected ? tr("toast.connected") : tr("toast.disconnected"), "ok");
+  } catch (err) {
+    state.data.local = prevLocal;
+    state.data.local.last_error = extractErrorMessage(err);
+    showToast(tr("toast.error_prefix", { msg: extractErrorMessage(err) }), "danger");
+  } finally {
+    endOptimistic("connect");
     state.busyLocal = false;
     render();
   }
 }
 
 async function onSwitchRoutingMode(mode) {
-  if (state.busyLocal || !state.data?.local) return;
+  if (!state.data?.local) return;
   if (state.data.local.routing_mode === mode) return;
+  const prevMode = state.data.local.routing_mode;
+  beginOptimistic("routing");
+  state.data.local.routing_mode = mode;
+  render();
   try {
-    await ipcCall("local_set_routing_mode", { mode });
-    state.data.local.routing_mode = mode;
-    render();
+    const updated = await ipcCall("local_set_routing_mode", { mode });
+    if (updated && typeof updated === "object" && "routing_mode" in updated) {
+      state.data.local = { ...state.data.local, ...updated };
+    }
     showToast(tr("toast.routing_updated", { mode: modeLabel(mode) }), "ok");
   } catch (err) {
+    state.data.local.routing_mode = prevMode;
     showToast(tr("toast.error_prefix", { msg: extractErrorMessage(err) }), "danger");
+  } finally {
+    endOptimistic("routing");
+    render();
   }
 }
 
 async function onSwitchRegion(target) {
-  if (state.busyLocal || !state.data?.local) return;
+  if (!state.data?.local) return;
+  const prevLocal = structuredClone(state.data.local);
+  state.viewingRegion = null;
+  beginOptimistic("region");
+  state.data.local.active_region = target;
+  if (target === "direct") {
+    state.data.local.resolved_region = "direct";
+    state.data.local.active_node_name = "";
+    state.data.local.active_node_protocol = "direct";
+    state.data.local.active_node_server = "";
+  } else {
+    const regions = Array.isArray(state.data.local.regions) ? state.data.local.regions : [];
+    const resolved = target === "auto" ? (regions[0]?.tag || "") : target;
+    state.data.local.resolved_region = resolved;
+    const regObj = regions.find((r) => r.tag === resolved);
+    if (regObj) {
+      state.data.local.active_node_name = regObj.active_node || "";
+      state.data.local.active_node_protocol = regObj.protocol || "";
+      state.data.local.active_node_server = regObj.server
+        ? (regObj.server_port ? `${regObj.server}:${regObj.server_port}` : regObj.server)
+        : "";
+    }
+  }
+  render();
   try {
-    await ipcCall("local_switch_region", { target });
-    state.data.local.active_region = target;
-    render();
+    const updated = await ipcCall("local_switch_region", { target });
+    if (updated && typeof updated === "object" && "active_region" in updated) {
+      state.data.local = { ...state.data.local, ...updated };
+    }
     const label = target === "auto"
       ? tr("local.region_auto")
       : (target === "direct" ? tr("local.region_direct") : target);
     showToast(tr("toast.region_updated", { target: label }), "ok");
   } catch (err) {
+    state.data.local = prevLocal;
     showToast(tr("toast.error_prefix", { msg: extractErrorMessage(err) }), "danger");
+  } finally {
+    endOptimistic("region");
+    render();
+  }
+}
+
+async function onSelectNode(regionTag, nodeRemark, candidateTag) {
+  if (!state.data?.local) return;
+  const nodeKey = `node:${regionTag}:${nodeRemark}`;
+  const prevLocal = structuredClone(state.data.local);
+  state.viewingRegion = null;
+  beginOptimistic(nodeKey);
+  state.data.local.active_region = regionTag;
+  state.data.local.resolved_region = regionTag;
+  state.data.local.active_node_name = nodeRemark;
+  const regObj = (state.data.local.regions || []).find((r) => r.tag === regionTag);
+  if (regObj && Array.isArray(regObj.nodes)) {
+    regObj.active_node = nodeRemark;
+    for (const n of regObj.nodes) {
+      n.selected = n.remark === nodeRemark;
+    }
+    const chosen = regObj.nodes.find((n) => n.selected);
+    if (chosen) {
+      state.data.local.active_node_protocol = chosen.protocol || "";
+      state.data.local.active_node_server = chosen.server
+        ? (chosen.server_port ? `${chosen.server}:${chosen.server_port}` : chosen.server)
+        : "";
+    }
+  }
+  render();
+  try {
+    const updated = await ipcCall("local_select_node", {
+      regionTag,
+      nodeRemark,
+      candidateTag: candidateTag || null
+    });
+    if (updated && typeof updated === "object" && "regions" in updated) {
+      state.data.local = { ...state.data.local, ...updated };
+    }
+    showToast(tr("toast.node_selected", { name: nodeRemark }), "ok");
+  } catch (err) {
+    state.data.local = prevLocal;
+    showToast(tr("toast.error_prefix", { msg: extractErrorMessage(err) }), "danger");
+  } finally {
+    endOptimistic(nodeKey);
+    render();
+  }
+}
+
+async function onProbeDelays() {
+  if (state.busyProbe || state.busyLocal || !state.data?.local) return;
+  const viewedReg = getViewedRegion(state.data.local);
+  const regionTag = viewedReg?.tag || null;
+  state.busyProbe = true;
+  render();
+  try {
+    const updated = await ipcCall("local_probe_delays", { regionTag });
+    if (updated && typeof updated === "object" && "regions" in updated) {
+      state.data.local = { ...state.data.local, ...updated };
+    }
+    showToast(tr("toast.delays_updated"), "ok");
+  } catch (err) {
+    showToast(tr("toast.error_prefix", { msg: extractErrorMessage(err) }), "danger");
+  } finally {
+    state.busyProbe = false;
+    render();
   }
 }
 
 async function onToggleSysProxy() {
   if (!state.data?.local) return;
-  const next = !state.data.local.system_proxy_enabled;
+  const prev = Boolean(state.data.local.system_proxy_enabled);
+  const next = !prev;
+  beginOptimistic("sysproxy");
+  state.data.local.system_proxy_enabled = next;
+  render();
   try {
-    await ipcCall("local_set_system_proxy", { enabled: next });
-    state.data.local.system_proxy_enabled = next;
-    render();
+    const updated = await ipcCall("local_set_system_proxy", { enabled: next });
+    if (updated && typeof updated === "object" && "system_proxy_enabled" in updated) {
+      state.data.local = { ...state.data.local, ...updated };
+    }
     showToast(next ? tr("toast.sysproxy_on") : tr("toast.sysproxy_off"), "ok");
   } catch (err) {
+    state.data.local.system_proxy_enabled = prev;
     showToast(tr("toast.error_prefix", { msg: extractErrorMessage(err) }), "danger");
+  } finally {
+    endOptimistic("sysproxy");
+    render();
   }
 }
 
 async function onToggleTun() {
   if (!state.data?.local) return;
-  const next = !state.data.local.tun_enabled;
+  const prevTun = Boolean(state.data.local.tun_enabled);
+  const prevSysProxy = Boolean(state.data.local.system_proxy_enabled);
+  const next = !prevTun;
+  beginOptimistic("tun");
+  state.data.local.tun_enabled = next;
+  if (next && prevSysProxy) state.data.local.system_proxy_enabled = false;
+  render();
   try {
-    await ipcCall("local_set_tun", { enabled: next });
-    state.data.local.tun_enabled = next;
-    render();
-    showToast(next ? tr("toast.tun_on") : tr("toast.tun_off"), "ok");
+    const updated = await ipcCall("local_set_tun", { enabled: next });
+    if (updated && typeof updated === "object" && "tun_enabled" in updated) {
+      state.data.local = { ...state.data.local, ...updated };
+    }
+    if (next && prevSysProxy && !state.data.local.system_proxy_enabled) {
+      showToast(tr("toast.tun_on_disabled_sysproxy"), "ok");
+    } else {
+      showToast(next ? tr("toast.tun_on") : tr("toast.tun_off"), "ok");
+    }
   } catch (err) {
+    state.data.local.tun_enabled = prevTun;
+    state.data.local.system_proxy_enabled = prevSysProxy;
     showToast(tr("toast.error_prefix", { msg: extractErrorMessage(err) }), "danger");
+  } finally {
+    endOptimistic("tun");
+    render();
   }
 }
 
 async function onHelperAction() {
   if (state.busyHelper || !state.data?.local) return;
   const installed = Boolean(state.data.local.tun_capability?.helper_installed);
+  const outdated = Boolean(installed && state.data.local.helper_outdated);
+  const isInstallOrUpdate = !installed || outdated;
   state.busyHelper = true;
   render();
   try {
-    const cmd = installed ? "helper_uninstall" : "helper_install";
+    const cmd = isInstallOrUpdate ? "helper_install" : "helper_uninstall";
     await ipcCall(cmd);
-    await refreshState();
-    showToast(installed ? tr("toast.helper_uninstalled") : tr("toast.helper_installed"), "ok");
+    await refreshState(true);
+    const nowInstalled = Boolean(state.data?.local?.tun_capability?.helper_installed);
+    if (isInstallOrUpdate && !nowInstalled) {
+      const reason = state.data?.local?.tun_capability?.reason || tr("local.tun_helper_hint");
+      showToast(tr("toast.error_prefix", { msg: reason }), "danger");
+    } else if (outdated) {
+      showToast(tr("toast.helper_updated"), "ok");
+    } else {
+      showToast(installed ? tr("toast.helper_uninstalled") : tr("toast.helper_installed"), "ok");
+    }
   } catch (err) {
+    await refreshState(true).catch(() => {});
     showToast(tr("toast.error_prefix", { msg: extractErrorMessage(err) }), "danger");
   } finally {
     state.busyHelper = false;
@@ -1079,6 +2207,14 @@ function renderNativeControls() {
   if (autoBtn) {
     autoBtn.setAttribute("aria-checked", String(Boolean(state.autostartEnabled)));
   }
+  const autoConnBtn = $("toggle-auto-connect");
+  if (autoConnBtn) {
+    autoConnBtn.setAttribute("aria-checked", String(Boolean(state.autoConnect)));
+  }
+  const startMinBtn = $("toggle-start-minimized");
+  if (startMinBtn) {
+    startMinBtn.setAttribute("aria-checked", String(Boolean(state.startMinimized)));
+  }
   const checkBtn = $("btn-check-updates");
   const installBtn = $("btn-install-update");
   const statusEl = $("updater-status");
@@ -1117,13 +2253,56 @@ async function refreshAutostart() {
 }
 
 async function onToggleAutostart() {
-  const next = !state.autostartEnabled;
+  const prev = Boolean(state.autostartEnabled);
+  const next = !prev;
+  state.autostartEnabled = next;
+  renderNativeControls();
   try {
     const actual = await ipcCall("set_autostart", { enabled: next });
     state.autostartEnabled = Boolean(actual);
     renderNativeControls();
     showToast(state.autostartEnabled ? tr("toast.autostart_on") : tr("toast.autostart_off"), "ok");
   } catch (err) {
+    state.autostartEnabled = prev;
+    renderNativeControls();
+    showToast(tr("toast.error_prefix", { msg: extractErrorMessage(err) }), "danger");
+  }
+}
+
+async function onToggleAutoConnect() {
+  const prev = Boolean(state.autoConnect);
+  state.autoConnect = !prev;
+  renderNativeControls();
+  try {
+    await ipcCall("save_prefs", {
+      theme: state.theme,
+      lang: state.lang,
+      autoConnect: Boolean(state.autoConnect),
+      startMinimized: Boolean(state.startMinimized)
+    });
+    showToast(state.autoConnect ? tr("toast.auto_connect_on") : tr("toast.auto_connect_off"), "ok");
+  } catch (err) {
+    state.autoConnect = prev;
+    renderNativeControls();
+    showToast(tr("toast.error_prefix", { msg: extractErrorMessage(err) }), "danger");
+  }
+}
+
+async function onToggleStartMinimized() {
+  const prev = Boolean(state.startMinimized);
+  state.startMinimized = !prev;
+  renderNativeControls();
+  try {
+    await ipcCall("save_prefs", {
+      theme: state.theme,
+      lang: state.lang,
+      autoConnect: Boolean(state.autoConnect),
+      startMinimized: Boolean(state.startMinimized)
+    });
+    showToast(state.startMinimized ? tr("toast.start_minimized_on") : tr("toast.start_minimized_off"), "ok");
+  } catch (err) {
+    state.startMinimized = prev;
+    renderNativeControls();
     showToast(tr("toast.error_prefix", { msg: extractErrorMessage(err) }), "danger");
   }
 }
@@ -1349,6 +2528,8 @@ function bindEvents() {
 
   $("btn-open-add-node").addEventListener("click", openAddNodeDialog);
   $("toggle-autostart")?.addEventListener("click", onToggleAutostart);
+  $("toggle-auto-connect")?.addEventListener("click", onToggleAutoConnect);
+  $("toggle-start-minimized")?.addEventListener("click", onToggleStartMinimized);
   $("btn-check-updates")?.addEventListener("click", onCheckUpdates);
   $("btn-install-update")?.addEventListener("click", onInstallUpdate);
 
@@ -1366,7 +2547,13 @@ function bindEvents() {
     });
   });
 
+  $("btn-local-sync")?.addEventListener("click", onSyncLocalSubscription);
+  $("btn-local-edit-sub")?.addEventListener("click", openEditSubDialog);
   $("btn-local-console").addEventListener("click", () => onOpenConsole("local"));
+  $("btn-copy-proxy-cmd")?.addEventListener("click", (ev) => {
+    const port = state.data?.local?.lan_auto_port || 21810;
+    copyTextWithFeedback(ev.currentTarget, buildTerminalProxyCommand(port), "toast.proxy_cmd_copied");
+  });
   $("btn-local-toggle").addEventListener("click", onToggleLocalConnect);
   $("onboarding-form").addEventListener("submit", onOnboardingSubmit);
   $("btn-onboarding-paste").addEventListener("click", onPasteSubUrl);
@@ -1386,6 +2573,13 @@ function bindEvents() {
       onRefreshLogs();
     }
   });
+  $("btn-logs-copy")?.addEventListener("click", (ev) => {
+    if (!state.logs.length) {
+      showToast(tr("toast.logs_empty_copy"), "warn");
+      return;
+    }
+    copyTextWithFeedback(ev.currentTarget, state.logs.join("\n"), "toast.logs_copied");
+  });
   $("btn-logs-refresh").addEventListener("click", onRefreshLogs);
   $("btn-logs-clear").addEventListener("click", () => {
     state.logs = [];
@@ -1393,6 +2587,14 @@ function bindEvents() {
   });
 
   // Remote node actions
+  $("btn-probe-delays")?.addEventListener("click", onProbeDelays);
+  $("btn-nodes-toggle")?.addEventListener("click", () => {
+    const viewedRegObj = getViewedRegion(state.data?.local);
+    const count = Array.isArray(viewedRegObj?.nodes) ? viewedRegObj.nodes.length : 0;
+    const cur = state.nodesExpanded === null ? count > 1 : Boolean(state.nodesExpanded);
+    state.nodesExpanded = !cur;
+    render();
+  });
   $("btn-remote-refresh").addEventListener("click", onRemoteRefresh);
   $("btn-remote-sync").addEventListener("click", onRemoteSync);
   $("btn-remote-doctor").addEventListener("click", onRemoteDoctor);
@@ -1415,15 +2617,10 @@ function bindEvents() {
   // Add Node Dialog
   $("btn-probe-cert").addEventListener("click", onProbeCert);
   $("add-node-form").addEventListener("submit", onAddNodeSubmit);
-  $("btn-copy-spki").addEventListener("click", async () => {
+  $("btn-copy-spki").addEventListener("click", (ev) => {
     const spki = $("probe-spki").textContent;
     if (!spki || spki === "—") return;
-    try {
-      await navigator.clipboard.writeText(spki);
-      showToast(tr("toast.copied"), "ok");
-    } catch {
-      showToast(tr("toast.copy_failed"), "warn");
-    }
+    copyTextWithFeedback(ev.currentTarget, spki, "toast.copied");
   });
   $("btn-close-add-dialog").addEventListener("click", () => $("add-node-dialog").close());
   $("btn-cancel-add-node").addEventListener("click", () => $("add-node-dialog").close());
@@ -1439,12 +2636,40 @@ function bindEvents() {
   $("btn-cancel-remove").addEventListener("click", () => $("confirm-remove-dialog").close());
   $("btn-confirm-remove").addEventListener("click", onConfirmRemove);
 
-  // Close dialogs on backdrop click
-  for (const id of ["add-node-dialog", "confirm-remove-dialog"]) {
-    const dialog = $(id);
-    dialog.addEventListener("click", (ev) => {
-      if (ev.target === dialog) dialog.close();
-    });
+  // Manage Subscriptions Dialog
+  $("edit-sub-form")?.addEventListener("submit", onEditSubSubmit);
+  $("btn-sub-form-reset")?.addEventListener("click", resetSubForm);
+  $("btn-edit-sub-paste")?.addEventListener("click", async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) {
+        $("edit-sub-url").value = text.trim();
+        $("edit-sub-error").hidden = true;
+      }
+    } catch {
+      showToast(tr("toast.paste_failed"), "warn");
+    }
+  });
+  $("btn-close-edit-sub-dialog")?.addEventListener("click", () => $("edit-sub-dialog").close());
+  $("btn-cancel-edit-sub")?.addEventListener("click", () => $("edit-sub-dialog").close());
+
+  // Fallback light-dismiss for engines without <dialog closedby="any">
+  if (!("closedBy" in HTMLDialogElement.prototype)) {
+    for (const id of ["add-node-dialog", "confirm-remove-dialog", "edit-sub-dialog"]) {
+      const dialog = $(id);
+      if (!dialog) continue;
+      dialog.addEventListener("click", (ev) => {
+        if (ev.target !== dialog) return;
+        const rect = dialog.getBoundingClientRect();
+        const inside = (
+          rect.top <= ev.clientY &&
+          ev.clientY <= rect.top + rect.height &&
+          rect.left <= ev.clientX &&
+          ev.clientX <= rect.left + rect.width
+        );
+        if (!inside) dialog.close();
+      });
+    }
   }
 }
 
@@ -1469,7 +2694,17 @@ async function init() {
   if (prefs) {
     if (!savedTheme && prefs.theme) applyTheme(prefs.theme);
     if (!savedLang && prefs.lang) applyLang(prefs.lang);
+    if (typeof prefs.auto_connect === "boolean") state.autoConnect = prefs.auto_connect;
+    if (typeof prefs.start_minimized === "boolean") state.startMinimized = prefs.start_minimized;
+    renderNativeControls();
   }
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refreshStateThrottled(800);
+  });
+  window.addEventListener("focus", () => {
+    refreshStateThrottled(800);
+  });
 
   if (IS_TAURI && typeof tauriListen === "function") {
     try {
@@ -1478,6 +2713,7 @@ async function init() {
         if (typeof line === "string") appendLogLine(line);
       });
       await tauriListen("state-changed", (event) => {
+        if (state.inflightMutations > 0) return;
         if (event?.payload && typeof event.payload === "object" && state.data) {
           state.data.local = event.payload;
           render();
@@ -1485,11 +2721,16 @@ async function init() {
           refreshState();
         }
       });
+      await tauriListen("tray-toast", (event) => {
+        const msg = event?.payload?.message;
+        const variant = event?.payload?.variant || "ok";
+        if (typeof msg === "string" && msg) showToast(msg, variant);
+      });
     } catch {
       // event listener unavailable
     }
     state.pollTimer = window.setInterval(() => {
-      if (!document.hidden && !state.busyLocal) {
+      if (!document.hidden && state.inflightMutations === 0) {
         refreshState();
       }
     }, POLL_INTERVAL_MS);

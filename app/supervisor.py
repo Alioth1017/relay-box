@@ -985,7 +985,8 @@ def main() -> int:
     if admin_enabled:
         admin_server_proc.start()
     if not state["setup_mode"]:
-        sing_box_proc.start()
+        if os.environ.get("RELAY_SKIP_INITIAL_CORE_START") != "1":
+            sing_box_proc.start()
         if _is_sub_server_enabled(data_dir):
             sub_server_proc.start()
     _flush_state()

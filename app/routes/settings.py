@@ -412,10 +412,14 @@ class SettingsRoutesMixin(_RouteMixinBase):
                 old_sync_interval is not None
                 and old_sync_interval != int(validated["sync_interval_minutes"])
             )
-            if exited_setup or sub_port_changed:
+            skip_reload = bool(body.get("skip_reload", False))
+            if not skip_reload:
+                if exited_setup or sub_port_changed:
+                    self._srv()._signal_supervisor("full_reload")
+                elif result.changed or sync_interval_changed:
+                    self._srv()._signal_supervisor("reload_singbox")
+            elif exited_setup:
                 self._srv()._signal_supervisor("full_reload")
-            elif result.changed or sync_interval_changed:
-                self._srv()._signal_supervisor("reload_singbox")
 
             try:
                 update_auto_renew_config(self.state.data_dir, acme_email=validated["acme_email"])

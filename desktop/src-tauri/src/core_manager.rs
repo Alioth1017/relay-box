@@ -3,6 +3,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -26,6 +27,9 @@ const HTTP_IO_TIMEOUT: Duration = Duration::from_secs(5);
 const STOP_GRACEFUL_TIMEOUT: Duration = Duration::from_secs(5);
 const HELPER_QUERY_TIMEOUT: Duration = Duration::from_millis(2500);
 const HELPER_ACTION_TIMEOUT: Duration = Duration::from_secs(15);
+const TUN_CAP_CACHE_TTL: Duration = Duration::from_secs(15);
+const MAX_RELAY_LOG_BYTES: u64 = 5 * 1024 * 1024;
+static RELAY_LOG_WRITES: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(windows)]
 struct JobObjectGuard(windows_sys::Win32::Foundation::HANDLE);
@@ -238,6 +242,8 @@ struct CoreManagerInner {
     port: u16,
     transition_lock: Mutex<()>,
     state: Mutex<ManagedCore>,
+    user_disconnected: AtomicBool,
+    cached_tun_caps: Mutex<Option<(tokio::time::Instant, TunCapabilities)>>,
     logs: Arc<StdMutex<VecDeque<String>>>,
     app_handle: StdMutex<Option<AppHandle>>,
     server_task: StdMutex<Option<JoinHandle<()>>>,
@@ -261,6 +267,8 @@ impl CoreManager {
             port,
             transition_lock: Mutex::new(()),
             state: Mutex::new(ManagedCore::default()),
+            user_disconnected: AtomicBool::new(false),
+            cached_tun_caps: Mutex::new(None),
             logs: Arc::new(StdMutex::new(VecDeque::with_capacity(MAX_LOG_LINES))),
             app_handle: StdMutex::new(None),
             server_task: StdMutex::new(None),
@@ -325,9 +333,35 @@ impl CoreManager {
         }
     }
 
+    pub fn set_user_disconnected(&self, disconnected: bool) {
+        self.inner
+            .user_disconnected
+            .store(disconnected, Ordering::SeqCst);
+    }
+
+    pub fn is_user_disconnected(&self) -> bool {
+        self.inner.user_disconnected.load(Ordering::SeqCst)
+    }
+
+    pub async fn invalidate_tun_capabilities_cache(&self) {
+        *self.inner.cached_tun_caps.lock().await = None;
+    }
+
     pub async fn query_tun_capabilities(&self) -> TunCapabilities {
+        {
+            let guard = self.inner.cached_tun_caps.lock().await;
+            if let Some((at, ref caps)) = *guard {
+                if at.elapsed() < TUN_CAP_CACHE_TTL {
+                    return caps.clone();
+                }
+            }
+        }
+        self.query_tun_capabilities_fresh().await
+    }
+
+    pub async fn query_tun_capabilities_fresh(&self) -> TunCapabilities {
         let socket_path = self.helper_socket_path();
-        match send_helper_request(
+        let caps = match send_helper_request(
             &socket_path,
             &HelperRequest::GetCapabilities,
             HELPER_QUERY_TIMEOUT,
@@ -367,7 +401,10 @@ impl CoreManager {
                 caps.reason = format!("Privileged TUN helper unavailable: {err}");
                 caps
             }
-        }
+        };
+        *self.inner.cached_tun_caps.lock().await =
+            Some((tokio::time::Instant::now(), caps.clone()));
+        caps
     }
 
     pub fn push_log(&self, raw_line: &str) {
@@ -554,6 +591,7 @@ impl CoreManager {
                         st.mode = CoreMode::HelperTun;
                         st.pid = pid;
                         st.last_error = None;
+                        self.set_user_disconnected(false);
                         self.push_log(&format!(
                             "[desktop] sing-box core started (helper_tun mode, pid={})",
                             pid.unwrap_or(0)
@@ -695,6 +733,7 @@ impl CoreManager {
         st.pid = pid;
         st.mode = CoreMode::User;
         st.last_error = None;
+        self.set_user_disconnected(false);
         #[cfg(windows)]
         {
             st._job = job;
@@ -753,6 +792,27 @@ impl CoreManager {
 
     pub async fn restart_singbox(&self) -> Result<CoreStatusPayload, (u16, String)> {
         let _transition = self.inner.transition_lock.lock().await;
+        let _ = self.stop_singbox_locked().await;
+        self.start_singbox_locked().await
+    }
+
+    pub async fn restart_singbox_if_active(&self) -> Result<CoreStatusPayload, (u16, String)> {
+        let _transition = self.inner.transition_lock.lock().await;
+        let is_stopped = {
+            let mut st = self.inner.state.lock().await;
+            if st.mode != CoreMode::HelperTun {
+                reconcile_child(&mut st);
+            }
+            st.mode == CoreMode::Stopped
+        };
+        if self.is_user_disconnected() || is_stopped {
+            self.push_log("[desktop] config updated while disconnected; keeping core stopped");
+            return Ok(CoreStatusPayload {
+                running: false,
+                pid: None,
+                mode: "stopped",
+            });
+        }
         let _ = self.stop_singbox_locked().await;
         self.start_singbox_locked().await
     }
@@ -818,10 +878,26 @@ async fn terminate_child(child: &mut Child) {
 }
 
 fn append_relay_log(runtime_dir: &Path, line: &str) {
+    append_relay_log_with_limit(runtime_dir, line, MAX_RELAY_LOG_BYTES, false);
+}
+
+fn append_relay_log_with_limit(runtime_dir: &Path, line: &str, max_bytes: u64, force_check: bool) {
     if fs::create_dir_all(runtime_dir).is_err() {
         return;
     }
     let path = runtime_dir.join("relay.log");
+    if force_check
+        || RELAY_LOG_WRITES
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(64)
+    {
+        let len = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        if len >= max_bytes {
+            let backup = runtime_dir.join("relay.log.1");
+            let _ = fs::remove_file(&backup);
+            let _ = fs::rename(&path, &backup);
+        }
+    }
     let mut opts = OpenOptions::new();
     opts.create(true).append(true);
     #[cfg(unix)]
@@ -1026,7 +1102,7 @@ async fn handle_http_connection(mut stream: TcpStream, mgr: CoreManager) -> std:
                 write_json_response(sock, code, reason, &json!({"error": msg})).await
             }
         },
-        ("POST", "/singbox/restart") => match mgr.restart_singbox().await {
+        ("POST", "/singbox/restart") => match mgr.restart_singbox_if_active().await {
             Ok(status) => write_json_response(sock, 200, "OK", &status).await,
             Err((code, msg)) => {
                 let reason = match code {
@@ -1046,7 +1122,7 @@ async fn handle_http_connection(mut stream: TcpStream, mgr: CoreManager) -> std:
             write_json_response(sock, 200, "OK", &status).await
         }
         ("GET", "/tun/capability") => {
-            let caps = mgr.query_tun_capabilities().await;
+            let caps = mgr.query_tun_capabilities_fresh().await;
             write_json_response(sock, 200, "OK", &caps).await
         }
         (
@@ -1202,6 +1278,51 @@ mod tests {
         assert!(lines[0].contains("[REDACTED]"));
 
         mgr.shutdown().await;
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn restart_singbox_if_active_stays_stopped_when_user_disconnected() {
+        let (root, data, run) = test_dirs("restart-guard");
+        let mgr = CoreManager::start_server(data, run, None)
+            .await
+            .expect("start server");
+        mgr.set_user_disconnected(true);
+
+        let client = reqwest::Client::new();
+        let resp = client
+            .post(format!("{}/singbox/restart", mgr.url()))
+            .bearer_auth(mgr.token())
+            .send()
+            .await
+            .expect("restart request");
+        assert_eq!(resp.status(), 200);
+        let payload: Value = resp.json().await.expect("json");
+        assert_eq!(payload["running"], false);
+        assert_eq!(payload["mode"], "stopped");
+
+        mgr.shutdown().await;
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn relay_log_rotates_when_exceeding_size_limit() {
+        let (root, _data, run) = test_dirs("log-rotate");
+        let line = "x".repeat(80);
+        append_relay_log_with_limit(&run, &line, 128, true);
+        append_relay_log_with_limit(&run, &line, 128, true);
+        append_relay_log_with_limit(&run, &line, 128, true);
+
+        let rotated = run.join("relay.log.1");
+        let current = run.join("relay.log");
+        assert!(rotated.is_file(), "expected relay.log.1 to be created");
+        assert!(current.is_file(), "expected relay.log to remain present");
+        let cur_len = fs::metadata(&current).expect("current metadata").len();
+        assert!(
+            cur_len < 128,
+            "expected rotated relay.log < 128 bytes, got {cur_len}"
+        );
+
         let _ = fs::remove_dir_all(&root);
     }
 
