@@ -15,6 +15,8 @@
 
 set -euo pipefail
 
+PKG_WORK_DIR=""
+
 sha256_file() {
   shasum -a 256 "$1" | awk '{print tolower($1)}'
 }
@@ -236,18 +238,19 @@ cmd_package_app() {
   fi
   echo "Verified sing-box SHA-256 unchanged after signing: ${actual_sb_sha}"
 
-  local work_dir
-  work_dir="$(mktemp -d "${TMPDIR:-/tmp}/relay-box-macos-pkg.XXXXXX")"
+  PKG_WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/relay-box-macos-pkg.XXXXXX")"
   cleanup_pkg() {
-    rm -rf "${work_dir}"
+    if [ -n "${PKG_WORK_DIR:-}" ]; then
+      rm -rf "${PKG_WORK_DIR}"
+    fi
   }
   trap cleanup_pkg EXIT
 
   # Notarize and staple .app
   if [ "${notarize_enabled}" -eq 1 ]; then
-    local app_zip="${work_dir}/$(basename "${app_path}").zip"
+    local app_zip="${PKG_WORK_DIR}/$(basename "${app_path}").zip"
     ditto -c -k --keepParent "${app_path}" "${app_zip}"
-    notarize_and_wait "${app_zip}" "${work_dir}/notary-app.json"
+    notarize_and_wait "${app_zip}" "${PKG_WORK_DIR}/notary-app.json"
     xcrun stapler staple "${app_path}"
     xcrun stapler validate "${app_path}"
     spctl --assess --type execute -vvv "${app_path}"
@@ -261,7 +264,7 @@ cmd_package_app() {
   fi
 
   # Create .dmg preserving signatures and symlinks (retry for CI hdiutil flakiness)
-  local dmg_stage="${work_dir}/dmg-stage"
+  local dmg_stage="${PKG_WORK_DIR}/dmg-stage"
   mkdir -p "${dmg_stage}" "$(dirname "${out_dmg}")"
   ditto "${app_path}" "${dmg_stage}/$(basename "${app_path}")"
   ln -s /Applications "${dmg_stage}/Applications"
@@ -295,7 +298,7 @@ cmd_package_app() {
   fi
 
   if [ "${notarize_enabled}" -eq 1 ]; then
-    notarize_and_wait "${out_dmg}" "${work_dir}/notary-dmg.json"
+    notarize_and_wait "${out_dmg}" "${PKG_WORK_DIR}/notary-dmg.json"
     xcrun stapler staple "${out_dmg}"
     xcrun stapler validate "${out_dmg}"
   fi
