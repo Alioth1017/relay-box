@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v3.2.2] - 2026-12-31
+
+### Changed
+- **iOS Proxies Subscription Filter Strip (`ios/RelayBoxApp/App/Proxies/HiddifyProxiesView.swift`)**: Hide the top filter pill strip when only 0 or 1 node source exists (eliminating the redundant lone `All Profiles` / `全部节点` pill), and display `[All (N)]` + per-subscription pills + `[Local Nodes (N)]` synced with Home's active profile when 2 or more sources are configured.
+
+### Fixed
+- **iOS Custom Back Button & Swipe-Back Navigation (`ios/RelayBoxApp/App/DesignSystem/HiddifyNavigationChrome.swift`, `ios/RelayBoxApp/App/RemoteNodes/RelayBoxNodesView.swift`)**: Replaced `@Environment(\.dismiss)`-only back actions with a deterministic `@MainActor` `UINavigationController` pop proxy (with stale/in-flight tap guards and modal sheet fallback), added `.navigationBarBackButtonHidden(true)`, persisted the interactive swipe-back delegate across multi-level pops via weak-keyed `NSMapTable`, expanded leading button hit targets to `44x44`, and aligned `RelayBoxNodesView` with `hidesTabBar: !embedded`.
+- **Signed Desktop Auto-Updater Release Overlay (`.github/workflows/release.yml`)**: Carried forward the `RELAY_UPDATER_PUBKEY` Tauri updater overlay fix into the published `v3.2.2` multi-platform release (macOS, Windows, Linux, and Docker).
+
 ## [v3.2.1] - 2026-12-30
 
 ### Added
@@ -284,7 +293,8 @@ Major UX and subscription overhaul with isolated multi-subscription exports, opt
 - Embedded Python Web Admin UI, Setup Mode recovery, `relay-cli`, and local file denylist / `ADMIN_PORT` collision guards.
 - Multi-arch Docker image publishing (`linux/amd64`, `linux/arm64` on GHCR), GitHub Actions CI, and cross-platform bare-metal deployment (`systemd` / `launchd`).
 
-[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v3.2.1...HEAD
+[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v3.2.2...HEAD
+[v3.2.2]: https://github.com/Alioth1017/relay-box/compare/v3.2.1...v3.2.2
 [v3.2.1]: https://github.com/Alioth1017/relay-box/compare/v3.2.0...v3.2.1
 [v3.2.0]: https://github.com/Alioth1017/relay-box/compare/v3.1.0...v3.2.0
 [v3.1.0]: https://github.com/Alioth1017/relay-box/compare/v3.0.0...v3.1.0

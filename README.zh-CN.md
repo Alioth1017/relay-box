@@ -14,7 +14,7 @@
   <a href="https://github.com/Alioth1017/relay-box/actions/workflows/ios-ci.yml"><img src="https://github.com/Alioth1017/relay-box/actions/workflows/ios-ci.yml/badge.svg" alt="iOS CI" /></a>
   <a href="https://github.com/Alioth1017/relay-box/actions/workflows/release.yml"><img src="https://github.com/Alioth1017/relay-box/actions/workflows/release.yml/badge.svg" alt="Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-  <img src="https://img.shields.io/badge/release-v3.2.1-0b847a" alt="Release" />
+  <img src="https://img.shields.io/badge/release-v3.2.2-0b847a" alt="Release" />
   <img src="https://img.shields.io/badge/sing--box-v1.14.11-2ea44f" alt="sing-box" />
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20iOS-informational" alt="Platform" />
 </p>
