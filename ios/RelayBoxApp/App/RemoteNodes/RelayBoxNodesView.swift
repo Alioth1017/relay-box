@@ -33,7 +33,8 @@ struct RelayBoxNodesView: View {
     var body: some View {
         HiddifyPageScaffold(
             title: L("remote_nodes_tab"),
-            leading: embedded ? .none : .back
+            leading: embedded ? .none : .back,
+            hidesTabBar: !embedded
         ) {
             HiddifyCircleIconButton(
                 systemName: "plus",

@@ -3,6 +3,7 @@ import Testing
 @testable import RelayBoxApp
 import Foundation
 import SwiftUI
+import UIKit
 import Libbox
 
 struct Phase8HiddifyUITests {
@@ -245,6 +246,127 @@ struct Phase8HiddifyUITests {
         #expect(loaded.strictRoute == false)
         #expect(loaded.pinnedServerIds == [pinnedId])
         #expect(loaded.proxyGridMode == false)
+    }
+
+    @MainActor
+    @Test func navigationControllerProxyPopsMultiLevelStackAndIgnoresStaleNonTopTap() {
+        let root = UIViewController()
+        let level2 = UIViewController()
+        let level3 = UIViewController()
+        let nav = UINavigationController(rootViewController: root)
+        nav.setViewControllers([root, level2, level3], animated: false)
+
+        func makeProxy(for host: UIViewController) -> HiddifyNavigationControllerProxy {
+            let bridge = UIViewController()
+            host.addChild(bridge)
+            host.view.addSubview(bridge.view)
+            bridge.didMove(toParent: host)
+            let proxy = HiddifyNavigationControllerProxy()
+            proxy.attach(bridge)
+            return proxy
+        }
+
+        let proxyRoot = makeProxy(for: root)
+        let proxyLevel2 = makeProxy(for: level2)
+        let proxyLevel3 = makeProxy(for: level3)
+
+        #expect(nav.viewControllers.count == 3)
+        // Stale tap from non-top level2 must be swallowed without popping level3.
+        #expect(proxyLevel2.pop(animated: false) == true)
+        #expect(nav.viewControllers.count == 3)
+        #expect(nav.topViewController === level3)
+
+        // Popping top level3 drops count 3 -> 2.
+        #expect(proxyLevel3.pop(animated: false) == true)
+        #expect(nav.viewControllers.count == 2)
+        #expect(nav.topViewController === level2)
+
+        // Popping top level2 drops count 2 -> 1.
+        #expect(proxyLevel2.pop(animated: false) == true)
+        #expect(nav.viewControllers.count == 1)
+        #expect(nav.topViewController === root)
+
+        // At root, pop returns false and keeps count 1.
+        #expect(proxyRoot.pop(animated: false) == false)
+        #expect(nav.viewControllers.count == 1)
+    }
+
+    @MainActor
+    @Test func swipeBackDelegatePersistsAcrossMultiLevelPops() throws {
+        let root = UIViewController()
+        let level2 = UIViewController()
+        let level3 = UIViewController()
+        let nav = UINavigationController(rootViewController: root)
+        nav.setViewControllers([root, level2, level3], animated: false)
+
+        HiddifySwipeBackDelegate.install(on: nav)
+        let gesture = try #require(nav.interactivePopGestureRecognizer)
+        #expect(gesture.isEnabled == true)
+        let delegate = try #require(gesture.delegate)
+        #expect(delegate.gestureRecognizerShouldBegin?(gesture) == true)
+
+        nav.popViewController(animated: false)
+        #expect(nav.viewControllers.count == 2)
+        #expect(gesture.delegate != nil)
+        #expect(gesture.delegate?.gestureRecognizerShouldBegin?(gesture) == true)
+
+        nav.popViewController(animated: false)
+        #expect(nav.viewControllers.count == 1)
+        #expect(gesture.delegate?.gestureRecognizerShouldBegin?(gesture) == false)
+    }
+
+    @Test func pageHeaderLeadingFlags() {
+        #expect(!HiddifyPageHeaderLeading.none.isBack)
+        #expect(!HiddifyPageHeaderLeading.none.isClose)
+        #expect(!HiddifyPageHeaderLeading.none.hasLeadingButton)
+
+        #expect(HiddifyPageHeaderLeading.back.isBack)
+        #expect(!HiddifyPageHeaderLeading.back.isClose)
+        #expect(HiddifyPageHeaderLeading.back.hasLeadingButton)
+
+        #expect(!HiddifyPageHeaderLeading.close.isBack)
+        #expect(HiddifyPageHeaderLeading.close.isClose)
+        #expect(HiddifyPageHeaderLeading.close.hasLeadingButton)
+
+        let custom = HiddifyPageHeaderLeading.custom(systemName: "arrow.left") {}
+        #expect(!custom.isBack)
+        #expect(!custom.isClose)
+        #expect(custom.hasLeadingButton)
+    }
+
+    @Test func proxiesFilterStripVisibilityAndResolution() throws {
+        let url1 = try #require(URL(string: "https://sub1.example.com/feed"))
+        let url2 = try #require(URL(string: "https://sub2.example.com/feed"))
+        let sub1 = ServerSubscription(url: url1, name: "Sub 1")
+        let sub2 = ServerSubscription(url: url2, name: "Sub 2")
+        let manual = makeVLESSServer()
+        let missingId = UUID()
+
+        // 0 subscriptions + 0 manual nodes
+        #expect(!HiddifyProxiesView.shouldShowFilterStrip(subscriptions: [], manualProxies: []))
+        #expect(HiddifyProxiesView.resolvedFilter(selected: .all, subscriptions: [], manualProxies: []) == .all)
+
+        // 1 subscription + 0 manual nodes
+        #expect(!HiddifyProxiesView.shouldShowFilterStrip(subscriptions: [sub1], manualProxies: []))
+        #expect(HiddifyProxiesView.initialFilter(activeProfileId: sub1.id, subscriptions: [sub1], manualProxies: []) == .all)
+        #expect(HiddifyProxiesView.resolvedFilter(selected: .subscription(sub1.id), subscriptions: [sub1], manualProxies: []) == .all)
+
+        // 0 subscriptions + 1 manual node
+        #expect(!HiddifyProxiesView.shouldShowFilterStrip(subscriptions: [], manualProxies: [manual]))
+        #expect(HiddifyProxiesView.resolvedFilter(selected: .local, subscriptions: [], manualProxies: [manual]) == .all)
+
+        // 1 subscription + 1 manual node
+        #expect(HiddifyProxiesView.shouldShowFilterStrip(subscriptions: [sub1], manualProxies: [manual]))
+        #expect(HiddifyProxiesView.resolvedFilter(selected: .subscription(sub1.id), subscriptions: [sub1], manualProxies: [manual]) == .subscription(sub1.id))
+        #expect(HiddifyProxiesView.resolvedFilter(selected: .local, subscriptions: [sub1], manualProxies: [manual]) == .local)
+        #expect(HiddifyProxiesView.resolvedFilter(selected: .subscription(missingId), subscriptions: [sub1], manualProxies: [manual]) == .all)
+
+        // 2 subscriptions + 0 manual nodes
+        #expect(HiddifyProxiesView.shouldShowFilterStrip(subscriptions: [sub1, sub2], manualProxies: []))
+        #expect(HiddifyProxiesView.initialFilter(activeProfileId: sub2.id, subscriptions: [sub1, sub2], manualProxies: []) == .subscription(sub2.id))
+        #expect(HiddifyProxiesView.resolvedFilter(selected: .local, subscriptions: [sub1, sub2], manualProxies: []) == .all)
+        // Deleting sub2 falls back to .all
+        #expect(HiddifyProxiesView.resolvedFilter(selected: .subscription(sub2.id), subscriptions: [sub1], manualProxies: []) == .all)
     }
 }
 #endif

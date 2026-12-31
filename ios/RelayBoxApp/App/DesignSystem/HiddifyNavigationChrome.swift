@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import UIKit
 
 // MARK: - Unified Level-1 / Level-2 / Level-3 Page Chrome & Header Kit
@@ -12,39 +13,51 @@ struct HiddifyCircleIconButton: View {
     var isPrimaryGradient: Bool = false
     var isDisabled: Bool = false
     var accessibilityLabel: String? = nil
+    var hitTargetSize: CGFloat = 36
     let action: () -> Void
 
-    private var iconButton: some View {
+    private var circleContent: some View {
         let isTrueBlack = themeManager.isTrueBlack
-        return Button {
+        return Image(systemName: systemName)
+            .font(.system(size: isPrimaryGradient ? 15 : 14, weight: isPrimaryGradient ? .bold : .semibold))
+            .foregroundStyle(isPrimaryGradient ? Color.white : tint)
+            .frame(width: 36, height: 36)
+            .background {
+                if isPrimaryGradient {
+                    Circle().fill(HiddifyPalette.brandGradient)
+                } else {
+                    Circle().fill(HiddifyPalette.controlSurface(colorScheme, trueBlack: isTrueBlack))
+                }
+            }
+            .overlay {
+                if !isPrimaryGradient {
+                    Circle().stroke(HiddifyPalette.controlBorder(colorScheme, trueBlack: isTrueBlack), lineWidth: 1)
+                }
+            }
+            .shadow(
+                color: isPrimaryGradient
+                    ? HiddifyPalette.solidIndigo.opacity(colorScheme == .light ? 0.25 : 0.35)
+                    : (colorScheme == .light ? HiddifyPalette.shadowColor(colorScheme) : .clear),
+                radius: 4,
+                x: 0,
+                y: 2
+            )
+            .contentShape(Circle())
+            .opacity(isDisabled ? 0.45 : 1.0)
+    }
+
+    private var iconButton: some View {
+        Button {
             HiddifyHaptics.impact(.light)
             action()
         } label: {
-            Image(systemName: systemName)
-                .font(.system(size: isPrimaryGradient ? 15 : 14, weight: isPrimaryGradient ? .bold : .semibold))
-                .foregroundStyle(isPrimaryGradient ? Color.white : tint)
-                .frame(width: 36, height: 36)
-                .background {
-                    if isPrimaryGradient {
-                        Circle().fill(HiddifyPalette.brandGradient)
-                    } else {
-                        Circle().fill(HiddifyPalette.controlSurface(colorScheme, trueBlack: isTrueBlack))
-                    }
-                }
-                .overlay {
-                    if !isPrimaryGradient {
-                        Circle().stroke(HiddifyPalette.controlBorder(colorScheme, trueBlack: isTrueBlack), lineWidth: 1)
-                    }
-                }
-                .shadow(
-                    color: isPrimaryGradient
-                        ? HiddifyPalette.solidIndigo.opacity(colorScheme == .light ? 0.25 : 0.35)
-                        : (colorScheme == .light ? HiddifyPalette.shadowColor(colorScheme) : .clear),
-                    radius: 4,
-                    x: 0,
-                    y: 2
-                )
-                .opacity(isDisabled ? 0.45 : 1.0)
+            if hitTargetSize > 36 {
+                circleContent
+                    .frame(width: hitTargetSize, height: hitTargetSize)
+                    .contentShape(Rectangle())
+            } else {
+                circleContent
+            }
         }
         .buttonStyle(.plain)
         .disabled(isDisabled)
@@ -113,6 +126,16 @@ enum HiddifyPageHeaderLeading {
         if case .back = self { return true }
         return false
     }
+
+    var isClose: Bool {
+        if case .close = self { return true }
+        return false
+    }
+
+    var hasLeadingButton: Bool {
+        if case .none = self { return false }
+        return true
+    }
 }
 
 struct HiddifyPageHeader<Trailing: View>: View {
@@ -122,43 +145,65 @@ struct HiddifyPageHeader<Trailing: View>: View {
 
     let title: String
     var leading: HiddifyPageHeaderLeading = .none
+    var onBack: (() -> Void)? = nil
+    var onClose: (() -> Void)? = nil
     @ViewBuilder let trailing: () -> Trailing
 
     init(
         title: String,
         leading: HiddifyPageHeaderLeading = .none,
+        onBack: (() -> Void)? = nil,
+        onClose: (() -> Void)? = nil,
         @ViewBuilder trailing: @escaping () -> Trailing
     ) {
         self.title = title
         self.leading = leading
+        self.onBack = onBack
+        self.onClose = onClose
         self.trailing = trailing
     }
 
     init(
         title: String,
-        leading: HiddifyPageHeaderLeading = .none
+        leading: HiddifyPageHeaderLeading = .none,
+        onBack: (() -> Void)? = nil,
+        onClose: (() -> Void)? = nil
     ) where Trailing == EmptyView {
         self.title = title
         self.leading = leading
+        self.onBack = onBack
+        self.onClose = onClose
         self.trailing = { EmptyView() }
     }
 
     var body: some View {
         let scheme = themeManager.resolvedColorScheme(for: colorScheme)
-        HStack(spacing: 10) {
+        HStack(spacing: leading.hasLeadingButton ? 6 : 10) {
             switch leading {
             case .none:
                 EmptyView()
             case .back:
-                HiddifyCircleIconButton(systemName: "chevron.left", accessibilityLabel: L("back")) {
-                    dismiss()
+                HiddifyCircleIconButton(
+                    systemName: "chevron.left",
+                    accessibilityLabel: L("back"),
+                    hitTargetSize: 44
+                ) {
+                    (onBack ?? { dismiss() })()
                 }
             case .close:
-                HiddifyCircleIconButton(systemName: "xmark", accessibilityLabel: L("close")) {
-                    dismiss()
+                HiddifyCircleIconButton(
+                    systemName: "xmark",
+                    accessibilityLabel: L("close"),
+                    hitTargetSize: 44
+                ) {
+                    (onClose ?? { dismiss() })()
                 }
             case .custom(let systemName, let action):
-                HiddifyCircleIconButton(systemName: systemName, action: action)
+                HiddifyCircleIconButton(
+                    systemName: systemName,
+                    hitTargetSize: 44,
+                    action: action
+                )
             }
 
             Text(title)
@@ -171,15 +216,18 @@ struct HiddifyPageHeader<Trailing: View>: View {
 
             trailing()
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 10)
-        .padding(.bottom, 6)
+        .padding(.leading, leading.hasLeadingButton ? 12 : 16)
+        .padding(.trailing, 16)
+        .padding(.top, leading.hasLeadingButton ? 6 : 10)
+        .padding(.bottom, leading.hasLeadingButton ? 2 : 6)
     }
 }
 
 struct HiddifyPageScaffold<Trailing: View, Content: View>: View {
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var themeManager: ThemeManager
+    @StateObject private var navProxy = HiddifyNavigationControllerProxy()
 
     let title: String
     var leading: HiddifyPageHeaderLeading = .none
@@ -231,7 +279,20 @@ struct HiddifyPageScaffold<Trailing: View, Content: View>: View {
                 .ignoresSafeArea()
 
             VStack(spacing: 0) {
-                HiddifyPageHeader(title: title, leading: leading, trailing: trailing)
+                HiddifyPageHeader(
+                    title: title,
+                    leading: leading,
+                    onBack: {
+                        if !navProxy.pop() {
+                            dismiss()
+                        }
+                    },
+                    onClose: {
+                        dismiss()
+                        navProxy.dismissModalIfStillPresented()
+                    },
+                    trailing: trailing
+                )
 
                 if scrollable {
                     ScrollView(showsIndicators: false) {
@@ -248,48 +309,180 @@ struct HiddifyPageScaffold<Trailing: View, Content: View>: View {
                 }
             }
         }
+        .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(hidesTabBar ? .hidden : .automatic, for: .tabBar)
         .background {
-            if leading.isBack {
-                HiddifySwipeBackEnabler()
+            if leading.isBack || leading.isClose {
+                HiddifyNavigationBridge(proxy: navProxy, enableSwipeBack: leading.isBack)
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
             }
         }
     }
 }
 
-struct HiddifySwipeBackEnabler: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> Controller {
-        Controller()
+@MainActor
+final class HiddifySwipeBackDelegate: NSObject, UIGestureRecognizerDelegate {
+    private static let registry = NSMapTable<UINavigationController, HiddifySwipeBackDelegate>.weakToStrongObjects()
+
+    weak var navigationController: UINavigationController?
+
+    init(navigationController: UINavigationController) {
+        self.navigationController = navigationController
+        super.init()
     }
 
-    func updateUIViewController(_ uiViewController: Controller, context: Context) {}
+    static func install(on navigationController: UINavigationController) {
+        let delegate: HiddifySwipeBackDelegate
+        if let existing = registry.object(forKey: navigationController) {
+            delegate = existing
+        } else {
+            delegate = HiddifySwipeBackDelegate(navigationController: navigationController)
+            registry.setObject(delegate, forKey: navigationController)
+        }
+        delegate.navigationController = navigationController
+        guard let gesture = navigationController.interactivePopGestureRecognizer else {
+            return
+        }
+        gesture.isEnabled = true
+        gesture.delegate = delegate
+    }
 
-    final class Controller: UIViewController, UIGestureRecognizerDelegate {
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let nav = navigationController else { return false }
+        return nav.viewControllers.count > 1 && nav.transitionCoordinator == nil
+    }
+}
+
+@MainActor
+final class HiddifyNavigationControllerProxy: ObservableObject {
+    weak var viewController: UIViewController?
+
+    func attach(_ controller: UIViewController) {
+        self.viewController = controller
+    }
+
+    static func findNavigationController(from vc: UIViewController?) -> UINavigationController? {
+        if let nav = vc?.navigationController {
+            return nav
+        }
+        var responder: UIResponder? = vc?.view
+        while let current = responder {
+            if let nav = current as? UINavigationController {
+                return nav
+            }
+            if let nav = (current as? UIViewController)?.navigationController {
+                return nav
+            }
+            responder = current.next
+        }
+        return nil
+    }
+
+    static func findStackViewController(for vc: UIViewController?, in nav: UINavigationController) -> UIViewController? {
+        var current = vc
+        while let node = current {
+            if node.parent === nav {
+                return node
+            }
+            current = node.parent
+        }
+        var responder: UIResponder? = vc?.view
+        while let current = responder {
+            if let candidate = current as? UIViewController, candidate.parent === nav {
+                return candidate
+            }
+            responder = current.next
+        }
+        return nil
+    }
+
+    @discardableResult
+    func pop(animated: Bool = true) -> Bool {
+        guard let hostVC = viewController,
+              let nav = Self.findNavigationController(from: hostVC) else {
+            return false
+        }
+        if nav.transitionCoordinator != nil {
+            return true
+        }
+        if let stackVC = Self.findStackViewController(for: hostVC, in: nav),
+           nav.topViewController !== stackVC {
+            return true
+        }
+        guard nav.viewControllers.count > 1 else {
+            return false
+        }
+        nav.popViewController(animated: animated)
+        return true
+    }
+
+    func dismissModalIfStillPresented() {
+        guard let hostVC = viewController else { return }
+        let presentedRoot = Self.findNavigationController(from: hostVC) ?? hostVC
+        Task { @MainActor [weak presentedRoot] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard let presentedRoot,
+                  let presenting = presentedRoot.presentingViewController,
+                  !presentedRoot.isBeingDismissed,
+                  presentedRoot.viewIfLoaded?.window != nil else {
+                return
+            }
+            presenting.dismiss(animated: true)
+        }
+    }
+}
+
+private struct HiddifyNavigationBridge: UIViewControllerRepresentable {
+    let proxy: HiddifyNavigationControllerProxy
+    let enableSwipeBack: Bool
+
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        controller.enableSwipeBack = enableSwipeBack
+        proxy.attach(controller)
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: Controller, context: Context) {
+        uiViewController.enableSwipeBack = enableSwipeBack
+        proxy.attach(uiViewController)
+        uiViewController.installSwipeBackIfNeeded()
+    }
+
+    final class Controller: UIViewController {
+        var enableSwipeBack = false
+
+        override func loadView() {
+            let emptyView = UIView(frame: .zero)
+            emptyView.isUserInteractionEnabled = false
+            emptyView.backgroundColor = .clear
+            emptyView.isOpaque = false
+            view = emptyView
+        }
+
+        func installSwipeBackIfNeeded() {
+            guard enableSwipeBack,
+                  let nav = HiddifyNavigationControllerProxy.findNavigationController(from: self) else {
+                return
+            }
+            HiddifySwipeBackDelegate.install(on: nav)
+        }
+
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            installSwipeBackIfNeeded()
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            installSwipeBackIfNeeded()
+        }
+
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
-            guard let nav = navigationController,
-                  let gesture = nav.interactivePopGestureRecognizer else {
-                return
-            }
-            gesture.isEnabled = true
-            gesture.delegate = self
-        }
-
-        override func viewWillDisappear(_ animated: Bool) {
-            super.viewWillDisappear(animated)
-            guard let nav = navigationController,
-                  nav.viewControllers.count <= 1,
-                  let gesture = nav.interactivePopGestureRecognizer else {
-                return
-            }
-            gesture.isEnabled = false
-            gesture.delegate = nil
-        }
-
-        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard let nav = navigationController else { return false }
-            return nav.viewControllers.count > 1
+            installSwipeBackIfNeeded()
         }
     }
 }

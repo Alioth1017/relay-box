@@ -11,7 +11,8 @@ struct HiddifyProxiesView: View {
 
     @State private var searchText = ""
     @State private var sortOrder: ServerSortOrder = .latency
-    @State private var filterMode: ProxyFilterMode = .active
+    @State private var filterMode: ProxyFilterMode = .all
+    @State private var hasInitializedFilter = false
     @State private var activeSheet: ActiveSheet?
     @State private var pendingSheetAction: (() -> Void)?
     @State private var showingImporter = false
@@ -21,10 +22,55 @@ struct HiddifyProxiesView: View {
     @State private var toastMessage = ""
     @State private var toastType: ToastView.ToastType = .success
 
-    enum ProxyFilterMode: Equatable {
-        case active
+    enum ProxyFilterMode: Equatable, Hashable {
         case all
+        case subscription(UUID)
         case local
+    }
+
+    static func sourceGroupCount(
+        subscriptions: [ServerSubscription],
+        manualProxies: [ProxyServer]
+    ) -> Int {
+        subscriptions.count + (manualProxies.isEmpty ? 0 : 1)
+    }
+
+    static func shouldShowFilterStrip(
+        subscriptions: [ServerSubscription],
+        manualProxies: [ProxyServer]
+    ) -> Bool {
+        sourceGroupCount(subscriptions: subscriptions, manualProxies: manualProxies) >= 2
+    }
+
+    static func resolvedFilter(
+        selected: ProxyFilterMode,
+        subscriptions: [ServerSubscription],
+        manualProxies: [ProxyServer]
+    ) -> ProxyFilterMode {
+        guard shouldShowFilterStrip(subscriptions: subscriptions, manualProxies: manualProxies) else {
+            return .all
+        }
+        switch selected {
+        case .all:
+            return .all
+        case .subscription(let id):
+            return subscriptions.contains(where: { $0.id == id }) ? .subscription(id) : .all
+        case .local:
+            return manualProxies.isEmpty ? .all : .local
+        }
+    }
+
+    static func initialFilter(
+        activeProfileId: UUID?,
+        subscriptions: [ServerSubscription],
+        manualProxies: [ProxyServer]
+    ) -> ProxyFilterMode {
+        guard let activeProfileId else { return .all }
+        return resolvedFilter(
+            selected: .subscription(activeProfileId),
+            subscriptions: subscriptions,
+            manualProxies: manualProxies
+        )
     }
 
     enum ServerSortOrder: String, CaseIterable {
@@ -51,13 +97,28 @@ struct HiddifyProxiesView: View {
         }
     }
 
+    private var shouldShowFilterStrip: Bool {
+        Self.shouldShowFilterStrip(
+            subscriptions: configManager.subscriptions,
+            manualProxies: configManager.manualProxies
+        )
+    }
+
+    private var effectiveFilterMode: ProxyFilterMode {
+        Self.resolvedFilter(
+            selected: filterMode,
+            subscriptions: configManager.subscriptions,
+            manualProxies: configManager.manualProxies
+        )
+    }
+
     private var displayedProxies: [ProxyServer] {
         let base: [ProxyServer]
-        switch filterMode {
-        case .active:
-            base = configManager.proxies(for: configManager.activeProfileId)
+        switch effectiveFilterMode {
         case .all:
             base = configManager.proxies
+        case .subscription(let subscriptionId):
+            base = configManager.proxies(for: subscriptionId)
         case .local:
             base = configManager.manualProxies
         }
@@ -144,7 +205,9 @@ struct HiddifyProxiesView: View {
                     }
                 }
 
-                filterPillStrip
+                if shouldShowFilterStrip {
+                    filterPillStrip
+                }
 
                 searchBar
                     .padding(.horizontal, 16)
@@ -260,6 +323,29 @@ struct HiddifyProxiesView: View {
             Text(item.message)
         }
         .toast(isPresented: $showToast, message: toastMessage, type: toastType)
+        .onAppear {
+            if !hasInitializedFilter {
+                hasInitializedFilter = true
+                filterMode = Self.initialFilter(
+                    activeProfileId: configManager.activeProfileId,
+                    subscriptions: configManager.subscriptions,
+                    manualProxies: configManager.manualProxies
+                )
+            } else {
+                filterMode = effectiveFilterMode
+            }
+        }
+        .onChange(of: configManager.activeProfileId) { _, newProfileId in
+            if let newProfileId {
+                filterMode = Self.resolvedFilter(
+                    selected: .subscription(newProfileId),
+                    subscriptions: configManager.subscriptions,
+                    manualProxies: configManager.manualProxies
+                )
+            } else if filterMode != .local {
+                filterMode = .all
+            }
+        }
     }
 
     // MARK: - Subviews
@@ -267,16 +353,34 @@ struct HiddifyProxiesView: View {
     private var filterPillStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                if let activeSub = configManager.activeSubscription {
-                    filterPill(title: activeSub.name, isSelected: filterMode == .active) {
-                        filterMode = .active
+                filterPill(
+                    title: "\(L("all")) (\(configManager.proxies.count))",
+                    isSelected: effectiveFilterMode == .all
+                ) {
+                    filterMode = .all
+                    if configManager.activeProfileId != nil {
+                        configManager.selectProfile(nil)
                     }
                 }
-                filterPill(title: "\(L("all_profiles")) (\(configManager.proxies.count))", isSelected: filterMode == .all || (filterMode == .active && configManager.activeSubscription == nil)) {
-                    filterMode = .all
+
+                ForEach(configManager.subscriptions) { sub in
+                    let count = configManager.proxies(for: sub.id).count
+                    filterPill(
+                        title: "\(sub.name) (\(count))",
+                        isSelected: effectiveFilterMode == .subscription(sub.id)
+                    ) {
+                        filterMode = .subscription(sub.id)
+                        if configManager.activeProfileId != sub.id {
+                            configManager.selectProfile(sub.id)
+                        }
+                    }
                 }
+
                 if !configManager.manualProxies.isEmpty {
-                    filterPill(title: L("local_nodes"), isSelected: filterMode == .local) {
+                    filterPill(
+                        title: "\(L("local_nodes")) (\(configManager.manualProxies.count))",
+                        isSelected: effectiveFilterMode == .local
+                    ) {
                         filterMode = .local
                     }
                 }
@@ -292,6 +396,7 @@ struct HiddifyProxiesView: View {
         } label: {
             Text(title)
                 .font(.caption.weight(.semibold))
+                .lineLimit(1)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
                 .background(
