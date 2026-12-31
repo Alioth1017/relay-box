@@ -35,6 +35,7 @@ from app.platform_compat import (
     reject_reparse_point,
     secure_chmod_fd,
     secure_chmod_path,
+    strip_windows_verbatim_prefix,
     subprocess_kwargs,
     terminate_process_gracefully,
 )
@@ -488,7 +489,8 @@ def main() -> int:
             logger.write("[supervisor] Admin console password loaded from ADMIN_PASSWORD env var")
 
     settings_path = data_dir / "settings.json"
-    repo_root = Path(__file__).resolve().parent.parent
+    repo_root = Path(strip_windows_verbatim_prefix(Path(__file__).resolve().parent.parent))
+    py_exe = strip_windows_verbatim_prefix(sys.executable)
 
     state: dict[str, Any] = {
         "supervisor_pid": os.getpid(),
@@ -636,14 +638,14 @@ def main() -> int:
         )
     sub_server_proc = ManagedProcess(
         "sub_server",
-        [sys.executable, "-m", "app.sub_server", "--data-dir", str(data_dir)],
+        [py_exe, "-m", "app.sub_server", "--data-dir", str(data_dir)],
         cwd=repo_root,
         logger=logger,
     )
     admin_server_proc = ManagedProcess(
         "admin_server",
         [
-            sys.executable,
+            py_exe,
             "-m",
             "app.admin_server",
             "--data-dir",

@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import queue
 import socket
+import socketserver
 import threading
 from http.server import HTTPServer
 from typing import Any
@@ -101,6 +102,13 @@ class PooledHTTPServer(HTTPServer):
         self._closed = False
         self._worker_prefix = worker_prefix
         super().__init__(server_address, RequestHandlerClass)
+
+    def server_bind(self) -> None:
+        """Bind the listening socket without blocking on reverse DNS (socket.getfqdn)."""
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host or "127.0.0.1")
+        self.server_port = int(port)
 
     def _worker_loop(self) -> None:
         while True:

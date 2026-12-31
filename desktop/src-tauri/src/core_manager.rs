@@ -1185,7 +1185,10 @@ mod tests {
         let mgr = CoreManager::start_server(data, run, None)
             .await
             .expect("start server");
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("loopback client");
         let base = mgr.url();
 
         // Missing token -> 401
@@ -1289,7 +1292,10 @@ mod tests {
             .expect("start server");
         mgr.set_user_disconnected(true);
 
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("loopback client");
         let resp = client
             .post(format!("{}/singbox/restart", mgr.url()))
             .bearer_auth(mgr.token())

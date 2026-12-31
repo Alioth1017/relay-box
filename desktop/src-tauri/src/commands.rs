@@ -766,9 +766,7 @@ fn sanitize_window_label(node_id: &str) -> String {
 
 async fn run_quick_connect(state: &AppState, raw_sub_url: &str) -> Result<LocalStateView, String> {
     let sub_url = validate_sub_url(raw_sub_url).map_err(|e| e.to_string())?;
-    if !state.supervisor.is_running().await {
-        state.supervisor.start().await?;
-    }
+    state.supervisor.ensure_ready().await?;
     state.supervisor.apply_quick_connect(&sub_url).await?;
     if let Err((_, msg)) = state.core.start_singbox().await {
         state.ui.lock().await.last_error = msg.clone();
@@ -827,11 +825,9 @@ pub async fn set_local_connected(
             return Err("Please paste a subscription URL first".to_string());
         }
         state.core.set_user_disconnected(false);
-        if !state.supervisor.is_running().await {
-            if let Err(err) = state.supervisor.start().await {
-                state.ui.lock().await.last_error = err.clone();
-                return Err(err);
-            }
+        if let Err(err) = state.supervisor.ensure_ready().await {
+            state.ui.lock().await.last_error = err.clone();
+            return Err(err);
         }
         if let Err((_code, msg)) = state.core.start_singbox().await {
             state.ui.lock().await.last_error = msg.clone();
@@ -1178,9 +1174,7 @@ pub async fn sync_local_subscription(state: &AppState) -> Result<LocalSyncResult
     if state.supervisor.is_setup_mode() {
         return Err("Please paste a subscription URL first".to_string());
     }
-    if !state.supervisor.is_running().await {
-        state.supervisor.start().await?;
-    }
+    state.supervisor.ensure_ready().await?;
     let res = state.supervisor.sync_subscriptions(false).await?;
     let changed = res.get("changed").and_then(Value::as_bool).unwrap_or(false);
     let regions_count = res
@@ -1241,9 +1235,7 @@ pub async fn local_update_subscription(
         emit_local_state(&app, &view);
         return Ok(view);
     }
-    if !state.supervisor.is_running().await {
-        state.supervisor.start().await?;
-    }
+    state.supervisor.ensure_ready().await?;
     let was_running = state.core.status().await.running;
     state
         .supervisor
@@ -1291,9 +1283,7 @@ pub async fn local_add_subscription(
         emit_local_state(&app, &view);
         return Ok(view);
     }
-    if !state.supervisor.is_running().await {
-        state.supervisor.start().await?;
-    }
+    state.supervisor.ensure_ready().await?;
     let was_running = state.core.status().await.running;
     state
         .supervisor
@@ -1343,9 +1333,7 @@ pub async fn local_save_subscription_item(
     if state.supervisor.is_setup_mode() {
         return Err("Please paste a subscription URL first".to_string());
     }
-    if !state.supervisor.is_running().await {
-        state.supervisor.start().await?;
-    }
+    state.supervisor.ensure_ready().await?;
     let was_running = state.core.status().await.running;
     state
         .supervisor
@@ -1391,9 +1379,7 @@ pub async fn local_delete_subscription(
     if state.supervisor.is_setup_mode() {
         return Err("Please paste a subscription URL first".to_string());
     }
-    if !state.supervisor.is_running().await {
-        state.supervisor.start().await?;
-    }
+    state.supervisor.ensure_ready().await?;
     let was_running = state.core.status().await.running;
     state
         .supervisor
@@ -1432,9 +1418,7 @@ pub async fn local_upgrade_node_pool(
     if state.supervisor.is_setup_mode() {
         return Err("Please paste a subscription URL first".to_string());
     }
-    if !state.supervisor.is_running().await {
-        state.supervisor.start().await?;
-    }
+    state.supervisor.ensure_ready().await?;
     let n = top_n.unwrap_or(5).clamp(1, 5);
     let was_running = state.core.status().await.running;
     state
@@ -1462,13 +1446,14 @@ pub(crate) fn locate_staged_helper_bin(app: &AppHandle) -> Option<PathBuf> {
     };
     if let Ok(current_exe) = std::env::current_exe() {
         if let Some(dir) = current_exe.parent() {
-            let sibling = dir.join(exe_name);
+            let sibling = crate::supervisor::normalize_windows_verbatim_path(&dir.join(exe_name));
             if sibling.is_file() {
                 return Some(sibling);
             }
         }
     }
     if let Ok(res_dir) = app.path().resource_dir() {
+        let res_dir = crate::supervisor::normalize_windows_verbatim_path(&res_dir);
         let bin_dir = res_dir.join("binaries");
         let direct = bin_dir.join(exe_name);
         if direct.is_file() {
@@ -1816,9 +1801,7 @@ pub async fn helper_uninstall(
     if !state.supervisor.is_setup_mode()
         && read_persisted_tun_enabled(&state.paths.data_dir) == Some(true)
     {
-        if !state.supervisor.is_running().await {
-            let _ = state.supervisor.start().await;
-        }
+        let _ = state.supervisor.ensure_ready().await;
         let _ = state.supervisor.set_tun_enabled(false, true).await;
     }
     #[cfg(target_os = "macos")]
@@ -1907,9 +1890,7 @@ pub async fn set_local_tun(state: &AppState, enabled: bool) -> Result<LocalState
     if state.supervisor.is_setup_mode() {
         return Err("Please paste a subscription URL first".to_string());
     }
-    if !state.supervisor.is_running().await {
-        state.supervisor.start().await?;
-    }
+    state.supervisor.ensure_ready().await?;
     let was_running = state.core.status().await.running;
     state.supervisor.set_tun_enabled(enabled, true).await?;
     if was_running {
@@ -1970,9 +1951,7 @@ pub async fn open_console_window(
         (cfg.prefs.theme.clone(), cfg.prefs.lang.clone())
     };
     let (label, title, target_url) = if node_id == "local" {
-        if !state.supervisor.is_running().await {
-            state.supervisor.start().await?;
-        }
+        state.supervisor.ensure_ready().await?;
         let (port, code) = state.supervisor.request_exchange_code().await?;
         let url_str = format!(
             "http://127.0.0.1:{port}/api/desktop/exchange?code={code}&theme={pref_theme}&lang={pref_lang}"

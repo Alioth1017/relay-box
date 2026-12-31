@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from app import acme_manager, backup_sync, platform_compat, supervisor_control, version
+from app import acme_manager, backup_sync, http_utils, platform_compat, supervisor_control, version
 
 
 class TestPlatformCompat(unittest.TestCase):
@@ -324,6 +324,49 @@ class TestOwnedModuleWindowsCompat(unittest.TestCase):
             ):
                 acme_manager._prepare_job_params(data_dir, ca="letsencrypt", wildcard=False)
             self.assertIn("Windows", str(ctx2.exception))
+
+    def test_strip_windows_verbatim_prefix(self) -> None:
+        with mock.patch.object(platform_compat, "IS_WINDOWS", True):
+            self.assertEqual(
+                platform_compat.strip_windows_verbatim_prefix(r"\\?\C:\Users\demo\python.exe"),
+                r"C:\Users\demo\python.exe",
+            )
+            self.assertEqual(
+                platform_compat.strip_windows_verbatim_prefix(r"\\?\UNC\server\share\dir"),
+                r"\\server\share\dir",
+            )
+            self.assertEqual(
+                platform_compat.strip_windows_verbatim_prefix(r"\\?\Volume{1234}\file"),
+                r"\\?\Volume{1234}\file",
+            )
+            long_drive = r"\\?\C:" + "\\" + ("a" * 260)
+            self.assertEqual(
+                platform_compat.strip_windows_verbatim_prefix(long_drive),
+                long_drive,
+            )
+        with mock.patch.object(platform_compat, "IS_WINDOWS", False):
+            self.assertEqual(
+                platform_compat.strip_windows_verbatim_prefix(r"\\?\C:\Users\demo\python.exe"),
+                r"\\?\C:\Users\demo\python.exe",
+            )
+
+    def test_http_servers_skip_reverse_dns_on_bind(self) -> None:
+        from http.server import BaseHTTPRequestHandler
+
+        with mock.patch("socket.getfqdn", side_effect=AssertionError("getfqdn should not be called")):
+            srv = http_utils.PooledHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+            try:
+                self.assertEqual(srv.server_name, "127.0.0.1")
+            finally:
+                srv.server_close()
+
+            with tempfile.TemporaryDirectory() as tmp:
+                ctrl = supervisor_control.SupervisorControlServer(runtime_dir=Path(tmp))
+                ctrl.start()
+                try:
+                    self.assertGreater(ctrl.port, 0)
+                finally:
+                    ctrl.stop()
 
 
 if __name__ == "__main__":

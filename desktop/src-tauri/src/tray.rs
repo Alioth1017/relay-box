@@ -732,6 +732,8 @@ fn handle_menu_event(app: &AppHandle, state: Arc<AppState>, menu_id: String) {
                     state
                         .core
                         .push_log(&format!("[tray] open console failed: {err}"));
+                    let _ = app_clone
+                        .emit("tray-toast", json!({ "variant": "danger", "message": err }));
                 }
             }
             other => {

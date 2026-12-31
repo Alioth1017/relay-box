@@ -3,6 +3,7 @@ use std::fs;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use reqwest::redirect::Policy;
@@ -19,6 +20,53 @@ const DEFAULT_ADMIN_PORT: u16 = 21890;
 const DEFAULT_CLASH_API_PORT: u16 = 21891;
 const CONTROL_FILENAME: &str = "relay-control.json";
 const CLASH_API_FILENAME: &str = "clash_api.json";
+const STARTUP_READY_TIMEOUT: Duration = if cfg!(windows) {
+    Duration::from_secs(30)
+} else {
+    Duration::from_secs(15)
+};
+
+fn build_loopback_client() -> reqwest::Client {
+    // Note: reqwest is built without the `cookies` feature, so no implicit cookie store exists.
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(Policy::none())
+        .timeout(Duration::from_secs(20))
+        .build()
+        .expect("build loopback HTTP client")
+}
+
+#[cfg(any(windows, test))]
+fn strip_windows_verbatim_str(raw: &str) -> Option<String> {
+    if let Some(rest) = raw
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| raw.strip_prefix(r"\\?\unc\"))
+    {
+        let unc = format!(r"\\{rest}");
+        return (unc.len() < 260).then_some(unc);
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && rest.len() < 260
+        {
+            return Some(rest.to_string());
+        }
+    }
+    None
+}
+
+pub fn normalize_windows_verbatim_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        strip_windows_verbatim_str(&path.to_string_lossy())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| path.to_path_buf())
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
 
 #[derive(Debug, Clone)]
 struct AdminSession {
@@ -189,6 +237,8 @@ pub struct SupervisorManager {
     paths: DesktopPaths,
     core: CoreManager,
     client: reqwest::Client,
+    start_lock: Mutex<()>,
+    shutting_down: AtomicBool,
     inner: Mutex<SupervisorInner>,
 }
 
@@ -205,22 +255,23 @@ struct SupervisorInner {
 
 impl SupervisorManager {
     pub fn new(paths: DesktopPaths, core: CoreManager, resource_dir: Option<&Path>) -> Self {
-        // Note: reqwest is built without the `cookies` feature, so no implicit cookie store exists.
-        let client = reqwest::Client::builder()
-            .redirect(Policy::none())
-            .timeout(Duration::from_secs(20))
-            .build()
-            .expect("build loopback HTTP client");
-
-        let backend_root = resolve_backend_root(resource_dir);
-        let python_bin = resolve_python_bin(resource_dir, backend_root.as_deref());
-        let sing_box_bin = resolve_sing_box_bin(resource_dir);
+        let client = build_loopback_client();
+        let normalized_resource_dir = resource_dir.map(normalize_windows_verbatim_path);
+        let backend_root = resolve_backend_root(normalized_resource_dir.as_deref())
+            .map(|p| normalize_windows_verbatim_path(&p));
+        let python_bin =
+            resolve_python_bin(normalized_resource_dir.as_deref(), backend_root.as_deref())
+                .map(|p| normalize_windows_verbatim_path(&p));
+        let sing_box_bin = resolve_sing_box_bin(normalized_resource_dir.as_deref())
+            .map(|p| normalize_windows_verbatim_path(&p));
         core.set_sing_box_bin(sing_box_bin.clone());
 
         Self {
             paths,
             core,
             client,
+            start_lock: Mutex::new(()),
+            shutting_down: AtomicBool::new(false),
             inner: Mutex::new(SupervisorInner {
                 admin_port: pick_free_port(DEFAULT_ADMIN_PORT),
                 auth_token: random_hex_token_32(),
@@ -247,17 +298,51 @@ impl SupervisorManager {
         }
     }
 
+    pub async fn ensure_ready(&self) -> Result<u16, String> {
+        if self.is_running().await && self.probe_ready_once().await.is_ok() {
+            return Ok(self.admin_port().await);
+        }
+        self.start().await
+    }
+
     pub async fn start(&self) -> Result<u16, String> {
-        let mut inner = self.inner.lock().await;
-        if let Some(child) = inner.child.as_mut() {
-            if matches!(child.try_wait(), Ok(None)) {
-                return Ok(inner.admin_port);
-            }
-            inner.child = None;
-            inner.stdin_keepalive = None;
-            inner.session = None;
+        let _start_guard = self.start_lock.lock().await;
+        if self.shutting_down.load(Ordering::Relaxed) {
+            return Err("desktop application is shutting down".to_string());
         }
 
+        let alive_port = {
+            let mut inner = self.inner.lock().await;
+            if let Some(child) = inner.child.as_mut() {
+                if matches!(child.try_wait(), Ok(None)) {
+                    Some(inner.admin_port)
+                } else {
+                    inner.child = None;
+                    inner.stdin_keepalive = None;
+                    inner.session = None;
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
+        if let Some(port) = alive_port {
+            if self.probe_ready_once().await.is_ok() {
+                return Ok(port);
+            }
+            if self.wait_until_ready(Duration::from_secs(5)).await.is_ok() {
+                return Ok(port);
+            }
+            if self.shutting_down.load(Ordering::Relaxed) {
+                return Err("desktop application is shutting down".to_string());
+            }
+            self.core
+                .push_log("[desktop] local admin server unresponsive; restarting supervisor");
+            self.teardown_child_for_retry().await;
+        }
+
+        let mut inner = self.inner.lock().await;
         self.paths
             .ensure_dirs()
             .map_err(|e| format!("failed to prepare app directories: {e}"))?;
@@ -345,31 +430,60 @@ impl SupervisorManager {
         inner.session = None;
         drop(inner);
 
-        self.wait_until_ready(Duration::from_secs(15)).await?;
+        if let Err(err) = self.wait_until_ready(STARTUP_READY_TIMEOUT).await {
+            self.teardown_child_for_retry().await;
+            return Err(err);
+        }
         Ok(port)
+    }
+
+    async fn probe_ready_once(&self) -> Result<(), String> {
+        let port = self.admin_port().await;
+        let url = format!("http://127.0.0.1:{port}/api/me");
+        let resp = self
+            .client
+            .get(&url)
+            .timeout(Duration::from_millis(750))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if resp.status().is_success() {
+            Ok(())
+        } else {
+            Err(format!("HTTP {}", resp.status()))
+        }
+    }
+
+    async fn teardown_child_for_retry(&self) {
+        let child = {
+            let mut inner = self.inner.lock().await;
+            inner.stdin_keepalive = None;
+            inner.session = None;
+            inner.child.take()
+        };
+        if let Some(mut child) = child {
+            let _ = child.kill().await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+        }
     }
 
     async fn wait_until_ready(&self, timeout: Duration) -> Result<(), String> {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            let port = self.admin_port().await;
-            let url = format!("http://127.0.0.1:{port}/api/me");
-            if let Ok(resp) = self
-                .client
-                .get(&url)
-                .timeout(Duration::from_millis(750))
-                .send()
-                .await
-            {
-                if resp.status().is_success() {
-                    return Ok(());
-                }
+            if self.shutting_down.load(Ordering::Relaxed) {
+                return Err("desktop application is shutting down".to_string());
             }
+            let probe_err = match self.probe_ready_once().await {
+                Ok(()) => return Ok(()),
+                Err(err) => err,
+            };
             if !self.is_running().await {
                 return Err("local supervisor exited during startup".to_string());
             }
             if tokio::time::Instant::now() >= deadline {
-                return Err("timed out waiting for local admin server".to_string());
+                return Err(format!(
+                    "timed out waiting for local admin server (last probe: {probe_err})"
+                ));
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
@@ -1348,6 +1462,7 @@ impl SupervisorManager {
     }
 
     pub async fn shutdown(&self) {
+        self.shutting_down.store(true, Ordering::Relaxed);
         if let Some((ctrl_port, ctrl_token)) = read_control_file(&self.paths.runtime_dir) {
             let url = format!("http://127.0.0.1:{ctrl_port}/control/shutdown");
             let _ = self
@@ -1749,6 +1864,54 @@ mod tests {
             generate_unique_region_tag("  --direct--  ", &[]),
             "direct-2"
         );
+    }
+
+    #[test]
+    fn strip_windows_verbatim_str_handles_drive_unc_and_limits() {
+        assert_eq!(
+            strip_windows_verbatim_str(r"\\?\C:\Users\demo\python.exe").as_deref(),
+            Some(r"C:\Users\demo\python.exe")
+        );
+        assert_eq!(
+            strip_windows_verbatim_str(r"\\?\UNC\server\share\dir").as_deref(),
+            Some(r"\\server\share\dir")
+        );
+        assert_eq!(
+            strip_windows_verbatim_str(r"\\?\unc\server\share\dir").as_deref(),
+            Some(r"\\server\share\dir")
+        );
+        assert_eq!(
+            strip_windows_verbatim_str(r"\\?\Volume{12345678-1234-1234-1234-1234567890ab}\file"),
+            None
+        );
+        let long_path = format!(r"\\?\C:\{}", "a".repeat(260));
+        assert_eq!(strip_windows_verbatim_str(&long_path), None);
+        assert_eq!(strip_windows_verbatim_str(r"C:\normal\path.exe"), None);
+    }
+
+    #[tokio::test]
+    async fn loopback_client_reaches_ephemeral_listener() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind loopback listener");
+        let port = listener.local_addr().expect("local addr").port();
+        let server = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let _ = stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                    .await;
+            }
+        });
+        let client = build_loopback_client();
+        let resp = client
+            .get(format!("http://127.0.0.1:{port}/api/me"))
+            .send()
+            .await
+            .expect("GET loopback");
+        assert!(resp.status().is_success());
+        assert_eq!(resp.text().await.expect("body"), "ok");
+        let _ = server.await;
     }
 
     #[test]

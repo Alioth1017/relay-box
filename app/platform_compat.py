@@ -451,3 +451,24 @@ def default_runtime_dir() -> Path:
 def default_sing_box_filename() -> str:
     """Return the platform-appropriate sing-box executable filename."""
     return "sing-box.exe" if IS_WINDOWS else "sing-box"
+
+
+def strip_windows_verbatim_prefix(path: str | Path) -> str:
+    """Strip Windows verbatim prefixes (`\\\\?\\C:\\...`, `\\\\?\\UNC\\...`) when < 260 chars."""
+    raw = os.fspath(path)
+    if not IS_WINDOWS:
+        return raw
+    if raw.startswith(("\\\\?\\UNC\\", "\\\\?\\unc\\")):
+        stripped = "\\\\" + raw[8:]
+        return stripped if len(stripped) < 260 else raw
+    if raw.startswith("\\\\?\\"):
+        rest = raw[4:]
+        if (
+            len(rest) >= 2
+            and rest[0].isascii()
+            and rest[0].isalpha()
+            and rest[1] == ":"
+            and len(rest) < 260
+        ):
+            return rest
+    return raw

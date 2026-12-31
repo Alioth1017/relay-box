@@ -8,6 +8,7 @@ import json
 import os
 import secrets
 import signal
+import socketserver
 import tempfile
 import threading
 from collections.abc import Callable
@@ -129,6 +130,18 @@ def _read_control_file(path: Path) -> tuple[int, str] | None:
     return port, token
 
 
+class _NoDnsThreadingHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer that skips socket.getfqdn() reverse-DNS stalls on Windows."""
+
+    daemon_threads = True
+
+    def server_bind(self) -> None:
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host or "127.0.0.1")
+        self.server_port = int(port)
+
+
 class SupervisorControlServer:
     """Loopback-only Bearer-authenticated HTTP server replacing POSIX signals cross-platform."""
 
@@ -231,7 +244,7 @@ class SupervisorControlServer:
         with self._lock:
             if self._server is not None:
                 return self.control_path
-            server = ThreadingHTTPServer(("127.0.0.1", 0), self._build_handler())
+            server = _NoDnsThreadingHTTPServer(("127.0.0.1", 0), self._build_handler())
             server.daemon_threads = True
             port = int(server.server_address[1])
             payload = {
