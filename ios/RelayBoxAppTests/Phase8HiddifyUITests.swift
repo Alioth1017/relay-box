@@ -368,5 +368,24 @@ struct Phase8HiddifyUITests {
         // Deleting sub2 falls back to .all
         #expect(HiddifyProxiesView.resolvedFilter(selected: .subscription(sub2.id), subscriptions: [sub1], manualProxies: []) == .all)
     }
+
+    @MainActor
+    @Test func sheetBackgroundModifierProvidesEnvironmentObjectsBeforeParentPropagation() {
+        let backupHost = UIHostingController(rootView: BackupRestoreSheetView().hiddifySheetBackground())
+        backupHost.loadViewIfNeeded()
+        backupHost.view.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+        backupHost.view.setNeedsLayout()
+        backupHost.view.layoutIfNeeded()
+        #expect(backupHost.view.bounds.width == 390)
+
+        let switcherHost = UIHostingController(
+            rootView: HiddifyQuickNodeSwitcherSheet(onOpenAllNodes: {}).hiddifySheetBackground()
+        )
+        switcherHost.loadViewIfNeeded()
+        switcherHost.view.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+        switcherHost.view.setNeedsLayout()
+        switcherHost.view.layoutIfNeeded()
+        #expect(switcherHost.view.bounds.width == 390)
+    }
 }
 #endif

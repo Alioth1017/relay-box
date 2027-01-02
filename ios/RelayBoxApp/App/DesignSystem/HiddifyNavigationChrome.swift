@@ -504,11 +504,18 @@ private struct HiddifyNavigationBridge: UIViewControllerRepresentable {
 
 struct HiddifySheetBackgroundModifier: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
-    @EnvironmentObject private var themeManager: ThemeManager
+    @ObservedObject private var themeManager = ThemeManager.shared
 
     func body(content: Content) -> some View {
         let scheme = themeManager.resolvedColorScheme(for: colorScheme)
         content
+            .environmentObject(ConfigManager.shared)
+            .environmentObject(VPNManager.shared)
+            .environmentObject(LanguageManager.shared)
+            .environmentObject(RuntimeCoordinator.shared)
+            .environmentObject(TunnelCommandService.shared)
+            .environmentObject(themeManager)
+            .environmentObject(RelayBoxRemoteNodeStore.shared)
             .presentationBackground(
                 HiddifyPalette.canvas(scheme, trueBlack: themeManager.isTrueBlack)
             )

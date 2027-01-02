@@ -458,6 +458,7 @@ struct HiddifyProxiesView: View {
                 QRScannerView { code in
                     handleImportedPayload(code)
                 }
+                .hiddifySheetBackground()
             case .manualInput:
                 ServerEditView { server in
                     configManager.addServer(server)
