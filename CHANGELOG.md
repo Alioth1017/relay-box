@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v3.3.0] - 2027-01-02
+
 ### Added
 - **Desktop Native Single-Subscription Auto Failover (`app/builder.py`, `app/clash_client.py`, `desktop/src-tauri/src/commands.rs`, `tray.rs`)**: Emitted `<hop_tag>-auto` (`urltest`, `3m`, `tolerance: 50`, `idle_timeout: "30m"`) in `desktop_client_mode` for multi-candidate regions with underlying `resolved_now` unwrapping and tray region-switch auto-node reset.
 - **6-Layer Redacted Diagnostic Bundle & Live Log Controls (`desktop/`, `ios/`, `app/settings.py`)**: Added dynamic `warn`/`info`/`debug` core log levels, 6-section redacted diagnostic export (`local_export_diagnostics` + system tray action on Desktop; `DiagnosticBundleExporter` + persistent rotating App Group `app.log`/`tunnel.log` + pre-disconnect `CommandLog` flush + Home/Settings/Monitor shortcuts on iOS), 200-line helper stderr buffer, 1000-line Desktop log buffer, and `ALL/ERROR/WARN/INFO/DEBUG` filter pills, keyword search, and severity highlighting.
@@ -305,7 +307,8 @@ Major UX and subscription overhaul with isolated multi-subscription exports, opt
 - Embedded Python Web Admin UI, Setup Mode recovery, `relay-cli`, and local file denylist / `ADMIN_PORT` collision guards.
 - Multi-arch Docker image publishing (`linux/amd64`, `linux/arm64` on GHCR), GitHub Actions CI, and cross-platform bare-metal deployment (`systemd` / `launchd`).
 
-[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v3.2.2...HEAD
+[Unreleased]: https://github.com/Alioth1017/relay-box/compare/v3.3.0...HEAD
+[v3.3.0]: https://github.com/Alioth1017/relay-box/compare/v3.2.2...v3.3.0
 [v3.2.2]: https://github.com/Alioth1017/relay-box/compare/v3.2.1...v3.2.2
 [v3.2.1]: https://github.com/Alioth1017/relay-box/compare/v3.2.0...v3.2.1
 [v3.2.0]: https://github.com/Alioth1017/relay-box/compare/v3.1.0...v3.2.0

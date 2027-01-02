@@ -3,6 +3,6 @@ members = ["crates/ipc", "crates/sysproxy", "helper", "src-tauri"]
 resolver = "2"
 
 [workspace.package]
-version = "3.2.2"
+version = "3.3.0"
 edition = "2021"
 license = "MIT"
