@@ -2546,7 +2546,7 @@ class TestV07Features(unittest.TestCase):
             add_sub_usage_bytes(data_dir, "sub_ccccdddd", 600 * 1024 * 1024, 600 * 1024 * 1024)
             with mock.patch("app.notifier.dispatch_event_async") as mock_notify:
                 disabled = enforce_subscription_governance(
-                    data_dir, sb_bin, now=datetime(2026, 12, 24, tzinfo=UTC)
+                    data_dir, sb_bin, now=datetime.now(UTC)
                 )
             reasons = {e["id"]: e["reason"] for e in disabled}
             self.assertEqual(reasons, {"sub_aaaabbbb": "expired", "sub_ccccdddd": "quota_exceeded"})

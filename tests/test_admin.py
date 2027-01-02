@@ -976,13 +976,14 @@ sys.exit(0)
         self.assertEqual(code, 200, msg=exp)
         self.assertEqual(
             set(exp["public_sub_urls"].keys()),
-            {"v2rayn", "shadowrocket", "clash", "singbox", "surge", "loon"},
+            {"v2rayn", "shadowrocket", "clash", "singbox", "surge", "loon", "relaybox"},
         )
         self.assertTrue(exp["public_sub_urls"]["shadowrocket"].endswith("?format=shadowrocket"))
         self.assertTrue(exp["public_sub_urls"]["surge"].endswith("?format=surge"))
         self.assertTrue(exp["public_sub_urls"]["loon"].endswith("?format=loon"))
         self.assertTrue(exp["public_sub_urls"]["clash"].endswith("?format=clash"))
         self.assertTrue(exp["public_sub_urls"]["singbox"].endswith("?format=singbox"))
+        self.assertTrue(exp["public_sub_urls"]["relaybox"].startswith("relaybox://import?url="))
         self.assertEqual([p["tag"] for p in exp["lan_proxies"]], ["auto", "us"])
 
         # sub_server serves ?format=clash, ?format=singbox, default, and 400 on unknown format
