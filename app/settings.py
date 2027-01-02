@@ -659,6 +659,7 @@ def default_settings_template() -> dict[str, Any]:
         "tun_route_exclude_address": list(DEFAULT_TUN_EXCLUDE_ADDRESSES),
         "tun_outbound": "auto",
         "exit_nodes": [],
+        "rule_set_source": "sagernet",
         "rule_sets": [],
         "route_rules": [],
         "regions": [
@@ -727,13 +728,21 @@ def desktop_settings_template() -> dict[str, Any]:
             ],
             "route_rules": [
                 {
+                    "id": "non-cn-proxy",
+                    "name": "Non-CN Proxy (!CN)",
+                    "enabled": True,
+                    "domains": [],
+                    "rule_sets": ["geosite-geolocation-not-cn"],
+                    "outbound": "auto",
+                },
+                {
                     "id": "cn-direct",
                     "name": "CN Direct",
                     "enabled": True,
                     "domains": [],
                     "rule_sets": ["cn-geosite", "cn-geoip"],
                     "outbound": "direct",
-                }
+                },
             ],
         }
     )
@@ -1651,10 +1660,17 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
     # Validate optional custom remote rule-sets (.srs / .json)
     from app.rulesets import (
         ALLOWED_RULE_SET_FORMATS,
+        ALLOWED_RULE_SET_SOURCES,
         ALLOWED_UPDATE_INTERVALS,
         BUILTIN_RULE_SETS_MAP,
         validate_custom_ruleset_url,
     )
+
+    rule_set_source = str(raw.get("rule_set_source") or "sagernet").strip().lower()
+    if rule_set_source not in ALLOWED_RULE_SET_SOURCES:
+        raise ValueError(
+            f"rule_set_source must be one of {ALLOWED_RULE_SET_SOURCES}, got {rule_set_source!r}"
+        )
 
     raw_rule_sets = raw.get("rule_sets")
     rule_sets: list[dict[str, Any]] = []
@@ -1847,10 +1863,24 @@ def validate_settings_dict(raw: Any, source_label: str = "settings.json") -> dic
         "tun_route_exclude_address": tun_route_exclude_address,
         "tun_outbound": tun_outbound,
         "exit_nodes": exit_nodes,
+        "rule_set_source": rule_set_source,
         "rule_sets": rule_sets,
         "route_rules": route_rules,
         "regions": regions,
+        "log_level": _validate_log_level(raw.get("log_level")),
     }
+
+
+ALLOWED_LOG_LEVELS = frozenset({"error", "warn", "info", "debug", "trace"})
+
+
+def _validate_log_level(raw_val: Any) -> str:
+    if raw_val is None or str(raw_val).strip() == "":
+        return "info"
+    level = str(raw_val).strip().lower()
+    if level not in ALLOWED_LOG_LEVELS:
+        raise ValueError(f"Invalid log_level {raw_val!r}: expected one of {sorted(ALLOWED_LOG_LEVELS)}")
+    return level
 
 
 def load_settings(settings_path: Path) -> dict[str, Any]:

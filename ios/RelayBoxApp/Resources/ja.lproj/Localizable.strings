@@ -6,11 +6,10 @@
 */
 
 // Tabs
-"home_tab" = "ホーム";
+"home_tab" = "接続";
 "settings_tab" = "設定";
 
 // Home
-"global_routing" = "グローバルルーティング";
 "rules" = "ルール";
 "global" = "グローバル";
 "direct" = "ダイレクト";
@@ -93,7 +92,7 @@
 "minutes_suffix" = " 分";
 "seconds_suffix" = " 秒";
 "hours_suffix" = " 時間";
-"auto_refresh_footer" = "有効にすると、アプリがバックグラウンドにある場合でも設定された間隔で遅延テストが自動的に実行されます。";
+"auto_refresh_footer" = "有効にすると、アプリをフォアグラウンドで開いている間、設定された間隔で遅延テストが自動実行されます。";
 
 // Protocol Settings
 "udp_forwarding" = "UDP転送";
@@ -108,9 +107,7 @@
 "allow_lan" = "LAN接続を許可";
 
 // Config
-"config" = "コンフィグ";
-"config_file" = "設定ファイル";
-"edit_config" = "設定を編集";
+"config" = "カスタムルール";
 "no_rules" = "ルールが設定されていません";
 "add_rule" = "ルールを追加";
 "policy" = "ポリシー";
@@ -148,7 +145,7 @@
 "lan_running_via_vpn" = "LAN プロキシは VPN (mixed-in) 経由でポート %@ で稼働中";
 "lan_proxy_requires_vpn" = "VPN 接続時に sing-box（mixed-in）で自動的に起動します";
 "fake_ip" = "FakeIP DNS";
-"fake_ip_footer" = "sing-box TUN 内でローカル FakeIP アドレスを返し、名前解決を高速化します。";
+"fake_ip_footer" = "端末内で仮IPを即時返却し、DNS待ちを減らして接続を高速化します（推奨）。";
 "auto_select" = "自動選択 (URLTest)";
 "auto_select_desc" = "最も低遅延なノードを自動選択します。";
 "close_connection" = "接続を閉じる";
@@ -176,8 +173,14 @@
 "transport_path" = "パス";
 "transport_host" = "Host ヘッダー";
 "grpc_service_name" = "gRPC サービス名";
-"builtin_rule_sets" = "リモートルールセット (.srs)";
-"builtin_rule_sets_footer" = "オプトイン: 中国直連と広告ブロック用のバイナリルールセットを取得します。";
+"builtin_rule_sets" = "GEO ルールセット (.srs)";
+"builtin_rule_sets_footer" = "既定でオン: 内蔵オフライン .srs ルールとバックグラウンド自動更新で地域直結と広告ブロックを行います。";
+"rule_set_source" = "ルールセット配布元";
+"geo_update_now" = "GEO 更新";
+"geo_updating" = "更新中…";
+"geo_builtin_offline" = "内蔵オフラインルール準備完了";
+"geo_last_updated_format" = "最終更新: %@";
+"geo_update_failed" = "更新失敗（オフラインルールを維持）";
 "import_profile_summary" = "%lld 件のサーバーと %lld 件のルールをインポートしました。";
 "subscription_info" = "購読情報";
 "subscription_traffic" = "使用データ量";
@@ -199,7 +202,7 @@
 "detour_proxy" = "経由プロキシ (Detour)";
 "remote_dns_server" = "サーバー";
 "on_demand_vpn" = "オンデマンド VPN";
-"on_demand_excluded_ssids" = "除外する Wi-Fi SSID（カンマ区切り）";
+"on_demand_excluded_ssids" = "信頼済み Wi-Fi 名";
 "on_demand_footer" = "信頼されていないネットワークで自動接続し、指定した Wi-Fi では切断します。";
 "share_server" = "ノードを共有";
 "copy_share_link" = "共有リンクをコピー";
@@ -222,7 +225,7 @@
 "nat_filtering" = "NAT フィルタリング";
 "stun_requires_vpn" = "コア経由で STUN 診断を行うには VPN に接続してください。";
 "stun_testing" = "NAT と外部アドレスを確認中...";
-"stun_footer" = "ボタンを押したときのみ実行され、選択したアウトバウンド経由で外部アドレスと NAT 特性を確認します。";
+"stun_footer" = "タップ時のみ実行。公衆IPとNATタイプ（ゲーム・通話の繋がりやすさ）を確認します。";
 "nat_endpoint_independent" = "エンドポイント非依存 (Full Cone)";
 "nat_address_dependent" = "アドレス依存 (Restricted)";
 "nat_address_port_dependent" = "アドレス・ポート依存 (Symmetric)";
@@ -237,11 +240,11 @@
 "no_custom_rule_sets" = "カスタムルールセットはありません";
 "add_rule_set" = "ルールセットを追加";
 "rule_set_presets" = "プリセット";
-"rule_set_https_only" = "HTTPS の .srs URL のみ許可されます（最大 16 件）。";
+"rule_set_https_only" = "HTTPS の .srs URL のみ許可されます（最大 24 件）。";
 "network_quality" = "ネットワーク品質";
 "run_network_quality" = "ネットワーク品質テストを実行";
 "network_quality_testing" = "スループットと応答性を計測中...";
-"network_quality_footer" = "ボタンを押したときのみ、選択したアウトバウンド経由で実行されます。";
+"network_quality_footer" = "タップ時のみ実行。速度と応答性 RPM（高いほど体感の快適さが向上）を測定します。";
 "responsiveness_rpm" = "応答性 (RPM)";
 "idle_latency" = "アイドル遅延";
 "search_connections" = "接続を検索...";
@@ -250,38 +253,31 @@
 "chain" = "チェーン";
 
 // Phase 8 (Hiddify UI Alignment - Phase A)
-"proxies_tab" = "プロキシ";
-"config_options_tab" = "構成";
-"more_tab" = "その他";
+"proxies_tab" = "ノード";
+"config_options_tab" = "ルーティング";
 "logs_and_monitor" = "モニターとログ";
 "appearance" = "外観";
 "theme_system" = "システム";
 "theme_light" = "ライト";
 "theme_dark" = "ダーク";
 "theme_true_black" = "ピュアブラック";
-"quick_settings" = "クイック設定";
 "connecting_status" = "接続中...";
 "disconnecting_status" = "切断中...";
 "live_traffic" = "下り";
 "connections_count" = "接続数";
-"profiles" = "プロファイル";
-"all_profiles" = "すべてのプロファイル";
 "local_nodes" = "ローカルノード";
-"add_profile" = "プロファイルを追加";
+"add_profile" = "ノード・購読を追加";
 "add_from_clipboard" = "クリップボードから追加";
 "clipboard_empty" = "クリップボードが空です";
 "nodes_count_format" = "%lld ノード";
 "days_remaining_format" = "残り %lld 日";
 "expired" = "期限切れ";
-"profile_switched" = "プロファイルを切り替えました";
 "no_profiles_title" = "プロファイルがありません";
 "no_profiles_subtitle" = "サブスクリプションURL、共有リンク、または設定ファイルをインポートしてください。";
 
 // Phase 9 (Full Hiddify Redesign)
 "route_path_title" = "接続経路 · タップしてノード切替";
 "this_device" = "デバイス";
-"ads_short" = "広告";
-"fragment_short" = "分片";
 "pin_node" = "ピン留め";
 "unpin_node" = "解除";
 "pinned_node" = "ピン留めしました";
@@ -305,7 +301,7 @@
 "warp_mode_proxy_over_warp" = "Proxy over WARP (出口IP保護)";
 "warp_mode_warp_over_proxy" = "WARP over Proxy (入口回避)";
 "warp_mode_standalone" = "スタンドアロン WARP";
-"warp_security_footer" = "キーは保護されたローカル App Group にのみ保存され、ログや XPC には含まれません。";
+"warp_security_footer" = "秘密鍵はデバイスのキーチェーンに保存され、トンネルスナップショットは保護された App Group コンテナーに配置されます。ログや XPC には一切含まれません。";
 "endpoint" = "エンドポイント";
 "tls_and_mux_title" = "TLS 回避 & Mux";
 "global_tls_fragment" = "グローバル TLS フラグメント";
@@ -405,3 +401,156 @@
 "remote_remember_keychain" = "パスワードをキーチェーンに保存";
 "remote_doctor_title" = "7項目ヘルスチェック";
 "deep_link_pair_node_msg" = "リモートゲートウェイ %@（SPKI: %@）を連携しますか？";
+
+// Batch 1 UX Optimizations
+"auto_select_enabled" = "自動選択を有効にしました";
+"connect_this_node" = "このノードに接続";
+"selected_node_format" = "%@ を選択しました";
+"switched_to_node_format" = "%@ に切り替えました";
+"deleted_node_format" = "%@ を削除しました";
+"undo" = "元に戻す";
+"restored_node" = "ノードを復元しました";
+"testing_latency_short" = "測定中…";
+"ping_complete_format" = "測定完了：%lld/%lld 利用可能";
+"importing_subscription" = "サブスクリプションを取得中…";
+"scan_qr_from_photos" = "写真からQRコードを読み取る";
+"qr_not_found_in_image" = "画像内にQRコードが見つかりません";
+"routing_mode_switched_format" = "モード：%@";
+
+// Batch 2 UX Optimizations
+"done" = "完了";
+"edit_rule" = "ルールを編集";
+"edit_rule_set" = "ルールセットを編集";
+"search_rules" = "ルールを検索...";
+"no_matching_rules" = "一致するルールがありません";
+"reorder_rules" = "並べ替え";
+"move_to_top" = "先頭へ移動";
+"move_up" = "上へ移動";
+"move_down" = "下へ移動";
+"default_short" = "標準";
+"expanded_state" = "展開済み";
+"collapsed_state" = "折りたたみ";
+"reset_network_defaults" = "ネットワーク設定を初期値に戻す";
+"reset_network_defaults_desc" = "ルーティング、DNS、TUN、TLS/Mux設定を推奨の初期値に戻します。ノード、サブスクリプション、カスタムルール、WARPキーは削除されません。";
+"reset_confirm_action" = "初期値に戻す";
+"network_defaults_restored" = "ネットワーク設定を初期値に戻しました";
+
+// Deduplication & Consolidation
+"bulk_text_rules" = "テキスト一括";
+"enabled_by_global_setting" = "全体設定で有効";
+"manage_custom_rules" = "カスタムルールと .srs を管理";
+
+// UI/UX 8-Feature Upgrade
+"quick_rule_from_conn" = "ルールを作成";
+"rule_match_suffix" = "ルートドメイン";
+"rule_match_exact" = "完全一致";
+"rule_created_toast_format" = "ルール追加：%@ → %@";
+"all_regions" = "全地域";
+"quick_switch_node" = "クイック切替";
+"view_all_nodes" = "全ノード";
+"pinned_nodes_section" = "ピン留め";
+"recommended_nodes_section" = "おすすめ";
+"auto_check_exit_ip" = "出口IPを自動確認";
+"auto_check_exit_ip_desc" = "接続やノード切替後に国とマスク済みIPを自動確認します";
+"routing_scenarios_title" = "ワンタップシナリオ";
+"scenario_pack_ai" = "AI アシスタント";
+"scenario_pack_streaming" = "動画配信";
+"scenario_pack_telegram" = "Telegram";
+"scenario_pack_github" = "GitHub";
+"scenario_pack_apple_direct" = "Apple CN";
+"backup_and_restore" = "バックアップと復元";
+"backup_summary_format" = "%lld 件の購読 · %lld ノード · %lld ルール";
+"backup_passphrase" = "パスフレーズ";
+"backup_passphrase_confirm" = "パスフレーズ（確認）";
+"backup_passphrase_mismatch" = "パスフレーズが一致しません。";
+"backup_passphrase_too_short" = "パスフレーズは8文字以上で入力してください。";
+"backup_security_hint" = "AES-256-GCM でローカル暗号化されます。パスフレーズは復元できません。";
+"export_encrypted_backup" = "暗号化バックアップを書き出す";
+"backup_exported_success" = "バックアップを書き出しました";
+"restore_section_title" = "ファイルから復元";
+"select_backup_file" = "バックアップファイルを選択";
+"restore_backup_now" = "復号して復元";
+"backup_restored_format" = "%lld 件のノードと設定を復元しました";
+"deep_link_sync_subs_msg" = "RelayBox から %lld 件の購読をインポートしますか？";
+"on_demand_mode_always" = "常時";
+"on_demand_mode_cellular" = "モバイルのみ";
+"on_demand_mode_untrusted_wifi" = "未信頼 Wi-Fi";
+"ssid_placeholder" = "Wi-Fi 名 (SSID)";
+"add_ssid" = "追加";
+"no_trusted_ssids_hint" = "信頼できる Wi-Fi 名を追加すると自動で切断します。";
+"error_hint_unreachable" = "ノード接続がタイムアウトまたは中断されました";
+"error_hint_subscription" = "購読に問題が検出されました";
+"error_hint_core" = "コアまたはトンネル設定エラー";
+"error_hint_no_servers" = "利用可能なノードがありません";
+"error_action_ping_switch" = "計測して切替";
+"error_action_refresh_sub" = "購読を更新";
+"error_action_open_logs" = "ログを表示";
+
+// Plain-Language Technical Term Labels & Explanations
+"tun_stack_label" = "仮想NICスタック (TUN)";
+"tun_stack_gvisor" = "ユーザー空間 (gVisor)";
+"tun_stack_system" = "システム標準";
+"tun_stack_mixed" = "ハイブリッド";
+"tun_stack_gvisor_desc" = "gVisor: iOS サンドボックス内で最も安定（推奨デフォルト）。";
+"tun_stack_system_desc" = "システム標準: オーバーヘッドは低めですが環境により不安定な場合があります。";
+"tun_stack_mixed_desc" = "ハイブリッド: TCPはシステム標準で高速化、UDPはgVisorで安定化。";
+"tun_mtu_label" = "最大パケットサイズ (MTU)";
+"tun_mtu_recommended" = "1500（推奨）";
+"tun_mtu_desc" = "1パケットの最大バイト数。通常は 1500 が最も安定、高速Wi-Fiでは 4064/9000 も選択可。";
+"strict_route_desc" = "すべての通信をVPNトンネル経由にし、IP/DNS漏洩を防ぎます。";
+"ipv6_support_desc" = "IPv6通信を許可します。サーバー非対応の場合はオフを推奨します。";
+"udp_forwarding_desc" = "ゲーム、通話、HTTP/3 動画向けの UDP 転送を有効にします。";
+"remote_dns_type_label" = "リモート DNS 方式";
+"dns_type_doh" = "DoH 暗号化";
+"dns_type_dot" = "DoT 暗号化";
+"dns_type_doq" = "DoQ 暗号化";
+"dns_type_udp" = "UDP 平文";
+"dns_type_doh_desc" = "HTTPS (443) でDNSを暗号化。最も互換性が高く推奨されます。";
+"dns_type_dot_desc" = "TLS (853) でDNSを暗号化。低遅延です。";
+"dns_type_doq_desc" = "QUIC/UDP 暗号化DNS。対応サーバーでは不安定回線で高速です。";
+"dns_type_udp_desc" = "非暗号化の従来DNS。高速ですが妨害を受けやすいです。";
+"direct_dns_local_value" = "システムローカル DNS";
+"independent_dns_cache_desc" = "直接/プロキシ別にDNSキャッシュを分離し混信を防ぎます。";
+"dns_strategy_prefer_ipv4" = "IPv4 優先（推奨）";
+"dns_strategy_ipv4_only" = "IPv4 のみ";
+"dns_strategy_prefer_ipv6" = "IPv6 優先";
+"allow_lan_desc" = "同じ Wi-Fi 内の他端末からプロキシポートを利用可能にします。";
+"background_refresh_desc" = "バックグラウンドでの定期的な購読・遅延チェックを許可します。";
+"rule_set_source_desc" = "分流ルールデータベースの配信元を選択（SagerNet 公式 / MetaCubeX）。";
+"badge_tls_fragment" = "分割";
+"badge_mux" = "多重化";
+"tls_record_fragment_desc" = "TLSレコードをさらに分割して厳しい回線を通過します（接続が少し遅くなる場合あり）。";
+"mux_protocol_label" = "多重化プロトコル (Mux)";
+"mux_protocol_desc" = "h2mux を推奨。smux / yamux は一部サーバー互換用です。";
+"multiplex_padding_desc" = "ランダムパディングを追加してパケットサイズの特徴を抑えます。";
+"rule_type_domain" = "完全一致ドメイン";
+"rule_type_domain_suffix" = "ドメイン接尾辞";
+"rule_type_domain_keyword" = "キーワード";
+"rule_type_ip_cidr" = "IPv4 範囲";
+"rule_type_ip_cidr6" = "IPv6 範囲";
+"rule_type_geoip" = "国・地域 (GeoIP)";
+"rule_type_user_agent" = "User-Agent";
+"rule_type_match" = "その他すべて";
+"core_ipc_connected" = "コア接続済";
+"log_level_info" = "情報";
+"log_level_warn" = "警告";
+"log_level_error" = "エラー";
+
+/* Localized Error Messages */
+"sub_err_invalid_url" = "無効なサブスクリプション URL です。";
+"sub_err_network_format" = "ネットワークエラー: %@";
+"sub_err_empty_data" = "サーバーから空の応答が返されました。";
+"sub_err_decoding_failed" = "サブスクリプション内容をデコードできませんでした。";
+"sub_err_no_valid_servers" = "有効なプロキシノードが見つかりません。";
+"backup_err_weak_passphrase" = "パスフレーズは %d 文字以上必要です。";
+"backup_err_file_too_large" = "バックアップファイルが最大サイズを超えています。";
+"backup_err_invalid_envelope" = "無効な RelayBox バックアップファイル形式です。";
+"backup_err_unsupported_version" = "サポートされていないバックアップ形式のバージョンです。";
+"backup_err_decryption_failed" = "パスフレーズが間違っているか、データが破損しています。";
+"backup_err_key_derivation" = "暗号化鍵の生成に失敗しました。";
+"auto_short" = "自動";
+"log_level_debug" = "デバッグ";
+"core_log_level" = "コアログレベル";
+"export_diagnostics" = "診断ログを書き出し";
+"debug_log_active_hint" = "デバッグログが有効です。調査後はメモリ節約のため「情報」に戻してください。";
+"url_test_probe_url" = "遅延測定 URL";

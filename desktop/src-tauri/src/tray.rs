@@ -11,9 +11,10 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use crate::commands::{
-    copy_text_to_clipboard, format_terminal_proxy_command, open_console_window, select_local_node,
-    set_local_connected, set_local_routing_mode, set_local_system_proxy, set_local_tun,
-    switch_local_region, sync_local_subscription, AppState, LocalStateView,
+    copy_text_to_clipboard, export_local_diagnostics, format_terminal_proxy_command,
+    open_console_window, reset_region_to_auto_candidate, select_local_node, set_local_connected,
+    set_local_routing_mode, set_local_system_proxy, set_local_tun, switch_local_region,
+    sync_local_subscription, AppState, LocalStateView,
 };
 
 pub const MAIN_TRAY_ID: &str = "main-tray";
@@ -32,6 +33,7 @@ const MENU_REGION_TAG_PREFIX: &str = "region_tag:";
 const MENU_NODE_SEL_PREFIX: &str = "node_sel:";
 const MENU_SYNC_SUB: &str = "sync_sub";
 const MENU_COPY_PROXY_CMD: &str = "copy_proxy_cmd";
+const MENU_EXPORT_DIAG: &str = "export_diag";
 const MENU_OPEN_CONSOLE: &str = "open_console";
 const MENU_QUIT: &str = "quit";
 
@@ -207,6 +209,7 @@ struct TrayStrings {
     select_region_auto: &'static str,
     sync_sub: &'static str,
     copy_proxy_cmd: &'static str,
+    export_diag: &'static str,
     open_console: &'static str,
     quit: &'static str,
     tooltip_disconnected: &'static str,
@@ -239,6 +242,7 @@ fn tray_strings(lang: &str) -> TrayStrings {
             select_region_auto: "选择此地区（自动节点）",
             sync_sub: "同步订阅",
             copy_proxy_cmd: "复制终端代理命令",
+            export_diag: "导出诊断日志",
             open_console: "打开完整控制台",
             quit: "退出 RelayBox",
             tooltip_disconnected: "RelayBox — 未连接",
@@ -265,6 +269,7 @@ fn tray_strings(lang: &str) -> TrayStrings {
             select_region_auto: "Select Region (Auto Node)",
             sync_sub: "Sync Subscription",
             copy_proxy_cmd: "Copy Proxy Env Command",
+            export_diag: "Export Diagnostics",
             open_console: "Open Full Console",
             quit: "Quit RelayBox",
             tooltip_disconnected: "RelayBox — Disconnected",
@@ -332,6 +337,7 @@ struct TrayHandlesInner<R: Runtime> {
     region_submenu: Submenu<R>,
     sync_sub: MenuItem<R>,
     copy_proxy_cmd: MenuItem<R>,
+    export_diag: MenuItem<R>,
     open_console: MenuItem<R>,
     quit: MenuItem<R>,
     last_visual_state: TrayVisualState,
@@ -697,6 +703,27 @@ fn handle_menu_event(app: &AppHandle, state: Arc<AppState>, menu_id: String) {
                     }
                 }
             }
+            MENU_EXPORT_DIAG => {
+                let lang = state.current_tray_lang();
+                match export_local_diagnostics(&state, true).await {
+                    Ok(_) => {
+                        let msg = if is_zh_lang(&lang) {
+                            "已导出诊断日志"
+                        } else {
+                            "Diagnostics exported"
+                        };
+                        let _ = app_clone
+                            .emit("tray-toast", json!({ "variant": "ok", "message": msg }));
+                    }
+                    Err(err) => {
+                        state
+                            .core
+                            .push_log(&format!("[tray] export diagnostics failed: {err}"));
+                        let _ = app_clone
+                            .emit("tray-toast", json!({ "variant": "danger", "message": err }));
+                    }
+                }
+            }
             MENU_MODE_RULE => {
                 if let Ok(view) = set_local_routing_mode(&state, "rule").await {
                     sync_tray(&app_clone, &view);
@@ -738,6 +765,7 @@ fn handle_menu_event(app: &AppHandle, state: Arc<AppState>, menu_id: String) {
             }
             other => {
                 if let Some(tag) = other.strip_prefix(MENU_REGION_TAG_PREFIX) {
+                    reset_region_to_auto_candidate(&state, tag).await;
                     if let Ok(view) = switch_local_region(&state, tag).await {
                         sync_tray(&app_clone, &view);
                         let _ = app_clone.emit("state-changed", &view);
@@ -806,6 +834,7 @@ pub fn setup_tray(app: &AppHandle, state: Arc<AppState>, lang: &str) -> tauri::R
     let sync_sub = MenuItemBuilder::with_id(MENU_SYNC_SUB, s.sync_sub).build(app)?;
     let copy_proxy_cmd =
         MenuItemBuilder::with_id(MENU_COPY_PROXY_CMD, s.copy_proxy_cmd).build(app)?;
+    let export_diag = MenuItemBuilder::with_id(MENU_EXPORT_DIAG, s.export_diag).build(app)?;
     let open_console = MenuItemBuilder::with_id(MENU_OPEN_CONSOLE, s.open_console).build(app)?;
     let sep3 = PredefinedMenuItem::separator(app)?;
     let quit = MenuItemBuilder::with_id(MENU_QUIT, s.quit).build(app)?;
@@ -821,6 +850,7 @@ pub fn setup_tray(app: &AppHandle, state: Arc<AppState>, lang: &str) -> tauri::R
         .item(&sep2)
         .item(&sync_sub)
         .item(&copy_proxy_cmd)
+        .item(&export_diag)
         .item(&open_console)
         .item(&sep3)
         .item(&quit)
@@ -842,6 +872,7 @@ pub fn setup_tray(app: &AppHandle, state: Arc<AppState>, lang: &str) -> tauri::R
             region_submenu,
             sync_sub,
             copy_proxy_cmd,
+            export_diag,
             open_console,
             quit,
             last_visual_state: TrayVisualState::Idle,
@@ -925,6 +956,7 @@ pub fn sync_tray_with_lang(app: &AppHandle, view: &LocalStateView, lang: &str) {
                     let _ = inner.region_submenu.set_text(s.region);
                     let _ = inner.sync_sub.set_text(s.sync_sub);
                     let _ = inner.copy_proxy_cmd.set_text(s.copy_proxy_cmd);
+                    let _ = inner.export_diag.set_text(s.export_diag);
                     let _ = inner.open_console.set_text(s.open_console);
                     let _ = inner.quit.set_text(s.quit);
                     inner.last_lang = norm_lang.to_string();
@@ -1013,6 +1045,7 @@ mod tests {
             regions: Vec::new(),
             system_proxy_enabled: false,
             tun_enabled: false,
+            log_level: "info".to_string(),
             tun_capability: relay_box_ipc::TunCapabilities {
                 capable: false,
                 platform_ok: true,
@@ -1065,6 +1098,7 @@ mod tests {
             regions: Vec::new(),
             system_proxy_enabled: false,
             tun_enabled: false,
+            log_level: "info".to_string(),
             tun_capability: relay_box_ipc::TunCapabilities {
                 capable: false,
                 platform_ok: true,
@@ -1148,6 +1182,7 @@ mod tests {
             }],
             system_proxy_enabled: false,
             tun_enabled: false,
+            log_level: "info".to_string(),
             tun_capability: relay_box_ipc::TunCapabilities {
                 capable: false,
                 platform_ok: true,

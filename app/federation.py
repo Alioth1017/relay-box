@@ -1761,6 +1761,7 @@ def build_federation_export_urls(
     sr_b64 = base64.urlsafe_b64encode(urls["shadowrocket"].encode("utf-8")).decode("ascii").rstrip("=")
     enc_name = quote(name, safe="")
     deep_links = {
+        "relaybox": f"relaybox://import?url={quote(urls['singbox'], safe='')}&name={enc_name}",
         "clash": f"clash://install-config?url={quote(urls['clash'], safe='')}&name={enc_name}",
         "singbox": f"sing-box://import-remote-profile?url={quote(urls['singbox'], safe='')}#{enc_name}",
         "shadowrocket": f"shadowrocket://add/sub://{sr_b64}?remark={enc_name}",
@@ -1768,6 +1769,8 @@ def build_federation_export_urls(
         "loon": f"loon://import?sub={quote(urls['loon'], safe='')}",
     }
     qr_svgs = {k: make_qr_svg(v) for k, v in urls.items()}
+    urls["relaybox"] = deep_links["relaybox"]
+    qr_svgs["relaybox"] = make_qr_svg(deep_links["relaybox"])
 
     portal_url = ""
     pub_path = data_dir / "public_inbound.json"

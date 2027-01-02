@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Desktop Native Single-Subscription Auto Failover (`app/builder.py`, `app/clash_client.py`, `desktop/src-tauri/src/commands.rs`, `tray.rs`)**: Emitted `<hop_tag>-auto` (`urltest`, `3m`, `tolerance: 50`, `idle_timeout: "30m"`) in `desktop_client_mode` for multi-candidate regions with underlying `resolved_now` unwrapping and tray region-switch auto-node reset.
+- **6-Layer Redacted Diagnostic Bundle & Live Log Controls (`desktop/`, `ios/`, `app/settings.py`)**: Added dynamic `warn`/`info`/`debug` core log levels, 6-section redacted diagnostic export (`local_export_diagnostics` + system tray action on Desktop; `DiagnosticBundleExporter` + persistent rotating App Group `app.log`/`tunnel.log` + pre-disconnect `CommandLog` flush + Home/Settings/Monitor shortcuts on iOS), 200-line helper stderr buffer, 1000-line Desktop log buffer, and `ALL/ERROR/WARN/INFO/DEBUG` filter pills, keyword search, and severity highlighting.
+- **Offline Geo Assets & Selectable Rule-Set Sources (`app/geo_assets.py`, `app/rulesets.py`, `ios/RelayBoxApp/Shared/GeoAssetManager.swift`)**: Bundled offline `.srs` baselines (`geoip-cn`, `geosite-cn`, `geosite-geolocation-not-cn`, `geosite-category-ads-all`) across server/desktop and iOS with `SagerNet` / `MetaCubeX` source switching and background/manual refresh.
+- **Automated `sing-box` Lockfile Sync (`sing-box.lock.json`, `scripts/update_singbox.py`, `scripts/sync_singbox_version.py`, `.github/workflows/sync-singbox.yml`)**: Centralized upstream `sing-box` version and SHA-256 archive pins in `sing-box.lock.json` with automated sync and cross-repo verification.
+- **iOS Hiddify-Aligned UX, Latency-Prioritized Pool & Encrypted Backup (`ios/`)**: Reorganized iOS navigation, Live Activity session traffic display, localized technical terms (`gVisor`, `MTU`), AES-GCM encrypted backup/restore, quick node switcher, latency-prioritized 32-node compiled pool, `idle_timeout: "30m"`, customizable `urlTestURL` probe presets (`gstatic`/`cloudflare`/`apple`), and 485-key 7-language parity.
+
+### Fixed
+- **Windows Full Console Startup & Verbatim Paths (`desktop/src-tauri/src/supervisor.rs`, `desktop/crates/sysproxy/src/windows.rs`, `desktop/src-tauri/Cargo.toml`)**: Resolved local `admin_server` startup timeout on Windows (`\\?\` verbatim path stripping and console handoff) and added standalone `tokio/signal` feature for isolated `tauri build` release compiles.
+- **Outbound Node Selection Consistency (`app/builder.py`, `app/admin_server.py`, `desktop/`, `ios/`)**: Enabled `interrupt_exist_connections: true` on all `selector` outbounds, scoped iOS `auto` pool to active subscription, enforced default selector tag over stale `cache.db`, accepted both `PUT` and `POST` on `/api/proxies/select`, and restarted `sing-box` when selecting an unpooled desktop node.
+- **TUN Custom DNS Bootstrap & Desktop QR / Deep Links (`app/builder.py`, `desktop/ui/qr.mjs`, `app/portal.py`, `app/federation.py`)**: Removed incompatible `detour: "direct"` DNS field on `sing-box 1.14.11` in favor of IP-literal `bootstrap-dns`, upgraded zero-`innerHTML` QR generator to full ISO/IEC 18004 `v1..v30`, and unified `relaybox://` pairing links.
+
 ## [v3.2.2] - 2026-12-31
 
 ### Changed

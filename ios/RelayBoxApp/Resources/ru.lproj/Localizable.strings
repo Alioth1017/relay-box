@@ -6,11 +6,10 @@
 */
 
 // Tabs
-"home_tab" = "Главная";
+"home_tab" = "Подключение";
 "settings_tab" = "Настройки";
 
 // Home
-"global_routing" = "Маршрутизация";
 "rules" = "Правила";
 "global" = "Глобальный";
 "direct" = "Прямой";
@@ -93,7 +92,7 @@
 "minutes_suffix" = " мин";
 "seconds_suffix" = " сек";
 "hours_suffix" = " ч";
-"auto_refresh_footer" = "Если включено, тест задержки будет выполняться автоматически в фоновом режиме через заданный интервал.";
+"auto_refresh_footer" = "Если включено, тест задержки автоматически выполняется через заданный интервал, пока приложение открыто на переднем плане.";
 
 // Protocol Settings
 "udp_forwarding" = "Пересылка UDP";
@@ -108,9 +107,7 @@
 "allow_lan" = "Разрешить LAN";
 
 // Config
-"config" = "Конфигурация";
-"config_file" = "Файл конфигурации";
-"edit_config" = "Изменить конфигурацию";
+"config" = "Свои правила";
 "no_rules" = "Нет настроенных правил";
 "add_rule" = "Добавить правило";
 "policy" = "Политика";
@@ -148,7 +145,7 @@
 "lan_running_via_vpn" = "LAN-прокси активен через VPN (mixed-in) на порту %@";
 "lan_proxy_requires_vpn" = "Запускается через VPN (sing-box mixed-in) при подключении";
 "fake_ip" = "FakeIP DNS";
-"fake_ip_footer" = "Ускоряет разрешение доменов внутри sing-box TUN за счёт локальных FakeIP-адресов.";
+"fake_ip_footer" = "Выдаёт временный виртуальный IP локально, чтобы приложения быстрее открывались без ожидания удалённого DNS.";
 "auto_select" = "Авто (URLTest)";
 "auto_select_desc" = "Автоматически выбирает самый быстрый узел.";
 "close_connection" = "Закрыть соединение";
@@ -176,8 +173,14 @@
 "transport_path" = "Путь";
 "transport_host" = "Заголовок Host";
 "grpc_service_name" = "Имя сервиса gRPC";
-"builtin_rule_sets" = "Удалённые наборы правил (.srs)";
-"builtin_rule_sets_footer" = "По желанию: загружает бинарные наборы geosite/geoip для прямого доступа к CN и блокировки рекламы.";
+"builtin_rule_sets" = "Наборы правил GEO (.srs)";
+"builtin_rule_sets_footer" = "Включено по умолчанию: встроенные офлайн-наборы .srs с автообновлением для прямого доступа по региону и блокировки рекламы.";
+"rule_set_source" = "Источник правил";
+"geo_update_now" = "Обновить GEO";
+"geo_updating" = "Обновление…";
+"geo_builtin_offline" = "Встроенные офлайн-правила готовы";
+"geo_last_updated_format" = "Обновлено: %@";
+"geo_update_failed" = "Ошибка обновления; сохранены офлайн-правила";
 "import_profile_summary" = "Импортировано серверов: %lld, правил: %lld.";
 "subscription_info" = "Данные подписки";
 "subscription_traffic" = "Использовано";
@@ -199,7 +202,7 @@
 "detour_proxy" = "Промежуточный прокси (Detour)";
 "remote_dns_server" = "Сервер";
 "on_demand_vpn" = "VPN по требованию";
-"on_demand_excluded_ssids" = "Доверенные Wi-Fi SSID (через запятую)";
+"on_demand_excluded_ssids" = "Доверенные сети Wi-Fi";
 "on_demand_footer" = "Автоматически подключается в недоверенных сетях и отключается в указанных Wi-Fi.";
 "share_server" = "Поделиться узлом";
 "copy_share_link" = "Копировать ссылку";
@@ -222,7 +225,7 @@
 "nat_filtering" = "Тип NAT-фильтрации";
 "stun_requires_vpn" = "Подключите VPN для запуска STUN-диагностики через ядро.";
 "stun_testing" = "Проверка NAT и внешнего адреса...";
-"stun_footer" = "Запускается только по нажатию кнопки и проверяет внешний адрес и тип NAT через выбранный выход.";
+"stun_footer" = "Запускается только вручную. Проверяет внешний IP и тип NAT (важно для игр и звонков).";
 "nat_endpoint_independent" = "Независимый от endpoint (Full Cone)";
 "nat_address_dependent" = "Зависимый от адреса (Restricted)";
 "nat_address_port_dependent" = "Зависимый от адреса и порта (Symmetric)";
@@ -237,11 +240,11 @@
 "no_custom_rule_sets" = "Пользовательские наборы не добавлены";
 "add_rule_set" = "Добавить набор";
 "rule_set_presets" = "Готовые пресеты";
-"rule_set_https_only" = "Принимаются только HTTPS-ссылки .srs (не более 16).";
+"rule_set_https_only" = "Разрешены только HTTPS-ссылки .srs (до 24 наборов).";
 "network_quality" = "Качество сети";
 "run_network_quality" = "Запустить тест качества сети";
 "network_quality_testing" = "Измерение скорости и отзывчивости...";
-"network_quality_footer" = "Запускается только вручную через выбранный выход.";
+"network_quality_footer" = "Запускается только вручную. Измеряет скорость и отзывчивость RPM (чем выше, тем плавнее работа).";
 "responsiveness_rpm" = "Отзывчивость (RPM)";
 "idle_latency" = "Задержка простоя";
 "search_connections" = "Поиск соединений...";
@@ -250,38 +253,31 @@
 "chain" = "Цепочка";
 
 // Phase 8 (Hiddify UI Alignment - Phase A)
-"proxies_tab" = "Прокси";
-"config_options_tab" = "Конфиг";
-"more_tab" = "Ещё";
+"proxies_tab" = "Узлы";
+"config_options_tab" = "Маршрутизация";
 "logs_and_monitor" = "Монитор и логи";
 "appearance" = "Оформление";
 "theme_system" = "Системная";
 "theme_light" = "Светлая";
 "theme_dark" = "Тёмная";
 "theme_true_black" = "Чёрная OLED";
-"quick_settings" = "Быстрые настройки";
 "connecting_status" = "Подключение...";
 "disconnecting_status" = "Отключение...";
 "live_traffic" = "Вниз";
 "connections_count" = "Соединения";
-"profiles" = "Профили";
-"all_profiles" = "Все профили";
 "local_nodes" = "Локальные узлы";
-"add_profile" = "Добавить профиль";
+"add_profile" = "Импорт узлов";
 "add_from_clipboard" = "Из буфера обмена";
 "clipboard_empty" = "Буфер обмена пуст";
-"nodes_count_format" = "%lld узлов";
+"nodes_count_format" = "Узлов: %lld";
 "days_remaining_format" = "ост. %lld дн.";
 "expired" = "Истёк";
-"profile_switched" = "Профиль переключён";
 "no_profiles_title" = "Профилей пока нет";
 "no_profiles_subtitle" = "Импортируйте подписку, ссылку узла или локальный файл конфигурации.";
 
 // Phase 9 (Full Hiddify Redesign)
 "route_path_title" = "Маршрут · Нажмите для смены узла";
 "this_device" = "Устройство";
-"ads_short" = "Реклама";
-"fragment_short" = "Фраг";
 "pin_node" = "Закрепить";
 "unpin_node" = "Открепить";
 "pinned_node" = "Закреплено";
@@ -305,7 +301,7 @@
 "warp_mode_proxy_over_warp" = "Proxy через WARP (Скрыть IP)";
 "warp_mode_warp_over_proxy" = "WARP через Proxy (Обход входа)";
 "warp_mode_standalone" = "Автономный WARP";
-"warp_security_footer" = "Ключи хранятся локально в защищённом App Group и никогда не попадают в логи.";
+"warp_security_footer" = "Приватные ключи хранятся в связке ключей устройства, а снимки туннеля — в защищённом контейнере App Group. Секреты никогда не пишутся в логи и не передаются по XPC.";
 "endpoint" = "Эндпоинт";
 "tls_and_mux_title" = "TLS Tricks и Mux";
 "global_tls_fragment" = "Глобальный TLS Fragment";
@@ -405,3 +401,156 @@
 "remote_remember_keychain" = "Сохранить пароль в связке ключей";
 "remote_doctor_title" = "Диагностика (7 шагов)";
 "deep_link_pair_node_msg" = "Привязать удалённый шлюз %@ (SPKI: %@)?";
+
+// Batch 1 UX Optimizations
+"auto_select_enabled" = "Автовыбор включён";
+"connect_this_node" = "Подключить этот узел";
+"selected_node_format" = "Выбрано: %@";
+"switched_to_node_format" = "Переключено на %@";
+"deleted_node_format" = "Удалено: %@";
+"undo" = "Отменить";
+"restored_node" = "Узел восстановлен";
+"testing_latency_short" = "Проверка…";
+"ping_complete_format" = "Задержка: %lld/%lld доступно";
+"importing_subscription" = "Загрузка подписки…";
+"scan_qr_from_photos" = "Выбрать QR из Фото";
+"qr_not_found_in_image" = "QR-код на изображении не найден";
+"routing_mode_switched_format" = "Режим: %@";
+
+// Batch 2 UX Optimizations
+"done" = "Готово";
+"edit_rule" = "Изменить правило";
+"edit_rule_set" = "Изменить набор правил";
+"search_rules" = "Поиск правил...";
+"no_matching_rules" = "Подходящих правил нет";
+"reorder_rules" = "Порядок";
+"move_to_top" = "Наверх";
+"move_up" = "Выше";
+"move_down" = "Ниже";
+"default_short" = "По умолч.";
+"expanded_state" = "Развёрнуто";
+"collapsed_state" = "Свёрнуто";
+"reset_network_defaults" = "Сбросить сетевые настройки";
+"reset_network_defaults_desc" = "Возвращает параметры маршрутизации, DNS, TUN и TLS/Mux к рекомендуемым значениям. Ваши узлы, подписки, правила и ключи WARP не будут удалены.";
+"reset_confirm_action" = "Сбросить";
+"network_defaults_restored" = "Сетевые настройки сброшены";
+
+// Deduplication & Consolidation
+"bulk_text_rules" = "Текст правил";
+"enabled_by_global_setting" = "Включено глобально";
+"manage_custom_rules" = "Управление правилами и .srs";
+
+// UI/UX 8-Feature Upgrade
+"quick_rule_from_conn" = "Создать правило";
+"rule_match_suffix" = "Корневой домен";
+"rule_match_exact" = "Точный хост";
+"rule_created_toast_format" = "Правило добавлено: %@ → %@";
+"all_regions" = "Все регионы";
+"quick_switch_node" = "Быстрое переключение";
+"view_all_nodes" = "Все узлы";
+"pinned_nodes_section" = "Закреплённые";
+"recommended_nodes_section" = "Рекомендуемые";
+"auto_check_exit_ip" = "Автопроверка выходного IP";
+"auto_check_exit_ip_desc" = "Тихо проверять страну после подключения или смены узла";
+"routing_scenarios_title" = "Сценарии в одно нажатие";
+"scenario_pack_ai" = "ИИ-ассистенты";
+"scenario_pack_streaming" = "Стриминг";
+"scenario_pack_telegram" = "Telegram";
+"scenario_pack_github" = "GitHub";
+"scenario_pack_apple_direct" = "Apple CN";
+"backup_and_restore" = "Резервная копия";
+"backup_summary_format" = "%lld подписок · %lld узлов · %lld правил";
+"backup_passphrase" = "Парольная фраза";
+"backup_passphrase_confirm" = "Подтвердите фразу";
+"backup_passphrase_mismatch" = "Фразы не совпадают.";
+"backup_passphrase_too_short" = "Минимум 8 символов.";
+"backup_security_hint" = "Локальное шифрование AES-256-GCM. Пароль нельзя восстановить.";
+"export_encrypted_backup" = "Экспортировать копию";
+"backup_exported_success" = "Зашифрованная копия сохранена";
+"restore_section_title" = "Восстановить из файла";
+"select_backup_file" = "Выбрать файл копии";
+"restore_backup_now" = "Расшифровать и восстановить";
+"backup_restored_format" = "Восстановлено %lld узлов и настроек";
+"deep_link_sync_subs_msg" = "Импортировать %lld активных подписок из RelayBox?";
+"on_demand_mode_always" = "Всегда";
+"on_demand_mode_cellular" = "Только сотовая";
+"on_demand_mode_untrusted_wifi" = "Недоверенный Wi-Fi";
+"ssid_placeholder" = "Имя Wi-Fi (SSID)";
+"add_ssid" = "Добавить";
+"no_trusted_ssids_hint" = "Добавьте доверенные Wi-Fi сети для автоотключения.";
+"error_hint_unreachable" = "Соединение с узлом прервано или истёк таймаут";
+"error_hint_subscription" = "Обнаружена проблема с подпиской";
+"error_hint_core" = "Ошибка конфигурации ядра или туннеля";
+"error_hint_no_servers" = "Нет доступных узлов";
+"error_action_ping_switch" = "Тест и выбор";
+"error_action_refresh_sub" = "Обновить подписку";
+"error_action_open_logs" = "Открыть логи";
+
+// Plain-Language Technical Term Labels & Explanations
+"tun_stack_label" = "Стек сети (TUN)";
+"tun_stack_gvisor" = "gVisor (надёжный)";
+"tun_stack_system" = "Системный";
+"tun_stack_mixed" = "Смешанный";
+"tun_stack_gvisor_desc" = "gVisor: максимальная стабильность в песочнице iOS (рекомендуется).";
+"tun_stack_system_desc" = "Системный: ниже нагрузка, но стабильность зависит от сети.";
+"tun_stack_mixed_desc" = "Смешанный: системный TCP для скорости и gVisor UDP для надёжности.";
+"tun_mtu_label" = "Размер пакета (MTU)";
+"tun_mtu_recommended" = "1500 (Реком.)";
+"tun_mtu_desc" = "Максимальный размер пакета в байтах. 1500 — лучшая совместимость; 4064/9000 для быстрого Wi-Fi.";
+"strict_route_desc" = "Направляет весь трафик в VPN для защиты от утечек IP/DNS.";
+"ipv6_support_desc" = "Разрешить IPv6 в туннеле (выключите, если сервер не поддерживает IPv6).";
+"udp_forwarding_desc" = "Включает UDP для игр, звонков и HTTP/3.";
+"remote_dns_type_label" = "Протокол удалённого DNS";
+"dns_type_doh" = "DoH (HTTPS)";
+"dns_type_dot" = "DoT (TLS)";
+"dns_type_doq" = "DoQ (QUIC)";
+"dns_type_udp" = "UDP (открытый)";
+"dns_type_doh_desc" = "Шифрует DNS через HTTPS (порт 443). Лучшая совместимость.";
+"dns_type_dot_desc" = "Шифрует DNS через TLS (порт 853). Низкая задержка.";
+"dns_type_doq_desc" = "Шифрует DNS через QUIC/UDP. Быстрее при слабой связи.";
+"dns_type_udp_desc" = "Обычный DNS без шифрования: быстро, но легко подменить.";
+"direct_dns_local_value" = "Локальный DNS системы";
+"independent_dns_cache_desc" = "Раздельный кэш DNS для разных серверов без смешивания.";
+"dns_strategy_prefer_ipv4" = "Предпочитать IPv4 (Реком.)";
+"dns_strategy_ipv4_only" = "Только IPv4";
+"dns_strategy_prefer_ipv6" = "Предпочитать IPv6";
+"allow_lan_desc" = "Разрешить устройствам в той же Wi-Fi сети использовать прокси-порт.";
+"background_refresh_desc" = "Разрешить периодическое обновление в фоновом режиме.";
+"rule_set_source_desc" = "Выберите источник баз правил (SagerNet или MetaCubeX).";
+"badge_tls_fragment" = "Фрагмент";
+"badge_mux" = "Мультиплекс";
+"tls_record_fragment_desc" = "Делит записи TLS глубже для строгих сетей (рукопожатие чуть медленнее).";
+"mux_protocol_label" = "Протокол мультиплексирования";
+"mux_protocol_desc" = "Рекомендуется h2mux; smux и yamux — альтернативы для совместимости.";
+"multiplex_padding_desc" = "Добавляет случайный паддинг для скрытия размеров пакетов.";
+"rule_type_domain" = "Точный домен";
+"rule_type_domain_suffix" = "Суффикс домена";
+"rule_type_domain_keyword" = "Ключевое слово";
+"rule_type_ip_cidr" = "Подсеть IPv4";
+"rule_type_ip_cidr6" = "Подсеть IPv6";
+"rule_type_geoip" = "Страна (GeoIP)";
+"rule_type_user_agent" = "User-Agent";
+"rule_type_match" = "Всё остальное";
+"core_ipc_connected" = "Ядро подключено";
+"log_level_info" = "Инфо";
+"log_level_warn" = "Пред.";
+"log_level_error" = "Ошибка";
+
+/* Localized Error Messages */
+"sub_err_invalid_url" = "Недействительный URL подписки.";
+"sub_err_network_format" = "Ошибка сети: %@";
+"sub_err_empty_data" = "Пустой ответ от сервера.";
+"sub_err_decoding_failed" = "Не удалось декодировать содержимое подписки.";
+"sub_err_no_valid_servers" = "В подписке не найдены действительные прокси-узлы.";
+"backup_err_weak_passphrase" = "Пароль должен содержать не менее %d символов.";
+"backup_err_file_too_large" = "Файл резервной копии превышает максимально допустимый размер.";
+"backup_err_invalid_envelope" = "Недопустимый формат файла резервной копии RelayBox.";
+"backup_err_unsupported_version" = "Неподдерживаемая версия формата резервной копии.";
+"backup_err_decryption_failed" = "Неверный пароль или повреждённые данные резервной копии.";
+"backup_err_key_derivation" = "Не удалось получить ключ шифрования.";
+"auto_short" = "Авто";
+"log_level_debug" = "Отладка";
+"core_log_level" = "Уровень журнала";
+"export_diagnostics" = "Экспорт диагностики";
+"debug_log_active_hint" = "Включена отладка; после диагностики верните «Инфо» для экономии памяти.";
+"url_test_probe_url" = "URL проверки задержки";

@@ -51,6 +51,57 @@ public final class RelayBoxRemoteNodeStore: ObservableObject, @unchecked Sendabl
         persist()
     }
 
+    public static func normalizedBaseURLKey(_ url: URL) -> String {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        }
+        components.scheme = components.scheme?.lowercased()
+        components.host = components.host?.lowercased()
+        if (components.scheme == "https" && components.port == 443)
+            || (components.scheme == "http" && components.port == 80) {
+            components.port = nil
+        }
+        while components.path.hasSuffix("/") {
+            components.path.removeLast()
+        }
+        components.query = nil
+        components.fragment = nil
+        return (components.string ?? url.absoluteString).lowercased()
+    }
+
+    public func node(matchingBaseURL url: URL) -> RelayBoxRemoteNode? {
+        let key = Self.normalizedBaseURLKey(url)
+        return nodes.first { Self.normalizedBaseURLKey($0.baseURL) == key }
+    }
+
+    @discardableResult
+    public func upsertByBaseURL(_ payload: RelayBoxPairPayload) -> (node: RelayBoxRemoteNode, pinChanged: Bool) {
+        if let idx = nodes.firstIndex(where: { Self.normalizedBaseURLKey($0.baseURL) == Self.normalizedBaseURLKey(payload.url) }) {
+            var existing = nodes[idx]
+            let oldPin = existing.pinnedSPKISHA256?.lowercased()
+            let newPin = payload.spkiSHA256?.lowercased()
+            let pinChanged = (newPin != nil && oldPin != newPin)
+            if let name = payload.name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                existing.name = name
+            }
+            existing.baseURL = payload.url
+            if let newPin {
+                existing.pinnedSPKISHA256 = newPin
+            }
+            nodes[idx] = existing
+            persist()
+            return (existing, pinChanged)
+        }
+        let created = RelayBoxRemoteNode(
+            name: payload.name ?? (payload.url.host ?? "relay-box"),
+            baseURL: payload.url,
+            pinnedSPKISHA256: payload.spkiSHA256
+        )
+        nodes.append(created)
+        persist()
+        return (created, false)
+    }
+
     public func remove(id: UUID) {
         nodes.removeAll { $0.id == id }
         deletePassword(for: id)

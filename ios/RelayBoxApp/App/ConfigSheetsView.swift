@@ -2,16 +2,37 @@ import SwiftUI
 import Libbox
 import UIKit
 
-// MARK: - Add Rule Sheet
+// MARK: - Add / Edit Rule Sheet
 
 struct AddRuleView: View {
     @Environment(\.dismiss) private var dismiss
 
-    @State private var selectedType: RuleType = .domainSuffix
-    @State private var value: String = ""
-    @State private var selectedPolicy: RulePolicy = .proxy
+    let existingRule: Rule?
+    @State private var selectedType: RuleType
+    @State private var value: String
+    @State private var selectedPolicy: RulePolicy
 
     var onSave: (Rule) -> Void
+
+    init(existingRule: Rule? = nil, onSave: @escaping (Rule) -> Void) {
+        self.existingRule = existingRule
+        self.onSave = onSave
+        _selectedType = State(initialValue: existingRule?.type ?? .domainSuffix)
+        _value = State(initialValue: existingRule?.value ?? "")
+        _selectedPolicy = State(initialValue: existingRule?.policy ?? .proxy)
+    }
+
+    private var availableTypes: [RuleType] {
+        var cases = RuleType.editableCases
+        if let existing = existingRule?.type, !cases.contains(existing) {
+            cases.append(existing)
+        }
+        return cases
+    }
+
+    private var pageTitle: String {
+        existingRule == nil ? L("add_rule") : L("edit_rule")
+    }
 
     private var needsValue: Bool {
         selectedType != .match && selectedType != .final
@@ -21,25 +42,28 @@ struct AddRuleView: View {
         !needsValue || !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private func commitSave() {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rule = Rule(
+            id: existingRule?.id ?? UUID(),
+            type: selectedType,
+            value: needsValue ? trimmed : "",
+            policy: selectedPolicy,
+            noResolve: existingRule?.noResolve ?? false
+        )
+        onSave(rule)
+        dismiss()
+    }
+
     var body: some View {
         HiddifyPageScaffold(
-            title: L("add_rule"),
+            title: pageTitle,
             leading: .close
         ) {
-            HiddifyPillButton(title: L("save"), isDisabled: !canSave) {
-                let rule = Rule(
-                    type: selectedType,
-                    value: value.trimmingCharacters(in: .whitespacesAndNewlines),
-                    policy: selectedPolicy
-                )
-                onSave(rule)
-                dismiss()
-            }
-        } content: {
-            HiddifySectionCard(title: L("add_rule")) {
-                HiddifyMenuRow(label: L("type"), valueText: selectedType.rawValue, monospaced: true) {
-                    ForEach(RuleType.editableCases, id: \.self) { ruleType in
-                        Button(ruleType.rawValue) {
+            HiddifySectionCard(title: pageTitle) {
+                HiddifyMenuRow(label: L("type"), valueText: ConfigView.localizedRuleTypeLabel(for: selectedType)) {
+                    ForEach(availableTypes, id: \.self) { ruleType in
+                        Button(ConfigView.localizedRuleTypeLabel(for: ruleType)) {
                             selectedType = ruleType
                         }
                     }
@@ -48,7 +72,7 @@ struct AddRuleView: View {
                 if needsValue {
                     HiddifyTextFieldRow(
                         label: L("value"),
-                        placeholder: "example.com",
+                        placeholder: selectedType == .geoIP ? "CN, JP, US" : "example.com",
                         text: $value,
                         monospaced: true
                     )
@@ -74,13 +98,7 @@ struct AddRuleView: View {
                 systemImage: "checkmark.circle.fill",
                 isDisabled: !canSave
             ) {
-                let rule = Rule(
-                    type: selectedType,
-                    value: value.trimmingCharacters(in: .whitespacesAndNewlines),
-                    policy: selectedPolicy
-                )
-                onSave(rule)
-                dismiss()
+                commitSave()
             }
         }
         .presentationDetents([.medium, .large])
@@ -97,7 +115,7 @@ struct ConfigEditorView: View {
 
     var body: some View {
         HiddifyPageScaffold(
-            title: L("edit_config"),
+            title: L("bulk_text_rules"),
             leading: .close,
             scrollable: false
         ) {
@@ -126,53 +144,88 @@ struct RuleRowView: View {
     @EnvironmentObject private var themeManager: ThemeManager
 
     let rule: Rule
+    var isReordering: Bool = false
+    var canMoveUp: Bool = false
+    var canMoveDown: Bool = false
+    let onEdit: () -> Void
     let onPolicyTap: () -> Void
+    let onMoveUp: () -> Void
+    let onMoveDown: () -> Void
+    let onMoveToTop: () -> Void
     let onDelete: () -> Void
     let onSetPolicy: (RulePolicy) -> Void
 
     var body: some View {
         HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(rule.value.isEmpty ? rule.type.rawValue : rule.value)
-                    .font(.caption.weight(.semibold).monospaced())
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Text(rule.type.rawValue)
-                    .font(.caption2)
+            if isReordering {
+                Image(systemName: "line.3.horizontal")
+                    .font(.caption.weight(.bold))
                     .foregroundStyle(.secondary)
             }
-            Spacer()
+
+            if isReordering {
+                ruleTextBlock
+                Spacer()
+            } else {
+                Button(action: onEdit) {
+                    HStack(spacing: 8) {
+                        ruleTextBlock
+                        Spacer()
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+
             Button(action: onPolicyTap) {
-                HiddifyBadge(text: rule.policy.rawValue, tint: ConfigView.policyColor(for: rule.policy))
+                HiddifyBadge(text: ConfigView.localizedPolicyLabel(for: rule.policy), tint: ConfigView.policyColor(for: rule.policy))
             }
             .buttonStyle(.plain)
 
-            Button(role: .destructive, action: onDelete) {
-                Image(systemName: "trash")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(HiddifyPalette.errorRose)
-                    .padding(6)
-                    .background(
-                        Circle().fill(
-                            HiddifyPalette.pillBackground(
-                                HiddifyPalette.errorRose,
-                                scheme: colorScheme,
-                                trueBlack: themeManager.isTrueBlack
+            if isReordering {
+                HStack(spacing: 5) {
+                    reorderCircleButton(
+                        systemName: "chevron.up",
+                        accessibilityLabel: L("move_up"),
+                        enabled: canMoveUp,
+                        action: onMoveUp
+                    )
+                    reorderCircleButton(
+                        systemName: "chevron.down",
+                        accessibilityLabel: L("move_down"),
+                        enabled: canMoveDown,
+                        action: onMoveDown
+                    )
+                }
+            } else {
+                Button(role: .destructive, action: onDelete) {
+                    Image(systemName: "trash")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(HiddifyPalette.errorRose)
+                        .padding(6)
+                        .background(
+                            Circle().fill(
+                                HiddifyPalette.pillBackground(
+                                    HiddifyPalette.errorRose,
+                                    scheme: colorScheme,
+                                    trueBlack: themeManager.isTrueBlack
+                                )
                             )
                         )
-                    )
-                    .overlay(
-                        Circle().stroke(
-                            HiddifyPalette.pillBorder(
-                                HiddifyPalette.errorRose,
-                                scheme: colorScheme,
-                                trueBlack: themeManager.isTrueBlack
-                            ),
-                            lineWidth: 1
+                        .overlay(
+                            Circle().stroke(
+                                HiddifyPalette.pillBorder(
+                                    HiddifyPalette.errorRose,
+                                    scheme: colorScheme,
+                                    trueBlack: themeManager.isTrueBlack
+                                ),
+                                lineWidth: 1
+                            )
                         )
-                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L("delete"))
             }
-            .buttonStyle(.plain)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
@@ -185,6 +238,23 @@ struct RuleRowView: View {
                 .stroke(HiddifyPalette.border(colorScheme, trueBlack: themeManager.isTrueBlack), lineWidth: 1)
         )
         .contextMenu {
+            Button(action: onEdit) {
+                Label(L("edit"), systemImage: "pencil")
+            }
+            if canMoveUp {
+                Button(action: onMoveToTop) {
+                    Label(L("move_to_top"), systemImage: "arrow.up.to.line")
+                }
+                Button(action: onMoveUp) {
+                    Label(L("move_up"), systemImage: "arrow.up")
+                }
+            }
+            if canMoveDown {
+                Button(action: onMoveDown) {
+                    Label(L("move_down"), systemImage: "arrow.down")
+                }
+            }
+            Divider()
             Button { onSetPolicy(.proxy) } label: {
                 Label(L("policy_proxy"), systemImage: "globe")
             }
@@ -200,75 +270,143 @@ struct RuleRowView: View {
             }
         }
     }
+
+    private var ruleTextBlock: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(rule.value.isEmpty ? ConfigView.localizedRuleTypeLabel(for: rule.type) : rule.value)
+                .font(.caption.weight(.semibold).monospaced())
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Text(ConfigView.localizedRuleTypeLabel(for: rule.type))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func reorderCircleButton(
+        systemName: String,
+        accessibilityLabel: String,
+        enabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            HiddifyHaptics.impact(.light)
+            action()
+        } label: {
+            Image(systemName: systemName)
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(HiddifyPalette.brandIndigo)
+                .frame(width: 28, height: 28)
+                .background(
+                    Circle().fill(
+                        HiddifyPalette.controlSurface(colorScheme, trueBlack: themeManager.isTrueBlack)
+                    )
+                )
+                .overlay(
+                    Circle().stroke(
+                        HiddifyPalette.controlBorder(colorScheme, trueBlack: themeManager.isTrueBlack),
+                        lineWidth: 1
+                    )
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1.0 : 0.35)
+        .accessibilityLabel(accessibilityLabel)
+    }
 }
 
-// MARK: - Custom Rule-Set Sheet
+// MARK: - Custom Rule-Set Sheet (Add / Edit)
 
 struct AddCustomRuleSetView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var themeManager: ThemeManager
 
-    @State private var name: String = ""
-    @State private var url: String = ""
-    @State private var policy: RulePolicy = .proxy
+    let existingRuleSet: CustomRuleSet?
+    let ruleSetSource: RuleSetSource
+    @State private var name: String
+    @State private var url: String
+    @State private var policy: RulePolicy
     var onSave: (CustomRuleSet) -> Void
+
+    init(
+        existingRuleSet: CustomRuleSet? = nil,
+        ruleSetSource: RuleSetSource = .sagernet,
+        onSave: @escaping (CustomRuleSet) -> Void
+    ) {
+        self.existingRuleSet = existingRuleSet
+        self.ruleSetSource = ruleSetSource
+        self.onSave = onSave
+        _name = State(initialValue: existingRuleSet?.name ?? "")
+        _url = State(initialValue: existingRuleSet?.url ?? "")
+        _policy = State(initialValue: existingRuleSet?.policy ?? .proxy)
+    }
+
+    private var pageTitle: String {
+        existingRuleSet == nil ? L("add_rule_set") : L("edit_rule_set")
+    }
 
     private var isValid: Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && CustomRuleSet.isValidHTTPSURL(url)
     }
 
+    private func commitSave() {
+        let set = CustomRuleSet(
+            id: existingRuleSet?.id ?? UUID(),
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+            tag: existingRuleSet?.tag,
+            url: url.trimmingCharacters(in: .whitespacesAndNewlines),
+            policy: policy,
+            enabled: existingRuleSet?.enabled ?? true
+        )
+        onSave(set)
+        dismiss()
+    }
+
     var body: some View {
         HiddifyPageScaffold(
-            title: L("add_rule_set"),
+            title: pageTitle,
             leading: .close
         ) {
-            HiddifyPillButton(title: L("save"), isDisabled: !isValid) {
-                let set = CustomRuleSet(
-                    name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                    url: url.trimmingCharacters(in: .whitespacesAndNewlines),
-                    policy: policy
-                )
-                onSave(set)
-                dismiss()
-            }
-        } content: {
-            HiddifySectionCard(title: L("rule_set_presets")) {
-                VStack(spacing: 8) {
-                    ForEach(CustomRuleSet.curatedPresets, id: \.url) { preset in
-                        Button {
-                            let set = CustomRuleSet(
-                                name: preset.name,
-                                url: preset.url,
-                                policy: preset.policy
-                            )
-                            onSave(set)
-                            HiddifyHaptics.notify(.success)
-                            dismiss()
-                        } label: {
-                            HStack {
-                                Text(preset.name)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                Spacer()
-                                HiddifyBadge(
-                                    text: preset.policy.rawValue,
-                                    tint: ConfigView.policyColor(for: preset.policy)
+            if existingRuleSet == nil {
+                HiddifySectionCard(title: L("rule_set_presets")) {
+                    VStack(spacing: 8) {
+                        ForEach(CustomRuleSet.curatedPresets(for: ruleSetSource), id: \.url) { preset in
+                            Button {
+                                let set = CustomRuleSet(
+                                    name: preset.name,
+                                    url: preset.url,
+                                    policy: preset.policy
+                                )
+                                onSave(set)
+                                HiddifyHaptics.notify(.success)
+                                dismiss()
+                            } label: {
+                                HStack {
+                                    Text(preset.name)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    HiddifyBadge(
+                                        text: ConfigView.localizedPolicyLabel(for: preset.policy),
+                                        tint: ConfigView.policyColor(for: preset.policy)
+                                    )
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(HiddifyPalette.surfaceElevated(colorScheme, trueBlack: themeManager.isTrueBlack))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(HiddifyPalette.border(colorScheme, trueBlack: themeManager.isTrueBlack), lineWidth: 1)
                                 )
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(HiddifyPalette.surfaceElevated(colorScheme, trueBlack: themeManager.isTrueBlack))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .stroke(HiddifyPalette.border(colorScheme, trueBlack: themeManager.isTrueBlack), lineWidth: 1)
-                            )
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -307,13 +445,7 @@ struct AddCustomRuleSetView: View {
                 systemImage: "checkmark.circle.fill",
                 isDisabled: !isValid
             ) {
-                let set = CustomRuleSet(
-                    name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                    url: url.trimmingCharacters(in: .whitespacesAndNewlines),
-                    policy: policy
-                )
-                onSave(set)
-                dismiss()
+                commitSave()
             }
         }
         .presentationDetents([.medium, .large])

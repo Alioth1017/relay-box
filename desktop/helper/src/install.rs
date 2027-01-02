@@ -119,9 +119,24 @@ pub fn render_macos_launchd_plist(helper_bin: &Path, socket_path: &Path) -> Stri
 }
 
 /// Render a hardened Linux systemd `.service` unit for `relay-box-helper`.
-pub fn render_linux_systemd_service(helper_bin: &Path, sing_box_bin: &Path) -> String {
+///
+/// Runs as root (matching macOS launchd and Windows Service) so `/proc/<pid>/exe` remains readable
+/// despite `PR_SET_DUMPABLE=0` and `resolvectl` DNS restore works without Polkit denials.
+pub fn render_linux_systemd_service(
+    helper_bin: &Path,
+    sing_box_bin: &Path,
+    allow_uid: Option<u32>,
+    allow_appimage: bool,
+) -> String {
     let bin = sanitize_systemd_arg(&helper_bin.to_string_lossy());
     let sb = sanitize_systemd_arg(&sing_box_bin.to_string_lossy());
+    let mut exec_args = format!("{bin} --run-daemon --sing-box {sb}");
+    if let Some(uid) = allow_uid {
+        exec_args.push_str(&format!(" --allow-uid {uid}"));
+    }
+    if allow_appimage {
+        exec_args.push_str(" --allow-appimage");
+    }
     format!(
         r#"[Unit]
 Description=relay-box Privileged TUN Helper
@@ -130,14 +145,11 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=_relaybox
-Group=relay-box
-ExecStart={bin} --run-daemon --sing-box {sb}
+ExecStart={exec_args}
 Restart=on-failure
 RestartSec=3
-AmbientCapabilities=CAP_NET_ADMIN
-CapabilityBoundingSet=CAP_NET_ADMIN
-NoNewPrivileges=yes
+RuntimeDirectory=relay-box
+RuntimeDirectoryMode=0755
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
@@ -214,12 +226,14 @@ mod tests {
         let svc = render_linux_systemd_service(
             Path::new("/usr/local/lib/relay-box/relay-box-helper"),
             Path::new("/usr/local/lib/relay-box/sing-box"),
+            Some(1000),
+            true,
         );
         for required in [
-            "User=_relaybox",
-            "AmbientCapabilities=CAP_NET_ADMIN",
-            "CapabilityBoundingSet=CAP_NET_ADMIN",
-            "NoNewPrivileges=yes",
+            "RuntimeDirectory=relay-box",
+            "RuntimeDirectoryMode=0755",
+            "--allow-uid 1000",
+            "--allow-appimage",
             "ProtectSystem=strict",
             "ProtectHome=yes",
             "PrivateTmp=yes",

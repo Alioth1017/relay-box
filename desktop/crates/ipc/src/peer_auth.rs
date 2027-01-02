@@ -27,6 +27,7 @@ pub struct PeerIdentity {
 pub struct PeerPolicy {
     pub allowed_exe_prefixes: Vec<PathBuf>,
     pub allowed_uids: Option<Vec<u32>>,
+    pub allow_appimage: bool,
     pub min_windows_integrity: u32,
     pub reject_traced: bool,
     pub allow_dev_fallback: bool,
@@ -37,6 +38,7 @@ impl Default for PeerPolicy {
         Self {
             allowed_exe_prefixes: Vec::new(),
             allowed_uids: None,
+            allow_appimage: false,
             min_windows_integrity: DEFAULT_MIN_WINDOWS_INTEGRITY,
             reject_traced: true,
             allow_dev_fallback: false,
@@ -110,11 +112,16 @@ pub fn verify_peer_identity(peer: &PeerIdentity, policy: &PeerPolicy) -> Result<
         let norm_exe = normalize_for_prefix_check(exe)
             .ok_or_else(|| PeerAuthError::UnauthorizedExePath(exe.display().to_string()))?;
 
-        let allowed = policy.allowed_exe_prefixes.iter().any(|prefix| {
+        let prefix_allowed = policy.allowed_exe_prefixes.iter().any(|prefix| {
             normalize_for_prefix_check(prefix)
                 .is_some_and(|norm_prefix| norm_exe.starts_with(&norm_prefix))
         });
-        if !allowed {
+        let appimage_allowed = policy.allow_appimage
+            && policy.allowed_uids.is_some()
+            && norm_exe.to_str().is_some_and(|s| {
+                s.starts_with("/tmp/.mount_") && s.ends_with("/usr/bin/relay-box-desktop")
+            });
+        if !prefix_allowed && !appimage_allowed {
             return Err(PeerAuthError::UnauthorizedExePath(
                 exe.display().to_string(),
             ));
@@ -505,6 +512,7 @@ mod tests {
         PeerPolicy {
             allowed_exe_prefixes: vec![PathBuf::from(sample_prefix())],
             allowed_uids: Some(vec![501]),
+            allow_appimage: false,
             min_windows_integrity: DEFAULT_MIN_WINDOWS_INTEGRITY,
             reject_traced: true,
             allow_dev_fallback: false,

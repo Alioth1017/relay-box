@@ -144,6 +144,8 @@ class SubscriptionRoutesMixin(_RouteMixinBase):
             "loon": f"loon://import?sub={quote(urls['loon'], safe='')}",
         }
         qr_svgs = {k: _make_qr_svg(v) for k, v in urls.items()}
+        urls["relaybox"] = deep_links["relaybox"]
+        qr_svgs["relaybox"] = _make_qr_svg(deep_links["relaybox"])
         active_list = [t for t in selected_regions if t in active_tags]
         inactive_list = [t for t in selected_regions if t not in active_tags]
         inactive_rule_ids = (
@@ -329,7 +331,7 @@ class SubscriptionRoutesMixin(_RouteMixinBase):
             enabled_route_rule_ids=enabled_route_rule_ids,
         )
         public_sub_url = default_item["urls"]["v2rayn"]
-        public_sub_urls = default_item["urls"]
+        public_sub_urls = {**default_item["urls"], "relaybox": default_item["deep_links"]["relaybox"]}
         public_sub_qr_svgs = default_item["qr_svgs"]
 
         subscriptions = [default_item]

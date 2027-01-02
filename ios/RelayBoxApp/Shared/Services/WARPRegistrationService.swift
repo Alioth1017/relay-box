@@ -70,11 +70,13 @@ public final class WARPRegistrationService: @unchecked Sendable {
 
     deinit {
         if ownsSession {
-            session.invalidateAndCancel()
+            session.finishTasksAndInvalidate()
         }
     }
 
     public func registerFreeAccount() async throws -> WARPRegistrationResult {
+        // Prevent eager ARC release from invalidating `session` across the await in Release builds.
+        defer { withExtendedLifetime(self) {} }
         guard let url = Self.registrationURL else {
             throw WARPRegistrationError.invalidEndpoint
         }
@@ -109,9 +111,15 @@ public final class WARPRegistrationService: @unchecked Sendable {
             RBLogger.config.warning("WARP registration HTTP error: status=\(statusCode)")
             throw WARPRegistrationError.httpError(statusCode: statusCode)
         }
+        guard data.count <= 256 * 1024 else {
+            throw WARPRegistrationError.invalidResponse
+        }
 
         do {
             let parsed = try Self.parseRegistrationResponse(data: data, privateKeyBase64: privateKeyBase64)
+            guard Data(base64Encoded: parsed.peerPublicKey)?.count == 32 else {
+                throw WARPRegistrationError.invalidResponse
+            }
             RBLogger.config.info("WARP registration completed successfully")
             return parsed
         } catch {

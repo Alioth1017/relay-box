@@ -12,6 +12,7 @@
 		5A8888042F13000100816250 /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5A8888012F13000100816250 /* WidgetKit.framework */; };
 		5A8888052F13000100816250 /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5A8888022F13000100816250 /* SwiftUI.framework */; };
 		5A8888062F13000100816250 /* ActivityKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5A8888032F13000100816250 /* ActivityKit.framework */; settings = {ATTRIBUTES = (Weak, ); }; };
+		5A8888302F13000300816250 /* ActivityKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5A8888032F13000100816250 /* ActivityKit.framework */; settings = {ATTRIBUTES = (Weak, ); }; };
 		5A8888082F13000100816250 /* RelayBoxWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5A8888072F13000100816250 /* RelayBoxWidgets.appex */; platformFilters = (ios, ); settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		5A7596022F0FDDD800816250 /* Libbox.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5A7596012F0FDDD800816250 /* Libbox.xcframework */; };
 		5A7596032F0FDDD800816250 /* Libbox.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5A7596012F0FDDD800816250 /* Libbox.xcframework */; };
@@ -93,14 +94,20 @@
 		5A8963C42F122F3A00D7C71A /* Exceptions for "RelayBoxApp" folder in "RelayBoxPacketTunnel" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
+				Resources/GeoAssets/geoip-cn.srs,
+				"Resources/GeoAssets/geosite-category-ads-all.srs",
+				Resources/GeoAssets/geosite-cn.srs,
+				"Resources/GeoAssets/geosite-geolocation-not-cn.srs",
 				Shared/AppConfig.swift,
 				Shared/AppGroupStorage.swift,
+				Shared/GeoAssetManager.swift,
 				Shared/ProxyServer.swift,
 				Shared/Rule.swift,
 				Shared/SingBoxConfigBuilder.swift,
 				Shared/SingBoxModels.swift,
 				Shared/SingBoxOutboundBuilder.swift,
 				Shared/TunnelConfigurationSnapshot.swift,
+				Shared/WidgetSharedState.swift,
 			);
 			target = 5A75952A2F0FDDD800816250 /* RelayBoxPacketTunnel */;
 		};
@@ -115,6 +122,7 @@
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				"Shared/WidgetSharedState.swift",
+				"Shared/VPNControlIntent.swift",
 			);
 			target = 5A8888112F13000100816250 /* RelayBoxWidgets */;
 		};
@@ -180,6 +188,7 @@
 				5A7596032F0FDDD800816250 /* Libbox.xcframework in Frameworks */,
 				5A7596072F0FDDD800816250 /* libresolv.tbd in Frameworks */,
 				5A7596082F0FDDD800816250 /* UIKit.framework in Frameworks */,
+				5A8888302F13000300816250 /* ActivityKit.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

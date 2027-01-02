@@ -90,6 +90,11 @@ public struct TunnelConfigurationSnapshot: Codable {
         public let multiplexProtocol: String?
         public let multiplexPadding: Bool
         public let detourServerId: UUID?
+        public let serverPorts: [String]?
+        public let hopInterval: String?
+        public let anytlsIdleSessionCheckInterval: String?
+        public let anytlsIdleSessionTimeout: String?
+        public let anytlsMinIdleSession: Int?
 
         public init(server: ProxyServer) {
             self.id = server.id
@@ -133,6 +138,11 @@ public struct TunnelConfigurationSnapshot: Codable {
             self.multiplexProtocol = server.multiplexProtocol
             self.multiplexPadding = server.multiplexPadding
             self.detourServerId = server.detourServerId
+            self.serverPorts = server.serverPorts
+            self.hopInterval = server.hopInterval
+            self.anytlsIdleSessionCheckInterval = server.anytlsIdleSessionCheckInterval
+            self.anytlsIdleSessionTimeout = server.anytlsIdleSessionTimeout
+            self.anytlsMinIdleSession = server.anytlsMinIdleSession
         }
 
         public init(from decoder: Decoder) throws {
@@ -178,6 +188,11 @@ public struct TunnelConfigurationSnapshot: Codable {
             multiplexProtocol = try container.decodeIfPresent(String.self, forKey: .multiplexProtocol)
             multiplexPadding = try container.decodeIfPresent(Bool.self, forKey: .multiplexPadding) ?? false
             detourServerId = try container.decodeIfPresent(UUID.self, forKey: .detourServerId)
+            serverPorts = try container.decodeIfPresent([String].self, forKey: .serverPorts)
+            hopInterval = try container.decodeIfPresent(String.self, forKey: .hopInterval)
+            anytlsIdleSessionCheckInterval = try container.decodeIfPresent(String.self, forKey: .anytlsIdleSessionCheckInterval)
+            anytlsIdleSessionTimeout = try container.decodeIfPresent(String.self, forKey: .anytlsIdleSessionTimeout)
+            anytlsMinIdleSession = try container.decodeIfPresent(Int.self, forKey: .anytlsMinIdleSession)
         }
 
         public func toProxyServer() -> ProxyServer {
@@ -224,6 +239,11 @@ public struct TunnelConfigurationSnapshot: Codable {
             server.multiplexProtocol = multiplexProtocol
             server.multiplexPadding = multiplexPadding
             server.detourServerId = detourServerId
+            server.serverPorts = serverPorts
+            server.hopInterval = hopInterval
+            server.anytlsIdleSessionCheckInterval = anytlsIdleSessionCheckInterval
+            server.anytlsIdleSessionTimeout = anytlsIdleSessionTimeout
+            server.anytlsMinIdleSession = anytlsMinIdleSession
             return server
         }
     }
@@ -237,6 +257,7 @@ public struct TunnelConfigurationSnapshot: Codable {
         public let remoteDNSServer: String?
         public let enableFakeIP: Bool?
         public let enableBuiltinRuleSets: Bool?
+        public let ruleSetSource: String?
         public let allowLAN: Bool?
         public let localProxyPort: UInt16?
         // Hiddify-aligned options (backward compatible optional fields)
@@ -255,6 +276,10 @@ public struct TunnelConfigurationSnapshot: Codable {
         public let globalMuxProtocol: String?
         public let globalMuxPadding: Bool?
         public let warp: WARPConfig?
+        public let autoSelectOutbound: Bool?
+        public let autoScopeSubscriptionId: UUID?
+        public let coreLogLevel: String?
+        public let urlTestURL: String?
 
         public init(
             runningMode: String,
@@ -265,6 +290,7 @@ public struct TunnelConfigurationSnapshot: Codable {
             remoteDNSServer: String? = nil,
             enableFakeIP: Bool? = nil,
             enableBuiltinRuleSets: Bool? = nil,
+            ruleSetSource: String? = nil,
             allowLAN: Bool? = nil,
             localProxyPort: UInt16? = nil,
             regionPreset: String? = nil,
@@ -281,7 +307,11 @@ public struct TunnelConfigurationSnapshot: Codable {
             globalMuxEnabled: Bool? = nil,
             globalMuxProtocol: String? = nil,
             globalMuxPadding: Bool? = nil,
-            warp: WARPConfig? = nil
+            warp: WARPConfig? = nil,
+            autoSelectOutbound: Bool? = nil,
+            autoScopeSubscriptionId: UUID? = nil,
+            coreLogLevel: String? = nil,
+            urlTestURL: String? = nil
         ) {
             self.runningMode = runningMode
             self.udpForwarding = udpForwarding
@@ -291,6 +321,7 @@ public struct TunnelConfigurationSnapshot: Codable {
             self.remoteDNSServer = remoteDNSServer
             self.enableFakeIP = enableFakeIP
             self.enableBuiltinRuleSets = enableBuiltinRuleSets
+            self.ruleSetSource = ruleSetSource
             self.allowLAN = allowLAN
             self.localProxyPort = localProxyPort
             self.regionPreset = regionPreset
@@ -308,6 +339,10 @@ public struct TunnelConfigurationSnapshot: Codable {
             self.globalMuxProtocol = globalMuxProtocol
             self.globalMuxPadding = globalMuxPadding
             self.warp = warp
+            self.autoSelectOutbound = autoSelectOutbound
+            self.autoScopeSubscriptionId = autoScopeSubscriptionId
+            self.coreLogLevel = coreLogLevel
+            self.urlTestURL = urlTestURL
         }
     }
 }
@@ -325,6 +360,8 @@ public struct TunnelSnapshotInput {
     public let remoteDNSServer: String
     public let enableFakeIP: Bool
     public let enableBuiltinRuleSets: Bool
+    public let ruleSetSource: RuleSetSource
+    public let localGeoAssetsDir: String?
     public let allowLAN: Bool
     public let localProxyPort: UInt16
     public let regionPreset: RegionPreset
@@ -342,6 +379,10 @@ public struct TunnelSnapshotInput {
     public let globalMuxProtocol: String
     public let globalMuxPadding: Bool
     public let warp: WARPConfig?
+    public let autoSelectOutbound: Bool
+    public let autoScopeSubscriptionId: UUID?
+    public let coreLogLevel: String
+    public let urlTestURL: String
 
     public init(
         selectedServer: ProxyServer,
@@ -355,7 +396,9 @@ public struct TunnelSnapshotInput {
         remoteDNSType: String = "https",
         remoteDNSServer: String = AppConfig.defaultRemoteDNSServer,
         enableFakeIP: Bool = true,
-        enableBuiltinRuleSets: Bool = false,
+        enableBuiltinRuleSets: Bool = true,
+        ruleSetSource: RuleSetSource = .sagernet,
+        localGeoAssetsDir: String? = nil,
         allowLAN: Bool = false,
         localProxyPort: UInt16 = 7890,
         regionPreset: RegionPreset = .cn,
@@ -372,7 +415,11 @@ public struct TunnelSnapshotInput {
         globalMuxEnabled: Bool = false,
         globalMuxProtocol: String = "h2mux",
         globalMuxPadding: Bool = true,
-        warp: WARPConfig? = nil
+        warp: WARPConfig? = nil,
+        autoSelectOutbound: Bool = false,
+        autoScopeSubscriptionId: UUID? = nil,
+        coreLogLevel: String = "info",
+        urlTestURL: String = URLTestProbePreset.gstatic.rawValue
     ) {
         self.selectedServer = selectedServer
         self.candidateServers = candidateServers ?? [selectedServer]
@@ -386,6 +433,8 @@ public struct TunnelSnapshotInput {
         self.remoteDNSServer = remoteDNSServer
         self.enableFakeIP = enableFakeIP
         self.enableBuiltinRuleSets = enableBuiltinRuleSets
+        self.ruleSetSource = ruleSetSource
+        self.localGeoAssetsDir = localGeoAssetsDir
         self.allowLAN = allowLAN
         self.localProxyPort = localProxyPort
         self.regionPreset = regionPreset
@@ -403,6 +452,10 @@ public struct TunnelSnapshotInput {
         self.globalMuxProtocol = globalMuxProtocol
         self.globalMuxPadding = globalMuxPadding
         self.warp = warp
+        self.autoSelectOutbound = autoSelectOutbound
+        self.autoScopeSubscriptionId = autoScopeSubscriptionId
+        self.coreLogLevel = CoreLogLevel.normalize(coreLogLevel)
+        self.urlTestURL = URLTestProbePreset.normalize(urlTestURL)
     }
 }
 
@@ -483,11 +536,14 @@ public enum SnapshotCompiler {
         let singBoxOptions = SingBoxCompileOptions(
             enableFakeIP: input.enableFakeIP,
             enableBuiltinRuleSets: input.enableBuiltinRuleSets,
+            ruleSetSource: input.ruleSetSource,
+            localGeoAssetsDir: input.localGeoAssetsDir,
             includeMixedInbound: input.allowLAN,
             allowLAN: input.allowLAN,
             localProxyPort: input.localProxyPort,
             tunStack: input.tunStack,
             mtu: input.tunMTU,
+            logLevel: CoreLogLevel.normalize(input.coreLogLevel),
             remoteDNSType: input.remoteDNSType,
             remoteDNSServer: input.remoteDNSServer,
             regionPreset: input.regionPreset,
@@ -502,7 +558,10 @@ public enum SnapshotCompiler {
             globalMuxEnabled: input.globalMuxEnabled,
             globalMuxProtocol: input.globalMuxProtocol,
             globalMuxPadding: input.globalMuxPadding,
-            warp: input.warp
+            warp: input.warp,
+            preferAutoOutbound: input.autoSelectOutbound,
+            autoScopeSubscriptionId: input.autoSelectOutbound ? input.autoScopeSubscriptionId : nil,
+            urlTestURL: URLTestProbePreset.normalize(input.urlTestURL)
         )
         let singBoxInput = SingBoxCompileInput(
             selectedServer: input.selectedServer,
@@ -534,6 +593,7 @@ public enum SnapshotCompiler {
                 remoteDNSServer: input.remoteDNSServer,
                 enableFakeIP: input.enableFakeIP,
                 enableBuiltinRuleSets: input.enableBuiltinRuleSets,
+                ruleSetSource: input.ruleSetSource.rawValue,
                 allowLAN: input.allowLAN,
                 localProxyPort: input.localProxyPort,
                 regionPreset: input.regionPreset.rawValue,
@@ -550,7 +610,11 @@ public enum SnapshotCompiler {
                 globalMuxEnabled: input.globalMuxEnabled,
                 globalMuxProtocol: input.globalMuxProtocol,
                 globalMuxPadding: input.globalMuxPadding,
-                warp: input.warp
+                warp: input.warp,
+                autoSelectOutbound: input.autoSelectOutbound,
+                autoScopeSubscriptionId: input.autoScopeSubscriptionId,
+                coreLogLevel: CoreLogLevel.normalize(input.coreLogLevel),
+                urlTestURL: URLTestProbePreset.normalize(input.urlTestURL)
             ),
             rules: input.rules,
             customRuleSets: input.customRuleSets,
@@ -562,10 +626,24 @@ public enum SnapshotCompiler {
     @discardableResult
     public static func compileAndPersist(input: TunnelSnapshotInput) throws -> TunnelConfigurationSnapshot {
         let (snapshot, singBoxJSON) = try compile(input: input)
-        if let singBoxJSON {
-            try TunnelSnapshotStore.saveSingBoxConfig(singBoxJSON)
-        }
-        try TunnelSnapshotStore.save(snapshot)
+        try persistCompiled(snapshot: snapshot, singBoxJSON: singBoxJSON)
         return snapshot
+    }
+
+    public static func persistCompiled(snapshot: TunnelConfigurationSnapshot, singBoxJSON: String?) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let snapshotData = try encoder.encode(snapshot)
+        if let singBoxJSON {
+            let configData = Data(singBoxJSON.utf8)
+            try AppGroupStorage.coordinateWritePairThrowing(
+                firstURL: AppGroupStorage.singBoxConfigFileURL,
+                firstData: configData,
+                secondURL: AppGroupStorage.snapshotFileURL,
+                secondData: snapshotData
+            )
+        } else {
+            try AppGroupStorage.coordinateWriteThrowing(url: AppGroupStorage.snapshotFileURL, data: snapshotData)
+        }
     }
 }

@@ -6,11 +6,10 @@
 */
 
 // Tabs
-"home_tab" = "Home";
+"home_tab" = "Connect";
 "settings_tab" = "Settings";
 
 // Home
-"global_routing" = "Global Routing";
 "rules" = "Rules";
 "global" = "Global";
 "direct" = "Direct";
@@ -60,9 +59,7 @@
 "edit_server" = "Edit Server";
 "shadowsocks" = "Shadowsocks";
 "account" = "Account";
-"config" = "Config";
-"config_file" = "Configuration File";
-"edit_config" = "Edit Config";
+"config" = "Custom Rules";
 "no_rules" = "No rules configured";
 "add_rule" = "Add Rule";
 "policy" = "Policy";
@@ -104,8 +101,8 @@
 "refresh_interval" = "Refresh Interval";
 "minutes_suffix" = " min";
 "seconds_suffix" = " s";
-"hours_suffix" = " hour";
-"auto_refresh_footer" = "When enabled, latency test will run automatically in the background (if app is active) at the specified interval.";
+"hours_suffix" = "h";
+"auto_refresh_footer" = "When enabled, latency tests run automatically at the specified interval while the app is open in the foreground.";
 
 // Protocol Settings
 "udp_forwarding" = "UDP Forwarding";
@@ -148,7 +145,7 @@
 "lan_running_via_vpn" = "LAN proxy active via VPN (mixed-in) on port %@";
 "lan_proxy_requires_vpn" = "Starts via VPN (sing-box mixed-in) when connected";
 "fake_ip" = "FakeIP DNS";
-"fake_ip_footer" = "Speeds up domain resolution inside sing-box TUN by returning local FakeIP addresses.";
+"fake_ip_footer" = "Returns a temporary virtual IP locally so apps connect faster without waiting for remote DNS.";
 "auto_select" = "Auto (URLTest)";
 "auto_select_desc" = "Automatically selects the fastest node.";
 "close_connection" = "Close Connection";
@@ -178,8 +175,14 @@
 "transport_path" = "Path";
 "transport_host" = "Host Header";
 "grpc_service_name" = "gRPC Service Name";
-"builtin_rule_sets" = "Remote Rule-Sets (.srs)";
-"builtin_rule_sets_footer" = "Opt-in: downloads sing-box geosite/geoip binary rule-sets for CN direct and ad blocking.";
+"builtin_rule_sets" = "GEO Rule-Sets (.srs)";
+"builtin_rule_sets_footer" = "Enabled by default: uses built-in offline .srs rules with automatic updates for regional direct and ad blocking.";
+"rule_set_source" = "Rule-Set Source";
+"geo_update_now" = "Update GEO";
+"geo_updating" = "Updating…";
+"geo_builtin_offline" = "Built-in offline rules ready";
+"geo_last_updated_format" = "Updated: %@";
+"geo_update_failed" = "Update failed; keeping offline rules";
 "import_profile_summary" = "Imported %lld server(s) and %lld rule(s).";
 "subscription_info" = "Subscription Info";
 "subscription_traffic" = "Traffic Used";
@@ -203,7 +206,7 @@
 "detour_proxy" = "Upstream Detour Proxy";
 "remote_dns_server" = "Server";
 "on_demand_vpn" = "VPN On-Demand";
-"on_demand_excluded_ssids" = "Excluded Wi-Fi SSIDs (comma-separated)";
+"on_demand_excluded_ssids" = "Trusted Wi-Fi Names";
 "on_demand_footer" = "Automatically connects VPN on untrusted networks. Disconnected on listed trusted Wi-Fi SSIDs.";
 "share_server" = "Share Node";
 "copy_share_link" = "Copy Share Link";
@@ -228,7 +231,7 @@
 "nat_filtering" = "NAT Filtering";
 "stun_requires_vpn" = "Connect the VPN to run STUN diagnostics through the core.";
 "stun_testing" = "Testing NAT & external address...";
-"stun_footer" = "Runs only when you tap the button. Queries the configured STUN server through the selected outbound to inspect external address and NAT behavior.";
+"stun_footer" = "Runs only on tap. Checks your NAT type (important for gaming/voice calls) and public IP via the selected outbound.";
 "nat_endpoint_independent" = "Endpoint-Independent (Full Cone)";
 "nat_address_dependent" = "Address-Dependent (Restricted)";
 "nat_address_port_dependent" = "Address & Port-Dependent (Symmetric)";
@@ -243,11 +246,11 @@
 "no_custom_rule_sets" = "No custom rule-sets added";
 "add_rule_set" = "Add Rule-Set";
 "rule_set_presets" = "Curated Presets";
-"rule_set_https_only" = "Only HTTPS .srs URLs are accepted (up to 16 rule-sets).";
+"rule_set_https_only" = "Only HTTPS .srs URLs are allowed (up to 24 rule-sets).";
 "network_quality" = "Network Quality";
 "run_network_quality" = "Run Network Quality Test";
 "network_quality_testing" = "Measuring throughput & responsiveness...";
-"network_quality_footer" = "Opt-in test via Apple Network Quality endpoint through the selected outbound.";
+"network_quality_footer" = "Runs only on tap. Measures speed and RPM responsiveness (higher RPM means snappier web and app loading).";
 "responsiveness_rpm" = "Responsiveness (RPM)";
 "idle_latency" = "Idle Latency";
 "search_connections" = "Search connections...";
@@ -256,38 +259,31 @@
 "chain" = "Chain";
 
 // Phase 8 (Hiddify UI Alignment - Phase A)
-"proxies_tab" = "Proxies";
-"config_options_tab" = "Config";
-"more_tab" = "More";
+"proxies_tab" = "Nodes";
+"config_options_tab" = "Routing";
 "logs_and_monitor" = "Monitor & Logs";
 "appearance" = "Appearance";
 "theme_system" = "System";
 "theme_light" = "Light";
 "theme_dark" = "Dark";
 "theme_true_black" = "True Black";
-"quick_settings" = "Quick Settings";
 "connecting_status" = "Connecting...";
 "disconnecting_status" = "Disconnecting...";
 "live_traffic" = "Down";
 "connections_count" = "Connections";
-"profiles" = "Profiles";
-"all_profiles" = "All Profiles";
 "local_nodes" = "Local Nodes";
-"add_profile" = "Add Profile";
+"add_profile" = "Import Nodes";
 "add_from_clipboard" = "Add from Clipboard";
 "clipboard_empty" = "Clipboard is empty";
 "nodes_count_format" = "%lld node(s)";
 "days_remaining_format" = "%lldd left";
 "expired" = "Expired";
-"profile_switched" = "Profile switched";
 "no_profiles_title" = "No Profiles Yet";
 "no_profiles_subtitle" = "Import a subscription link, share URI, or local config to get started.";
 
 // Phase 9 (Full Hiddify Redesign)
 "route_path_title" = "Connection Path · Tap to switch";
 "this_device" = "Device";
-"ads_short" = "Ads";
-"fragment_short" = "Frag";
 "pin_node" = "Pin";
 "unpin_node" = "Unpin";
 "pinned_node" = "Pinned";
@@ -311,7 +307,7 @@
 "warp_mode_proxy_over_warp" = "Proxy over WARP (Hide Exit IP)";
 "warp_mode_warp_over_proxy" = "WARP over Proxy (Bypass Entry)";
 "warp_mode_standalone" = "Standalone WARP";
-"warp_security_footer" = "Keys are stored locally in the protected App Group container and never logged or sent in XPC.";
+"warp_security_footer" = "Private keys are stored in the device Keychain, and tunnel snapshots live in the protected App Group container. Secrets are never logged or sent over XPC.";
 "endpoint" = "Endpoint";
 "tls_and_mux_title" = "TLS Tricks & Multiplex";
 "global_tls_fragment" = "Global TLS Fragment";
@@ -411,3 +407,156 @@
 "remote_remember_keychain" = "Save password in Keychain";
 "remote_doctor_title" = "7-Step Health Check";
 "deep_link_pair_node_msg" = "Pair remote gateway %@ with SPKI pin %@?";
+
+// Batch 1 UX Optimizations
+"auto_select_enabled" = "Auto Select enabled";
+"connect_this_node" = "Connect This Node";
+"selected_node_format" = "Selected %@";
+"switched_to_node_format" = "Switched to %@";
+"deleted_node_format" = "Deleted %@";
+"undo" = "Undo";
+"restored_node" = "Node restored";
+"testing_latency_short" = "Testing…";
+"ping_complete_format" = "Latency: %lld/%lld reachable";
+"importing_subscription" = "Fetching subscription…";
+"scan_qr_from_photos" = "Choose QR from Photos";
+"qr_not_found_in_image" = "No QR code found in image";
+"routing_mode_switched_format" = "Mode: %@";
+
+// Batch 2 UX Optimizations
+"done" = "Done";
+"edit_rule" = "Edit Rule";
+"edit_rule_set" = "Edit Rule-Set";
+"search_rules" = "Search rules...";
+"no_matching_rules" = "No matching rules";
+"reorder_rules" = "Reorder";
+"move_to_top" = "Move to Top";
+"move_up" = "Move Up";
+"move_down" = "Move Down";
+"default_short" = "Default";
+"expanded_state" = "Expanded";
+"collapsed_state" = "Collapsed";
+"reset_network_defaults" = "Reset Network & Routing Defaults";
+"reset_network_defaults_desc" = "Restores routing, DNS, TUN, and TLS/Mux options to recommended defaults. Your nodes, subscriptions, custom rules, and WARP keys will not be deleted.";
+"reset_confirm_action" = "Reset Defaults";
+"network_defaults_restored" = "Network defaults restored";
+
+// Deduplication & Consolidation
+"bulk_text_rules" = "Bulk Text";
+"enabled_by_global_setting" = "Active via global config";
+"manage_custom_rules" = "Manage Rules & .srs Sets";
+
+// UI/UX 8-Feature Upgrade
+"quick_rule_from_conn" = "Create Routing Rule";
+"rule_match_suffix" = "Root Domain";
+"rule_match_exact" = "Exact Host";
+"rule_created_toast_format" = "Rule added: %@ → %@";
+"all_regions" = "All Regions";
+"quick_switch_node" = "Quick Switch";
+"view_all_nodes" = "All Nodes";
+"pinned_nodes_section" = "Pinned";
+"recommended_nodes_section" = "Recommended";
+"auto_check_exit_ip" = "Auto-Check Exit IP";
+"auto_check_exit_ip_desc" = "Silently verify landing country after connecting or switching nodes";
+"routing_scenarios_title" = "One-Tap Scenarios";
+"scenario_pack_ai" = "AI Assistants";
+"scenario_pack_streaming" = "Streaming";
+"scenario_pack_telegram" = "Telegram";
+"scenario_pack_github" = "GitHub";
+"scenario_pack_apple_direct" = "Apple CN";
+"backup_and_restore" = "Backup & Restore";
+"backup_summary_format" = "%lld subscriptions · %lld nodes · %lld rules";
+"backup_passphrase" = "Passphrase";
+"backup_passphrase_confirm" = "Confirm Passphrase";
+"backup_passphrase_mismatch" = "Passphrases do not match.";
+"backup_passphrase_too_short" = "Passphrase must be at least 8 characters.";
+"backup_security_hint" = "Encrypted locally with AES-256-GCM. Remember your passphrase—it cannot be recovered.";
+"export_encrypted_backup" = "Export Encrypted Backup";
+"backup_exported_success" = "Encrypted backup exported";
+"restore_section_title" = "Restore from File";
+"select_backup_file" = "Select Backup File";
+"restore_backup_now" = "Decrypt & Restore";
+"backup_restored_format" = "Restored %lld nodes and settings";
+"deep_link_sync_subs_msg" = "Import %lld active subscriptions from RelayBox?";
+"on_demand_mode_always" = "Always";
+"on_demand_mode_cellular" = "Cellular Only";
+"on_demand_mode_untrusted_wifi" = "Untrusted Wi-Fi";
+"ssid_placeholder" = "Wi-Fi name (SSID)";
+"add_ssid" = "Add";
+"no_trusted_ssids_hint" = "Add trusted Wi-Fi names below to disconnect automatically.";
+"error_hint_unreachable" = "Node connection interrupted or timed out";
+"error_hint_subscription" = "Subscription issue detected";
+"error_hint_core" = "Core or tunnel configuration error";
+"error_hint_no_servers" = "No nodes available";
+"error_action_ping_switch" = "Test & Switch";
+"error_action_refresh_sub" = "Refresh Sub";
+"error_action_open_logs" = "View Logs";
+
+// Plain-Language Technical Term Labels & Explanations
+"tun_stack_label" = "Network Stack (TUN)";
+"tun_stack_gvisor" = "Userspace (gVisor)";
+"tun_stack_system" = "System Stack";
+"tun_stack_mixed" = "Hybrid (Mixed)";
+"tun_stack_gvisor_desc" = "gVisor: Best stability and isolation inside iOS VPN sandbox (recommended default).";
+"tun_stack_system_desc" = "System: Slightly lower overhead using OS TCP/IP stack; compatibility varies by network.";
+"tun_stack_mixed_desc" = "Mixed: System TCP for throughput with gVisor UDP for reliability.";
+"tun_mtu_label" = "Packet Size Limit (MTU)";
+"tun_mtu_recommended" = "1500 (Default)";
+"tun_mtu_desc" = "Max packet size in bytes. Use 1500 for best compatibility; 4064/9000 may reduce overhead on fast Wi-Fi.";
+"strict_route_desc" = "Forces all device traffic through the VPN tunnel to prevent IP/DNS leaks.";
+"ipv6_support_desc" = "Allow IPv6 addresses inside the tunnel (keep off unless your server supports IPv6).";
+"udp_forwarding_desc" = "Enable UDP relay for voice calls, gaming, QUIC/HTTP3, and DNS queries.";
+"remote_dns_type_label" = "Remote DNS Protocol";
+"dns_type_doh" = "DoH (HTTPS)";
+"dns_type_dot" = "DoT (TLS)";
+"dns_type_doq" = "DoQ (QUIC)";
+"dns_type_udp" = "UDP (Plain)";
+"dns_type_doh_desc" = "Encrypts DNS over HTTPS (port 443); best compatibility and stealth (recommended).";
+"dns_type_dot_desc" = "Encrypts DNS over TLS (port 853); low latency where port 853 is open.";
+"dns_type_doq_desc" = "Encrypts DNS over QUIC/UDP; fast on weak mobile networks if supported by server.";
+"dns_type_udp_desc" = "Unencrypted traditional DNS; fastest but may be tampered with or blocked.";
+"direct_dns_local_value" = "System Local DNS";
+"independent_dns_cache_desc" = "Caches DNS results per upstream server to avoid cross-pollution.";
+"dns_strategy_prefer_ipv4" = "Prefer IPv4 (Recommended)";
+"dns_strategy_ipv4_only" = "IPv4 Only";
+"dns_strategy_prefer_ipv6" = "Prefer IPv6";
+"allow_lan_desc" = "Share this VPN proxy port with other devices on the same Wi-Fi.";
+"background_refresh_desc" = "Allow periodic subscription and latency checks while in background.";
+"rule_set_source_desc" = "Choose the upstream rule database mirror (SagerNet official or MetaCubeX community).";
+"badge_tls_fragment" = "Fragment";
+"badge_mux" = "Multiplex";
+"tls_record_fragment_desc" = "Splits TLS records at a deeper layer for stricter networks (slightly slower handshake).";
+"mux_protocol_label" = "Multiplex Protocol";
+"mux_protocol_desc" = "h2mux is recommended; smux and yamux are legacy alternatives for specific servers.";
+"multiplex_padding_desc" = "Adds random padding inside multiplexed streams to obscure packet size patterns.";
+"rule_type_domain" = "Exact Domain";
+"rule_type_domain_suffix" = "Domain Suffix";
+"rule_type_domain_keyword" = "Keyword";
+"rule_type_ip_cidr" = "IPv4 CIDR";
+"rule_type_ip_cidr6" = "IPv6 CIDR";
+"rule_type_geoip" = "Country (GeoIP)";
+"rule_type_user_agent" = "User-Agent";
+"rule_type_match" = "Fallback (All Others)";
+"core_ipc_connected" = "Core Connected";
+"log_level_info" = "Info";
+"log_level_warn" = "Warn";
+"log_level_error" = "Error";
+
+/* Localized Error Messages */
+"sub_err_invalid_url" = "Invalid subscription URL.";
+"sub_err_network_format" = "Network error: %@";
+"sub_err_empty_data" = "Empty response from server.";
+"sub_err_decoding_failed" = "Failed to decode subscription content.";
+"sub_err_no_valid_servers" = "No valid proxy nodes found in subscription.";
+"backup_err_weak_passphrase" = "Passphrase must be at least %d characters.";
+"backup_err_file_too_large" = "Backup file exceeds the maximum allowed size.";
+"backup_err_invalid_envelope" = "Invalid RelayBox backup file format.";
+"backup_err_unsupported_version" = "Unsupported backup format version.";
+"backup_err_decryption_failed" = "Incorrect passphrase or corrupted backup data.";
+"backup_err_key_derivation" = "Failed to derive encryption key.";
+"auto_short" = "Auto";
+"log_level_debug" = "Debug";
+"core_log_level" = "Core Log Level";
+"export_diagnostics" = "Export Diagnostics";
+"debug_log_active_hint" = "Debug logging is active (switch back to Info after troubleshooting to save memory).";
+"url_test_probe_url" = "Latency Probe URL";

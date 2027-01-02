@@ -294,6 +294,7 @@ function loadSettings() {
       const data = await api("/api/settings");
       state.settings = structuredClone(data.settings);
       state.builtinRuleSets = Array.isArray(data.builtin_rule_sets) ? data.builtin_rule_sets : [];
+      state.geoStatus = data.geo_status || null;
       state.loaded.settings = true;
       state.originalPorts = {
         public_vless_port: state.settings.public_vless_port,
@@ -551,6 +552,10 @@ function populateGlobalForm() {
   const pubResolveEl = $("#g-public-resolve-private-block");
   if (pubResolveEl) pubResolveEl.checked = Boolean(s.public_resolve_private_block);
   $("#g-default-exclude").value = s.default_exclude_regex ?? DEFAULT_EXCLUDE_REGEX;
+  if ($("#g-rule-set-source")) {
+    $("#g-rule-set-source").value = s.rule_set_source === "metacubex" ? "metacubex" : "sagernet";
+  }
+  renderGeoAssetsStatus();
   renderExitNodes();
   renderRouteRules();
   renderRuleSets();
@@ -720,6 +725,9 @@ function readGlobalIntoSettings() {
   const pubResolveEl = $("#g-public-resolve-private-block");
   if (pubResolveEl) s.public_resolve_private_block = Boolean(pubResolveEl.checked);
   s.default_exclude_regex = $("#g-default-exclude").value;
+  s.rule_set_source = $("#g-rule-set-source")?.value === "metacubex"
+    ? "metacubex"
+    : (state.settings?.rule_set_source || "sagernet");
   s.exit_nodes = Array.isArray(state.settings?.exit_nodes) ? state.settings.exit_nodes : [];
   s.rule_sets = Array.isArray(state.settings?.rule_sets) ? state.settings.rule_sets : [];
   s.route_rules = Array.isArray(state.settings?.route_rules) ? state.settings.route_rules : [];
@@ -977,6 +985,22 @@ function renderExitNodes() {
     </div>`;
     })
     .join("");
+}
+
+function renderGeoAssetsStatus() {
+  const el = $("#geo-assets-status");
+  if (!el) return;
+  const status = state.geoStatus;
+  if (status?.last_updated_at) {
+    const parsed = new Date(status.last_updated_at);
+    const formatted = Number.isNaN(parsed.getTime()) ? status.last_updated_at : parsed.toLocaleString();
+    el.textContent = t("rules.geo_status_updated", { time: formatted });
+  } else {
+    el.textContent = t("rules.geo_status_builtin", {
+      ready: status?.ready_count ?? 0,
+      total: status?.total_count ?? 4,
+    });
+  }
 }
 
 function getAvailableRuleSets() {
@@ -1571,14 +1595,14 @@ function bindRegionsAndGlobalEvents() {
     renderRegions();
   });
 
-  const addRule = (id, name, domains, outbound) => {
+  const addRule = (id, name, domains, outbound, ruleSets = []) => {
     if (!state.settings) return;
     if (!Array.isArray(state.settings.route_rules)) state.settings.route_rules = [];
     let rid = id;
     const used = new Set(state.settings.route_rules.map((r) => r.id));
     let n = 1;
     while (used.has(rid)) rid = `${id}-${++n}`;
-    state.settings.route_rules.push({ id: rid, name, enabled: true, domains, outbound });
+    state.settings.route_rules.push({ id: rid, name, enabled: true, domains, rule_sets: ruleSets, outbound });
     setGlobalDirty(true);
     renderRouteRules();
   };
@@ -1591,8 +1615,41 @@ function bindRegionsAndGlobalEvents() {
     addRule("ai-services", "AI Services", ["openai.com", "chatgpt.com", "anthropic.com", "claude.ai", "gemini.google.com"], firstTag);
   });
   $("#btn-preset-cn").addEventListener("click", () => {
-    addRule("cn-direct", "CN Direct", ["cn", "qq.com", "baidu.com", "bilibili.com", "aliyun.com", "taobao.com", "jd.com"], "direct");
+    addRule("non-cn-proxy", "Non-CN Proxy (!CN)", [], "auto", ["geosite-geolocation-not-cn"]);
+    addRule("cn-direct", "CN Direct", [], "direct", ["geosite-cn", "geoip-cn"]);
   });
+  const geoSourceEl = $("#g-rule-set-source");
+  if (geoSourceEl) {
+    geoSourceEl.addEventListener("change", () => {
+      if (!state.settings) return;
+      state.settings.rule_set_source = geoSourceEl.value === "metacubex" ? "metacubex" : "sagernet";
+      setGlobalDirty(true);
+    });
+  }
+  const geoRefreshBtn = $("#btn-refresh-geo");
+  if (geoRefreshBtn) {
+    geoRefreshBtn.addEventListener("click", async () => {
+      const source = $("#g-rule-set-source")?.value || state.settings?.rule_set_source || "sagernet";
+      setBtnLoading(geoRefreshBtn, true, t("rules.geo_refreshing"));
+      try {
+        const res = await api("/api/geo/refresh", {
+          method: "POST",
+          body: { source },
+        });
+        state.geoStatus = res.geo_status || state.geoStatus;
+        renderGeoAssetsStatus();
+        if (Number(res.updated_count || 0) > 0) {
+          showToast(t("rules.geo_refresh_ok", { updated: res.updated_count, total: res.total_count }), "ok");
+        } else {
+          showToast(t("rules.geo_refresh_fail"), "error");
+        }
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        setBtnLoading(geoRefreshBtn, false);
+      }
+    });
+  }
   $("#route-rules-list").addEventListener("input", (e) => {
     const el = e.target;
     const field = el.dataset?.ruleField;

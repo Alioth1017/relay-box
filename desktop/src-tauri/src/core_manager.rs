@@ -20,7 +20,7 @@ use tokio::task::JoinHandle;
 
 use crate::config::{constant_time_eq, random_hex_token_32, redact_line};
 
-const MAX_LOG_LINES: usize = 500;
+const MAX_LOG_LINES: usize = 1000;
 const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HTTP_BODY_BYTES: usize = 64 * 1024;
 const HTTP_IO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -245,6 +245,7 @@ struct CoreManagerInner {
     user_disconnected: AtomicBool,
     cached_tun_caps: Mutex<Option<(tokio::time::Instant, TunCapabilities)>>,
     logs: Arc<StdMutex<VecDeque<String>>>,
+    last_helper_log_line: StdMutex<Option<String>>,
     app_handle: StdMutex<Option<AppHandle>>,
     server_task: StdMutex<Option<JoinHandle<()>>>,
 }
@@ -270,6 +271,7 @@ impl CoreManager {
             user_disconnected: AtomicBool::new(false),
             cached_tun_caps: Mutex::new(None),
             logs: Arc::new(StdMutex::new(VecDeque::with_capacity(MAX_LOG_LINES))),
+            last_helper_log_line: StdMutex::new(None),
             app_handle: StdMutex::new(None),
             server_task: StdMutex::new(None),
         });
@@ -438,6 +440,74 @@ impl CoreManager {
         }
     }
 
+    pub fn read_persisted_relay_logs(&self, max_bytes: usize) -> String {
+        let half = (max_bytes / 2).max(4096);
+        let mut parts: Vec<String> = Vec::new();
+        for name in ["relay.log.1", "relay.log"] {
+            let path = self.inner.runtime_dir.join(name);
+            if let Ok(bytes) = fs::read(&path) {
+                let slice = if bytes.len() > half {
+                    &bytes[bytes.len() - half..]
+                } else {
+                    &bytes[..]
+                };
+                let mut text = String::from_utf8_lossy(slice).into_owned();
+                if bytes.len() > half {
+                    if let Some(pos) = text.find('\n') {
+                        text = text[pos + 1..].to_string();
+                    }
+                }
+                let redacted = text.lines().map(redact_line).collect::<Vec<_>>().join("\n");
+                if !redacted.trim().is_empty() {
+                    parts.push(redacted);
+                }
+            }
+        }
+        parts.join("\n")
+    }
+
+    pub async fn query_helper_status_raw(&self) -> Option<relay_box_ipc::CoreStatus> {
+        let socket_path = self.helper_socket_path();
+        match send_helper_request(
+            &socket_path,
+            &HelperRequest::GetStatus,
+            HELPER_QUERY_TIMEOUT,
+        )
+        .await
+        {
+            Ok(HelperResponse::Ok { core, .. }) => core,
+            _ => None,
+        }
+    }
+
+    fn ingest_helper_logs(&self, recent_logs: &[String]) {
+        if recent_logs.is_empty() {
+            return;
+        }
+        let prev = self
+            .inner
+            .last_helper_log_line
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        let start_idx = match prev {
+            Some(ref last) => recent_logs
+                .iter()
+                .rposition(|line| line == last)
+                .map(|idx| idx + 1)
+                .unwrap_or(0),
+            None => 0,
+        };
+        if start_idx < recent_logs.len() {
+            for line in &recent_logs[start_idx..] {
+                self.push_log(&format!("[tun-core] {line}"));
+            }
+            if let Ok(mut guard) = self.inner.last_helper_log_line.lock() {
+                *guard = recent_logs.last().cloned();
+            }
+        }
+    }
+
     pub async fn status(&self) -> CoreStatusPayload {
         let check_helper = {
             let mut st = self.inner.state.lock().await;
@@ -478,6 +548,9 @@ impl CoreManager {
                 }) if core.running => {
                     st.pid = core.pid;
                     st.last_error = core.last_error;
+                    let recent_logs = core.recent_logs;
+                    drop(st);
+                    self.ingest_helper_logs(&recent_logs);
                     return CoreStatusPayload {
                         running: true,
                         pid: core.pid,
@@ -643,6 +716,30 @@ impl CoreManager {
             st.mode = CoreMode::Stopped;
             st.pid = None;
             self.push_log("[desktop] stopped helper_tun sing-box before switching to user mode");
+        } else {
+            // Reconcile any orphaned helper_tun daemon left behind after a crash/unclean exit.
+            let socket_path = self.helper_socket_path();
+            if socket_path.exists() {
+                if let Ok(HelperResponse::Ok {
+                    core: Some(core), ..
+                }) = send_helper_request(
+                    &socket_path,
+                    &HelperRequest::GetStatus,
+                    HELPER_ACTION_TIMEOUT,
+                )
+                .await
+                {
+                    if core.running {
+                        let _ = send_helper_request(
+                            &socket_path,
+                            &HelperRequest::StopTun,
+                            HELPER_ACTION_TIMEOUT,
+                        )
+                        .await;
+                        self.push_log("[desktop] stopped orphaned helper_tun sing-box before starting user mode");
+                    }
+                }
+            }
         }
 
         let mut st = self.inner.state.lock().await;

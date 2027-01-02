@@ -4,8 +4,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use relay_box_helper::install::{
-    default_install_paths, render_linux_systemd_service, render_linux_systemd_socket,
-    render_macos_launchd_plist,
+    default_install_paths, render_linux_systemd_service, render_macos_launchd_plist,
 };
 use relay_box_helper::runner::{HelperRunner, HelperRunnerConfig};
 use relay_box_helper::server::{default_peer_policy, run_server};
@@ -16,6 +15,8 @@ struct CliArgs {
     runtime_dir: PathBuf,
     sing_box_bin: PathBuf,
     dev_allow_any_peer: bool,
+    allow_uid: Option<u32>,
+    allow_appimage: bool,
     run_daemon: bool,
     print_manifest: bool,
     show_version: bool,
@@ -29,6 +30,8 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut sing_box_bin = defaults.sing_box_bin;
     #[cfg_attr(not(debug_assertions), allow(unused_mut))]
     let mut dev_allow_any_peer = false;
+    let mut allow_uid: Option<u32> = None;
+    let mut allow_appimage = false;
     let mut run_daemon = false;
     let mut print_manifest = false;
     let mut show_version = false;
@@ -54,6 +57,21 @@ fn parse_args() -> Result<CliArgs, String> {
                     .next()
                     .ok_or_else(|| "--sing-box requires a path argument".to_string())?;
                 sing_box_bin = PathBuf::from(val);
+            }
+            "--allow-uid" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--allow-uid requires a numeric UID argument".to_string())?;
+                let uid: u32 = val
+                    .parse()
+                    .map_err(|_| format!("invalid --allow-uid value: {val}"))?;
+                if uid == 0 {
+                    return Err("--allow-uid must be a non-root UID".to_string());
+                }
+                allow_uid = Some(uid);
+            }
+            "--allow-appimage" => {
+                allow_appimage = true;
             }
             "--dev-allow-any-peer" => {
                 #[cfg(debug_assertions)]
@@ -88,6 +106,8 @@ fn parse_args() -> Result<CliArgs, String> {
         runtime_dir,
         sing_box_bin,
         dev_allow_any_peer,
+        allow_uid,
+        allow_appimage,
         run_daemon,
         print_manifest,
         show_version,
@@ -138,10 +158,13 @@ async fn main() -> ExitCode {
             println!("# relay-box-helper.service");
             print!(
                 "{}",
-                render_linux_systemd_service(&helper_bin, &args.sing_box_bin)
+                render_linux_systemd_service(
+                    &helper_bin,
+                    &args.sing_box_bin,
+                    args.allow_uid,
+                    args.allow_appimage,
+                )
             );
-            println!("\n# relay-box-helper.socket");
-            print!("{}", render_linux_systemd_socket(&args.socket_path));
         } else {
             println!(
                 "Windows Named Pipe helper endpoint: {}",
@@ -169,7 +192,11 @@ async fn main() -> ExitCode {
         Err(err) => eprintln!("[relay-box-helper] warning: startup DNS recovery failed: {err}"),
     }
 
-    let policy = default_peer_policy(args.dev_allow_any_peer);
+    let mut policy = default_peer_policy(args.dev_allow_any_peer);
+    if let Some(uid) = args.allow_uid {
+        policy.allowed_uids = Some(vec![uid]);
+    }
+    policy.allow_appimage = args.allow_appimage;
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
     tokio::spawn(async move {

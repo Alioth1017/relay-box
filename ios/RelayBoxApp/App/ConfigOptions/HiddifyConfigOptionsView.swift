@@ -1,41 +1,25 @@
 import SwiftUI
 
 struct HiddifyConfigOptionsView: View {
-    var embedded = false
-
     @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var configManager: ConfigManager
-    @EnvironmentObject private var runtimeCoordinator: RuntimeCoordinator
     @EnvironmentObject private var themeManager: ThemeManager
 
     @State private var showingPreview = false
     @State private var showingWARPSheet = false
-    @State private var lanIPv4Addresses: [String] = []
+    @State private var isUpdatingGeo = false
+    @State private var geoLastUpdated: Date? = GeoAssetManager.lastUpdatedDate()
+    @State private var geoUpdateFailed = false
+    @State private var expandTLSMux = false
 
-    private let remoteDNSTypes: [(String, String)] = [
-        ("https", "DoH"),
-        ("tls", "DoT"),
-        ("quic", "DoQ"),
-        ("udp", "UDP")
-    ]
-    private let dnsStrategies: [(String, String)] = [
-        ("prefer_ipv4", "prefer_ipv4"),
-        ("ipv4_only", "ipv4_only"),
-        ("prefer_ipv6", "prefer_ipv6")
-    ]
+    private static let geoDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .short
+        formatter.timeStyle = .short
+        return formatter
+    }()
+
     private let muxProtocols = ["h2mux", "smux", "yamux"]
-    private let tunStacks = ["gvisor", "system", "mixed"]
-    private let mtuOptions = [1500, 4064, 9000]
-    private var autoRefreshIntervals: [(Int, String)] {
-        [
-            (30, "30\(L("seconds_suffix"))"),
-            (60, "1\(L("minutes_suffix"))"),
-            (300, "5\(L("minutes_suffix"))"),
-            (600, "10\(L("minutes_suffix"))"),
-            (1800, "30\(L("minutes_suffix"))"),
-            (3600, "1\(L("hours_suffix"))")
-        ]
-    }
 
     var body: some View {
         HiddifyPageScaffold(
@@ -50,11 +34,9 @@ struct HiddifyConfigOptionsView: View {
             }
         } content: {
             routeCard
+            customRulesCard
             warpCard
             tlsAndMuxCard
-            dnsCard
-            inboundCard
-            connectionCard
         }
         .sheet(isPresented: $showingPreview) {
             ConfigPreviewSheetView(configManager: configManager)
@@ -69,36 +51,11 @@ struct HiddifyConfigOptionsView: View {
                 .hiddifySheetBackground()
         }
         .onAppear {
-            refreshLANAddresses()
-        }
-        .onChange(of: configManager.allowLAN) { _, _ in
-            refreshLANAddresses()
-        }
-        .onChange(of: runtimeCoordinator.lanProxyMode) { _, _ in
-            refreshLANAddresses()
+            geoLastUpdated = GeoAssetManager.lastUpdatedDate()
         }
     }
 
-    private func refreshLANAddresses() {
-        guard configManager.allowLAN else {
-            lanIPv4Addresses = []
-            return
-        }
-        Task { @MainActor in
-            let addresses = await Self.fetchLANAddresses()
-            lanIPv4Addresses = addresses
-        }
-    }
-
-    private nonisolated static func fetchLANAddresses() async -> [String] {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                continuation.resume(returning: NetworkUtils.getAllIPv4Addresses())
-            }
-        }
-    }
-
-    // MARK: - Card 1: Route Options
+    // MARK: - Card 1: Region & Built-in Routing
 
     private var routeCard: some View {
         HiddifySectionCard(
@@ -110,35 +67,181 @@ struct HiddifyConfigOptionsView: View {
                 selection: $configManager.regionPreset
             )
 
-            HiddifySegmentedBar(
-                options: [
-                    (ConfigManager.RunningMode.config, L("rules")),
-                    (ConfigManager.RunningMode.proxy, L("global")),
-                    (ConfigManager.RunningMode.direct, L("direct"))
-                ],
-                selection: $configManager.runningMode,
-                activeTint: HiddifyPalette.connectedEmerald
-            )
-
             HiddifyToggleRow(L("block_ads"), subtitle: L("block_ads_desc"), isOn: $configManager.blockAds)
             HiddifyToggleRow(L("bypass_lan"), subtitle: L("bypass_lan_desc"), isOn: $configManager.bypassLAN)
             HiddifyToggleRow(L("resolve_destination"), subtitle: L("resolve_destination_desc"), isOn: $configManager.resolveDestination)
             HiddifyToggleRow(L("builtin_rule_sets"), subtitle: L("builtin_rule_sets_footer"), isOn: $configManager.enableBuiltinRuleSets)
 
+            HiddifyMenuRow(
+                label: L("url_test_probe_url"),
+                valueText: (URLTestProbePreset(rawValue: URLTestProbePreset.normalize(configManager.urlTestURL)) ?? .gstatic).displayName
+            ) {
+                ForEach(URLTestProbePreset.allCases) { preset in
+                    Button {
+                        configManager.urlTestURL = preset.rawValue
+                    } label: {
+                        if URLTestProbePreset.normalize(configManager.urlTestURL) == preset.rawValue {
+                            Label(preset.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(preset.displayName)
+                        }
+                    }
+                }
+            }
+
+            if configManager.enableBuiltinRuleSets {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L("rule_set_source"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    HiddifySegmentedBar(
+                        options: [
+                            (RuleSetSource.sagernet, "SagerNet"),
+                            (RuleSetSource.metacubex, "MetaCubeX")
+                        ],
+                        selection: $configManager.ruleSetSource
+                    )
+                    Text(L("rule_set_source_desc"))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if geoUpdateFailed {
+                            Text(L("geo_update_failed"))
+                                .font(.caption2)
+                                .foregroundStyle(HiddifyPalette.errorRose)
+                        } else if let geoLastUpdated {
+                            Text(String(format: L("geo_last_updated_format"), Self.geoDateFormatter.string(from: geoLastUpdated)))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text(L("geo_builtin_offline"))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Spacer(minLength: 6)
+
+                    HiddifyPillButton(
+                        title: isUpdatingGeo ? L("geo_updating") : L("geo_update_now"),
+                        systemImage: "arrow.triangle.2.circlepath",
+                        isDisabled: isUpdatingGeo
+                    ) {
+                        triggerManualGeoUpdate()
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Card 2: Custom Rules & .srs Rule-Sets
+
+    private var customRulesCard: some View {
+        let enabledSets = configManager.customRuleSets.filter(\.enabled).count
+        return HiddifySectionCard(
+            title: L("custom_rules_and_srs"),
+            badge: "\(configManager.rules.count) + \(enabledSets)"
+        ) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(L("routing_scenarios_title"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                LazyVGrid(
+                    columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
+                    spacing: 8
+                ) {
+                    ForEach(RoutingScenarioPack.allCases) { pack in
+                        let isEnabled = configManager.isScenarioPackEnabled(pack)
+                        let tint: Color = pack.defaultPolicy == .direct
+                            ? HiddifyPalette.connectedTeal
+                            : HiddifyPalette.brandIndigo
+                        Button {
+                            configManager.setScenarioPack(pack, enabled: !isEnabled)
+                            HiddifyHaptics.impact(.light)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: pack.systemImage)
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(isEnabled ? Color.white : tint)
+                                    .frame(width: 24, height: 24)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .fill(
+                                                isEnabled
+                                                    ? tint
+                                                    : HiddifyPalette.pillBackground(tint, scheme: colorScheme, trueBlack: themeManager.isTrueBlack)
+                                            )
+                                    )
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(scenarioPackLabel(pack))
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Text(pack.defaultPolicy == .direct ? L("policy_direct") : L("policy_proxy"))
+                                        .font(.caption2)
+                                        .foregroundStyle(isEnabled ? tint : .secondary)
+                                }
+                                Spacer(minLength: 2)
+                                if isEnabled {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(tint)
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(
+                                        isEnabled
+                                            ? HiddifyPalette.pillBackground(tint, scheme: colorScheme, trueBlack: themeManager.isTrueBlack)
+                                            : HiddifyPalette.surfaceElevated(colorScheme, trueBlack: themeManager.isTrueBlack)
+                                    )
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(
+                                        isEnabled
+                                            ? tint
+                                            : HiddifyPalette.border(colorScheme, trueBlack: themeManager.isTrueBlack),
+                                        lineWidth: isEnabled ? 1.25 : 1
+                                    )
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(isEnabled ? .isSelected : [])
+                    }
+                }
+            }
+
             Divider()
 
             NavigationLink(destination: ConfigView()) {
                 HiddifyNavigationRow(
-                    title: L("custom_rules_and_srs"),
+                    title: L("manage_custom_rules"),
+                    subtitle: "\(L("rules")): \(configManager.rules.count) · \(L("custom_rule_sets")): \(enabledSets)/\(CustomRuleSet.maxAllowedCount)",
                     systemImage: "list.bullet.rectangle.portrait",
-                    tint: HiddifyPalette.brandIndigo,
-                    trailingText: "\(configManager.rules.count) / \(configManager.customRuleSets.count)"
+                    tint: HiddifyPalette.brandIndigo
                 )
             }
         }
     }
 
-    // MARK: - Card 2: WARP & Chain
+    private func scenarioPackLabel(_ pack: RoutingScenarioPack) -> String {
+        switch pack {
+        case .ai: return L("scenario_pack_ai")
+        case .streaming: return L("scenario_pack_streaming")
+        case .telegram: return L("scenario_pack_telegram")
+        case .github: return L("scenario_pack_github")
+        case .appleDirect: return L("scenario_pack_apple_direct")
+        }
+    }
+
+    // MARK: - Card 3: WARP & Chain
 
     private var warpCard: some View {
         let configured = configManager.activeWARPConfig.isConfigured
@@ -192,6 +295,7 @@ struct HiddifyConfigOptionsView: View {
                             .foregroundStyle(selected ? HiddifyPalette.connectingAmber : Color.primary)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
             }
@@ -210,206 +314,71 @@ struct HiddifyConfigOptionsView: View {
         }
     }
 
-    // MARK: - Card 3: TLS Tricks & Multiplex
+    // MARK: - Collapsible Anti-Censorship: TLS Tricks & Multiplex
+
+    private var tlsMuxSummaryBadge: String {
+        var tags: [String] = []
+        if configManager.globalTLSFragment || configManager.globalTLSRecordFragment {
+            tags.append(L("badge_tls_fragment"))
+        }
+        if configManager.globalMuxEnabled {
+            tags.append(L("badge_mux"))
+        }
+        return tags.isEmpty ? L("default_short") : tags.joined(separator: " · ")
+    }
 
     private var tlsAndMuxCard: some View {
-        HiddifySectionCard(title: L("tls_and_mux_title"), badge: "TLS / Mux") {
+        HiddifyCollapsibleSectionCard(
+            title: L("tls_and_mux_title"),
+            badge: tlsMuxSummaryBadge,
+            isExpanded: $expandTLSMux
+        ) {
             HiddifyToggleRow(L("global_tls_fragment"), subtitle: L("global_tls_fragment_desc"), isOn: $configManager.globalTLSFragment)
-            HiddifyToggleRow(L("tls_record_fragment"), isOn: $configManager.globalTLSRecordFragment)
+            HiddifyToggleRow(
+                L("tls_record_fragment"),
+                subtitle: L("tls_record_fragment_desc"),
+                isOn: $configManager.globalTLSRecordFragment
+            )
             HiddifyToggleRow(L("global_mux"), subtitle: L("global_mux_desc"), isOn: $configManager.globalMuxEnabled)
 
             if configManager.globalMuxEnabled {
-                HiddifySegmentedBar(
-                    options: muxProtocols.map { ($0, $0) },
-                    selection: $configManager.globalMuxProtocol
-                )
-                HiddifyToggleRow(L("multiplex_padding"), isOn: $configManager.globalMuxPadding)
-            }
-        }
-    }
-
-    // MARK: - Card 4: DNS Options
-
-    private var dnsCard: some View {
-        HiddifySectionCard(
-            title: L("dns_options_title"),
-            badge: configManager.enableFakeIP ? "FakeDNS" : "DNS"
-        ) {
-            HiddifySegmentedBar(
-                options: remoteDNSTypes,
-                selection: $configManager.remoteDNSType
-            )
-
-            HiddifyTextFieldRow(
-                label: L("remote_dns_server"),
-                placeholder: "1.1.1.1",
-                text: $configManager.remoteDNSServer,
-                monospaced: true
-            )
-
-            HiddifyInfoRow(
-                label: L("direct_dns_label"),
-                value: "local",
-                valueTint: HiddifyPalette.connectedEmerald
-            )
-
-            HiddifyToggleRow(L("fake_ip"), subtitle: L("fake_ip_footer"), isOn: $configManager.enableFakeIP)
-            HiddifyToggleRow(L("independent_dns_cache"), isOn: $configManager.independentDNSCache)
-
-            HiddifyMenuRow(
-                label: L("dns_strategy"),
-                valueText: configManager.dnsStrategy.isEmpty ? L("sort_default") : configManager.dnsStrategy,
-                monospaced: !configManager.dnsStrategy.isEmpty
-            ) {
-                Button(L("sort_default")) { configManager.dnsStrategy = "" }
-                ForEach(dnsStrategies, id: \.0) { value, label in
-                    Button(label) { configManager.dnsStrategy = value }
-                }
-            }
-        }
-    }
-
-    // MARK: - Card 5: Inbound & Network (TUN)
-
-    private var inboundCard: some View {
-        HiddifySectionCard(
-            title: L("inbound_network_title"),
-            badge: "\(configManager.tunStack) · \(configManager.tunMTU)"
-        ) {
-            HiddifySegmentedBar(
-                options: tunStacks.map { ($0, $0) },
-                selection: $configManager.tunStack
-            )
-
-            // MTU Presets
-            HStack(spacing: 6) {
-                Text("MTU")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.secondary)
-                    .padding(.trailing, 4)
-                ForEach(mtuOptions, id: \.self) { mtu in
-                    let selected = configManager.tunMTU == mtu
-                    Button {
-                        configManager.tunMTU = mtu
-                        HiddifyHaptics.impact(.light)
-                    } label: {
-                        Text("\(mtu)")
-                            .font(.caption.weight(.semibold).monospacedDigit())
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 7)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(selected ? HiddifyPalette.solidTeal : HiddifyPalette.surfaceElevated(colorScheme, trueBlack: themeManager.isTrueBlack))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .stroke(selected ? .clear : HiddifyPalette.border(colorScheme, trueBlack: themeManager.isTrueBlack), lineWidth: 1)
-                            )
-                            .foregroundStyle(selected ? Color.white : HiddifyPalette.unselectedLabel(colorScheme))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            HiddifyToggleRow(L("strict_route"), isOn: $configManager.strictRoute)
-            HiddifyToggleRow(L("ipv6_support"), isOn: $configManager.ipv6Support)
-            HiddifyToggleRow(L("udp_forwarding"), isOn: $configManager.udpForwarding)
-            HiddifyToggleRow(L("allow_lan"), isOn: $configManager.allowLAN)
-
-            if configManager.allowLAN {
-                HiddifyTextFieldRow(
-                    label: L("port"),
-                    placeholder: "7890",
-                    text: Binding(
-                        get: { String(configManager.localProxyPort) },
-                        set: { if let port = UInt16($0), port > 0 { configManager.localProxyPort = port } }
-                    ),
-                    monospaced: true,
-                    keyboardType: .numberPad
-                )
-
-                if case .vpnMixedInbound(let port) = runtimeCoordinator.lanProxyMode {
-                    Text(String(format: L("lan_running_via_vpn"), String(port)))
-                        .font(.caption2)
-                        .foregroundStyle(HiddifyPalette.connectedEmerald)
-                } else {
-                    Text(L("lan_proxy_requires_vpn"))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-
-                ForEach(lanIPv4Addresses, id: \.self) { address in
-                    Text(address)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-    }
-
-    // MARK: - Card 6: Connection & On-Demand
-
-    private var connectionCard: some View {
-        HiddifySectionCard(title: L("connection_options_title")) {
-            HiddifyToggleRow(L("on_demand_vpn"), subtitle: L("on_demand_footer"), isOn: $configManager.enableOnDemand)
-
-            if configManager.enableOnDemand {
-                HiddifyTextFieldRow(
-                    label: L("on_demand_excluded_ssids"),
-                    placeholder: "Home WiFi, Office",
-                    text: Binding(
-                        get: { configManager.onDemandExcludedSSIDs.joined(separator: ", ") },
-                        set: { newValue in
-                            configManager.onDemandExcludedSSIDs = newValue
-                                .split(separator: ",")
-                                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                                .filter { !$0.isEmpty }
-                        }
-                    )
-                )
-            }
-
-            Divider()
-
-            HiddifyToggleRow(
-                L("auto_refresh"),
-                subtitle: L("auto_refresh_footer"),
-                isOn: $configManager.autoRefreshLatency
-            )
-
-            if configManager.autoRefreshLatency {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(L("refresh_interval"))
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L("mux_protocol_label"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 8)], spacing: 8) {
-                        ForEach(autoRefreshIntervals, id: \.0) { value, label in
-                            let selected = configManager.autoRefreshInterval == value
-                            Button {
-                                configManager.autoRefreshInterval = value
-                                HiddifyHaptics.impact(.light)
-                            } label: {
-                                Text(label)
-                                    .font(.caption.weight(.bold))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 9)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                            .fill(selected ? HiddifyPalette.solidIndigo : HiddifyPalette.surfaceElevated(colorScheme, trueBlack: themeManager.isTrueBlack))
-                                    )
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                            .stroke(
-                                                selected ? Color.clear : HiddifyPalette.border(colorScheme, trueBlack: themeManager.isTrueBlack),
-                                                lineWidth: 1
-                                            )
-                                    )
-                                    .foregroundStyle(selected ? Color.white : HiddifyPalette.unselectedLabel(colorScheme))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+                    HiddifySegmentedBar(
+                        options: muxProtocols.map { ($0, $0) },
+                        selection: $configManager.globalMuxProtocol
+                    )
+                    Text(L("mux_protocol_desc"))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                HiddifyToggleRow(
+                    L("multiplex_padding"),
+                    subtitle: L("multiplex_padding_desc"),
+                    isOn: $configManager.globalMuxPadding
+                )
+            }
+        }
+    }
+
+    private func triggerManualGeoUpdate() {
+        guard !isUpdatingGeo else { return }
+        isUpdatingGeo = true
+        geoUpdateFailed = false
+        let source = configManager.ruleSetSource
+        Task { @MainActor in
+            let summary = await GeoAssetManager.refreshAssetsNow(source: source)
+            isUpdatingGeo = false
+            geoLastUpdated = summary.updatedAt ?? GeoAssetManager.lastUpdatedDate()
+            if summary.updatedCount > 0 {
+                HiddifyHaptics.notify(.success)
+                VPNManager.shared.requestTunnelHotReload(reason: "geo assets updated")
+            } else {
+                geoUpdateFailed = true
+                HiddifyHaptics.notify(.error)
             }
         }
     }
@@ -431,12 +400,53 @@ struct WARPSettingsSheetView: View {
     @State private var isGenerating = false
     @State private var statusMessage: String?
     @State private var statusIsError = false
+    @State private var showClearConfirm = false
+    @State private var draftPrivateKey = ""
+    @State private var draftPeerPublicKey = ""
+    @State private var draftEndpointHost = ""
+    @State private var draftEndpointPort = ""
+    @State private var draftLocalAddress = ""
+    @State private var draftReserved = ""
+    @State private var didLoadDrafts = false
+
+    private func loadDraftsFromConfig() {
+        draftPrivateKey = configManager.warpPrivateKey
+        draftPeerPublicKey = configManager.warpPeerPublicKey
+        draftEndpointHost = configManager.warpEndpointHost
+        draftEndpointPort = String(configManager.warpEndpointPort)
+        draftLocalAddress = configManager.warpLocalAddress
+        draftReserved = configManager.warpReserved
+        didLoadDrafts = true
+    }
+
+    private func commitDraftsToConfig() {
+        guard didLoadDrafts else { return }
+        if configManager.warpPrivateKey != draftPrivateKey {
+            configManager.warpPrivateKey = draftPrivateKey
+        }
+        if configManager.warpPeerPublicKey != draftPeerPublicKey {
+            configManager.warpPeerPublicKey = draftPeerPublicKey
+        }
+        let host = draftEndpointHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !host.isEmpty, configManager.warpEndpointHost != host {
+            configManager.warpEndpointHost = host
+        }
+        if let port = UInt16(draftEndpointPort.trimmingCharacters(in: .whitespacesAndNewlines)),
+           port > 0, configManager.warpEndpointPort != port {
+            configManager.warpEndpointPort = port
+        }
+        if configManager.warpLocalAddress != draftLocalAddress {
+            configManager.warpLocalAddress = draftLocalAddress
+        }
+        if configManager.warpReserved != draftReserved {
+            configManager.warpReserved = draftReserved
+        }
+    }
 
     var body: some View {
         HiddifyPageScaffold(
             title: L("warp_configure_keys"),
-            leading: .close,
-            dismissKeyboardInteractively: true
+            leading: .close
         ) {
             HiddifySectionCard(title: L("warp_chain_title"), badge: "WARP", badgeTint: HiddifyPalette.connectingAmber) {
                 HiddifyPrimaryButton(
@@ -461,12 +471,12 @@ struct WARPSettingsSheetView: View {
                 HiddifySecureFieldRow(
                     label: L("wg_private_key"),
                     placeholder: L("wg_private_key"),
-                    text: $configManager.warpPrivateKey
+                    text: $draftPrivateKey
                 )
                 HiddifyTextFieldRow(
                     label: L("wg_peer_public_key"),
                     placeholder: L("wg_peer_public_key"),
-                    text: $configManager.warpPeerPublicKey,
+                    text: $draftPeerPublicKey,
                     monospaced: true
                 )
             }
@@ -475,38 +485,49 @@ struct WARPSettingsSheetView: View {
                 HiddifyTextFieldRow(
                     label: L("host"),
                     placeholder: "engage.cloudflareclient.com",
-                    text: $configManager.warpEndpointHost,
+                    text: $draftEndpointHost,
                     monospaced: true
                 )
                 HiddifyTextFieldRow(
                     label: L("port"),
                     placeholder: "2408",
-                    text: Binding(
-                        get: { String(configManager.warpEndpointPort) },
-                        set: { if let p = UInt16($0), p > 0 { configManager.warpEndpointPort = p } }
-                    ),
+                    text: $draftEndpointPort,
                     monospaced: true,
                     keyboardType: .numberPad
                 )
                 HiddifyTextFieldRow(
                     label: L("wg_local_address"),
                     placeholder: "172.16.0.2/32",
-                    text: $configManager.warpLocalAddress,
+                    text: $draftLocalAddress,
                     monospaced: true
                 )
                 HiddifyTextFieldRow(
                     label: L("wg_reserved_optional"),
                     placeholder: "0,0,0",
-                    text: $configManager.warpReserved,
+                    text: $draftReserved,
                     monospaced: true
                 )
             }
 
-            if configManager.activeWARPConfig.isConfigured {
+            if configManager.activeWARPConfig.isConfigured || !draftPrivateKey.isEmpty {
                 HiddifyDestructiveButton(title: L("warp_clear_keys")) {
-                    clearWARPKeys()
+                    showClearConfirm = true
                 }
             }
+        }
+        .onAppear {
+            if !didLoadDrafts {
+                loadDraftsFromConfig()
+            }
+        }
+        .onDisappear {
+            commitDraftsToConfig()
+        }
+        .confirmationDialog(L("warp_clear_keys"), isPresented: $showClearConfirm, titleVisibility: .visible) {
+            Button(L("warp_clear_keys"), role: .destructive) {
+                clearWARPKeys()
+            }
+            Button(L("cancel"), role: .cancel) {}
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
@@ -528,6 +549,7 @@ struct WARPSettingsSheetView: View {
                 configManager.warpLocalAddress = result.localAddress
                 configManager.warpReserved = result.reserved
                 configManager.warpEnabled = true
+                loadDraftsFromConfig()
                 statusMessage = L("warp_generated_success")
                 statusIsError = false
                 isGenerating = false
@@ -554,6 +576,7 @@ struct WARPSettingsSheetView: View {
         configManager.warpEndpointPort = WARPRegistrationService.defaultEndpointPort
         configManager.warpLocalAddress = "172.16.0.2/32"
         configManager.warpReserved = ""
+        loadDraftsFromConfig()
         statusMessage = nil
         HiddifyHaptics.impact(.medium)
     }

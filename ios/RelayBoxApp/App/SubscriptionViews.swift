@@ -7,6 +7,10 @@ struct SubscriptionEditView: View {
     }
 
     let mode: Mode
+    var isModalRoot: Bool = false
+    var onImportedToast: (@MainActor @Sendable (String, ToastView.ToastType) -> Void)? = nil
+    var onImportedAlert: (@MainActor @Sendable (AppAlertMessage) -> Void)? = nil
+
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var configManager: ConfigManager
@@ -15,10 +19,21 @@ struct SubscriptionEditView: View {
     @State private var name: String = ""
     @State private var urlString: String = ""
     @State private var updateIntervalHours: Int = 0
-    private let intervalOptions = [0, 6, 12, 24, 72, 168]
+    @State private var showDeleteConfirm = false
+    @State private var showToast = false
+    @State private var toastMessage = ""
+    @State private var toastType: ToastView.ToastType = .success
 
-    init(mode: Mode) {
+    init(
+        mode: Mode,
+        isModalRoot: Bool = false,
+        onImportedToast: (@MainActor @Sendable (String, ToastView.ToastType) -> Void)? = nil,
+        onImportedAlert: (@MainActor @Sendable (AppAlertMessage) -> Void)? = nil
+    ) {
         self.mode = mode
+        self.isModalRoot = isModalRoot
+        self.onImportedToast = onImportedToast
+        self.onImportedAlert = onImportedAlert
         switch mode {
         case .add:
             _name = State(initialValue: "")
@@ -32,8 +47,11 @@ struct SubscriptionEditView: View {
     }
 
     private var canSave: Bool {
-        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasURL = !urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if case .edit = mode {
+            return !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && hasURL
+        }
+        return hasURL
     }
 
     private var isModalAdd: Bool {
@@ -44,14 +62,9 @@ struct SubscriptionEditView: View {
     var body: some View {
         HiddifyPageScaffold(
             title: title,
-            leading: isModalAdd ? .close : .back,
-            hidesTabBar: !isModalAdd,
-            dismissKeyboardInteractively: true
+            leading: (isModalAdd || isModalRoot) ? .close : .back,
+            hidesTabBar: !(isModalAdd || isModalRoot)
         ) {
-            HiddifyPillButton(title: L("save"), isDisabled: !canSave) {
-                save()
-            }
-        } content: {
             HiddifySectionCard(title: L("details")) {
                 HiddifyTextFieldRow(
                     label: L("name"),
@@ -66,39 +79,7 @@ struct SubscriptionEditView: View {
                     monospaced: true
                 )
 
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(L("subscription_update_interval"))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 8)], spacing: 8) {
-                        ForEach(intervalOptions, id: \.self) { hours in
-                            let selected = updateIntervalHours == hours
-                            let label = hours == 0 ? L("update_interval_off") : "\(hours)\(L("hours_suffix"))"
-                            Button {
-                                updateIntervalHours = hours
-                                HiddifyHaptics.impact(.light)
-                            } label: {
-                                Text(label)
-                                    .font(.caption.weight(.bold))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .fill(selected ? HiddifyPalette.solidIndigo : HiddifyPalette.surfaceElevated(colorScheme, trueBlack: themeManager.isTrueBlack))
-                                    )
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .stroke(
-                                                selected ? Color.clear : HiddifyPalette.border(colorScheme, trueBlack: themeManager.isTrueBlack),
-                                                lineWidth: 1
-                                            )
-                                    )
-                                    .foregroundStyle(selected ? Color.white : HiddifyPalette.unselectedLabel(colorScheme))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
+                SubscriptionIntervalPicker(hours: $updateIntervalHours)
             }
 
             if case .edit(let sub) = mode, hasSubscriptionMetadata(sub) {
@@ -153,14 +134,35 @@ struct SubscriptionEditView: View {
             }
 
             if case .edit(let sub) = mode {
+                let isRefreshing = configManager.refreshingSubscriptionIDs.contains(sub.id)
                 Button {
-                    configManager.refreshSubscription(sub.id)
+                    guard !isRefreshing else { return }
                     HiddifyHaptics.impact(.light)
-                    dismiss()
+                    configManager.refreshSubscription(sub.id) { result in
+                        DispatchQueue.main.async {
+                            switch result {
+                            case .success(let count):
+                                toastMessage = String(format: L("subscription_updated_nodes_format"), count)
+                                toastType = .success
+                                showToast = true
+                                HiddifyHaptics.notify(.success)
+                            case .failure(let error):
+                                toastMessage = error.localizedDescription
+                                toastType = .error
+                                showToast = true
+                                HiddifyHaptics.notify(.error)
+                            }
+                        }
+                    }
                 } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.subheadline.weight(.semibold))
+                        if isRefreshing {
+                            ProgressView()
+                                .scaleEffect(0.8)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.subheadline.weight(.semibold))
+                        }
                         Text(L("update_now"))
                             .font(.subheadline.weight(.bold))
                     }
@@ -188,48 +190,26 @@ struct SubscriptionEditView: View {
                                 lineWidth: 1
                             )
                     )
+                    .opacity(isRefreshing ? 0.7 : 1.0)
                 }
                 .buttonStyle(.plain)
+                .disabled(isRefreshing)
 
-                Button(role: .destructive) {
-                    configManager.deleteSubscription(sub.id)
-                    HiddifyHaptics.impact(.light)
-                    dismiss()
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "trash")
-                            .font(.subheadline.weight(.semibold))
-                        Text(L("delete"))
-                            .font(.subheadline.weight(.bold))
-                    }
-                    .foregroundStyle(HiddifyPalette.errorRose)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 13)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(
-                                HiddifyPalette.pillBackground(
-                                    HiddifyPalette.errorRose,
-                                    scheme: colorScheme,
-                                    trueBlack: themeManager.isTrueBlack
-                                )
-                            )
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(
-                                HiddifyPalette.pillBorder(
-                                    HiddifyPalette.errorRose,
-                                    scheme: colorScheme,
-                                    trueBlack: themeManager.isTrueBlack
-                                ),
-                                lineWidth: 1
-                            )
-                    )
+                HiddifyDestructiveButton(title: L("delete")) {
+                    showDeleteConfirm = true
                 }
-                .buttonStyle(.plain)
             }
         }
+        .confirmationDialog(L("delete"), isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+            if case .edit(let sub) = mode {
+                Button(L("delete"), role: .destructive) {
+                    configManager.deleteSubscription(sub.id)
+                    dismiss()
+                }
+            }
+            Button(L("cancel"), role: .cancel) {}
+        }
+        .toast(isPresented: $showToast, message: toastMessage, type: toastType)
     }
 
     private func hasSubscriptionMetadata(_ sub: ServerSubscription) -> Bool {
@@ -244,21 +224,79 @@ struct SubscriptionEditView: View {
     }
 
     private func save() {
-        guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)) else { return }
+        guard let validURL = SubscriptionService.parseSafeHTTPURL(urlString) else {
+            toastMessage = L("failed_parse_config")
+            toastType = .error
+            showToast = true
+            HiddifyHaptics.notify(.error)
+            return
+        }
         let interval: Int? = updateIntervalHours > 0 ? updateIntervalHours : nil
 
         switch mode {
         case .add:
-            configManager.addSubscription(url: url, name: name.trimmingCharacters(in: .whitespacesAndNewlines))
+            ProfileImportCoordinator.importSubscription(
+                urlString: validURL.absoluteString,
+                name: name,
+                updateIntervalHours: interval,
+                configManager: configManager,
+                onToast: onImportedToast ?? { _, _ in },
+                onAlert: onImportedAlert ?? { _ in }
+            )
         case .edit(let sub):
             configManager.updateSubscription(
                 sub.id,
                 name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                url: url,
+                url: validURL,
                 updateIntervalHours: interval,
                 updateIntervalProvided: true
             )
         }
         dismiss()
+    }
+}
+
+struct SubscriptionIntervalPicker: View {
+    static let options = [0, 6, 12, 24, 72, 168]
+
+    @Environment(\.colorScheme) private var colorScheme
+    @EnvironmentObject private var themeManager: ThemeManager
+    @Binding var hours: Int
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L("subscription_update_interval"))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 8)], spacing: 8) {
+                ForEach(Self.options, id: \.self) { option in
+                    let selected = hours == option
+                    let label = option == 0 ? L("update_interval_off") : "\(option)\(L("hours_suffix"))"
+                    Button {
+                        hours = option
+                        HiddifyHaptics.impact(.light)
+                    } label: {
+                        Text(label)
+                            .font(.caption.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(selected ? HiddifyPalette.solidIndigo : HiddifyPalette.surfaceElevated(colorScheme, trueBlack: themeManager.isTrueBlack))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(
+                                        selected ? Color.clear : HiddifyPalette.border(colorScheme, trueBlack: themeManager.isTrueBlack),
+                                        lineWidth: 1
+                                    )
+                            )
+                            .foregroundStyle(selected ? Color.white : HiddifyPalette.unselectedLabel(colorScheme))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+        }
     }
 }

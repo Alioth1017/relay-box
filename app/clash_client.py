@@ -399,9 +399,16 @@ def extract_region_selectors(
                 p_type = str(hop_obj.get("type") or "")
         all_items = [str(x) for x in (sel_obj.get("all") or [])] if isinstance(sel_obj.get("all"), list) else []
         now = str(sel_obj.get("now") or "") if sel_obj.get("now") else ""
+        underlying_now = ""
+        if now.endswith("-auto") and now in proxies_map and isinstance(proxies_map[now], dict):
+            u_val = proxies_map[now].get("now")
+            if u_val:
+                underlying_now = str(u_val)
         delay_ms = _latest_delay_ms(obj)
         if delay_ms is None and sel_obj is not obj:
             delay_ms = _latest_delay_ms(sel_obj)
+        if delay_ms is None and underlying_now and underlying_now in proxies_map and isinstance(proxies_map[underlying_now], dict):
+            delay_ms = _latest_delay_ms(proxies_map[underlying_now])
         if delay_ms is None and now and now in proxies_map and isinstance(proxies_map[now], dict):
             delay_ms = _latest_delay_ms(proxies_map[now])
         candidate_delays: dict[str, int | None] = {}
@@ -413,6 +420,7 @@ def extract_region_selectors(
             "selector_group": sel_tag,
             "selectable": p_type.lower() == "selector" and len(all_items) > 1,
             "now": now or sel_tag,
+            "resolved_now": underlying_now or now or sel_tag,
             "all": all_items,
             "delay_ms": delay_ms,
             "candidate_delays": candidate_delays,

@@ -218,6 +218,11 @@ def validate_repo_versions(repo_root: Path) -> list[str]:
             "docs footer version",
         ),
         (
+            repo_root / "docs" / "ios" / "index.html",
+            r'class="meta-pill">v([0-9][^·\s]*)\s*·',
+            "docs/ios/index.html version",
+        ),
+        (
             repo_root / "README.md",
             r"release-v([0-9][^\s\"')-]+)-0b847a",
             "README.md release badge",
@@ -236,6 +241,16 @@ def validate_repo_versions(repo_root: Path) -> list[str]:
             repo_root / "ios" / "Config" / "Version.xcconfig",
             r"(?m)^MARKETING_VERSION\s*=\s*([^\s]+)",
             "ios/Config/Version.xcconfig MARKETING_VERSION",
+        ),
+        (
+            repo_root / "ios" / "docs" / "external" / "README.md",
+            r"\(`v([0-9][^\s`]*)`\)",
+            "ios/docs/external/README.md version",
+        ),
+        (
+            repo_root / "ios" / "docs" / "external" / "support-site" / "index.html",
+            r"Support Center · v([0-9][^·\s<]*)\s*·",
+            "ios/docs/external/support-site/index.html version",
         ),
     ]
     for path, pat, label in checks:

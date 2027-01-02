@@ -12,9 +12,8 @@ struct RelayBoxAppTests {
     }
 
     @Test func editableRuleTypesExcludeUnsupportedAndDuplicateTypes() {
-        #expect(RuleType.editableCases == [.domain, .domainSuffix, .domainKeyword, .ipCIDR, .ipCIDR6, .match])
+        #expect(RuleType.editableCases == [.domain, .domainSuffix, .domainKeyword, .ipCIDR, .ipCIDR6, .geoIP, .match])
         #expect(!RuleType.editableCases.contains(.userAgent))
-        #expect(!RuleType.editableCases.contains(.geoIP))
         #expect(!RuleType.editableCases.contains(.final))
     }
 
@@ -46,7 +45,7 @@ final class RelayBoxAppTests: XCTestCase {
     }
 
     func testEditableRuleTypesExcludeUnsupportedAndDuplicateTypes() {
-        XCTAssertEqual(RuleType.editableCases, [.domain, .domainSuffix, .domainKeyword, .ipCIDR, .ipCIDR6, .match])
+        XCTAssertEqual(RuleType.editableCases, [.domain, .domainSuffix, .domainKeyword, .ipCIDR, .ipCIDR6, .geoIP, .match])
     }
 
     func testSingBoxIPAddressValidatorRecognizesIPv4AndIPv6() {

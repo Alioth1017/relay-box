@@ -1,5 +1,8 @@
 import Foundation
 import Combine
+#if canImport(UIKit)
+import UIKit
+#endif
 
 extension Notification.Name {
     static let configRulesDidChange = Notification.Name("configRulesDidChange")
@@ -15,6 +18,7 @@ public struct TunnelReloadFingerprint: Equatable, Sendable {
     public var upstreamDNS: String
     public var enableFakeIP: Bool
     public var enableBuiltinRuleSets: Bool
+    public var ruleSetSource: RuleSetSource
     public var allowLAN: Bool
     public var localProxyPort: UInt16
     public var remoteDNSType: String
@@ -35,6 +39,9 @@ public struct TunnelReloadFingerprint: Equatable, Sendable {
     public var tunStack: String
     public var tunMTU: Int
     public var strictRoute: Bool
+    public var coreLogLevel: String
+    public var urlTestURL: String
+    public var compiledCandidatesHash: Int
 
     public init(
         runningMode: RoutingMode = .config,
@@ -42,7 +49,8 @@ public struct TunnelReloadFingerprint: Equatable, Sendable {
         ipv6Support: Bool = false,
         upstreamDNS: String = AppConfig.defaultDirectDNSServer,
         enableFakeIP: Bool = true,
-        enableBuiltinRuleSets: Bool = false,
+        enableBuiltinRuleSets: Bool = true,
+        ruleSetSource: RuleSetSource = .sagernet,
         allowLAN: Bool = true,
         localProxyPort: UInt16 = 7890,
         remoteDNSType: String = "https",
@@ -62,7 +70,10 @@ public struct TunnelReloadFingerprint: Equatable, Sendable {
         independentDNSCache: Bool = true,
         tunStack: String = "gvisor",
         tunMTU: Int = 1500,
-        strictRoute: Bool = true
+        strictRoute: Bool = true,
+        coreLogLevel: String = "info",
+        urlTestURL: String = URLTestProbePreset.gstatic.rawValue,
+        compiledCandidatesHash: Int = 0
     ) {
         self.runningMode = runningMode
         self.udpForwarding = udpForwarding
@@ -70,6 +81,7 @@ public struct TunnelReloadFingerprint: Equatable, Sendable {
         self.upstreamDNS = upstreamDNS
         self.enableFakeIP = enableFakeIP
         self.enableBuiltinRuleSets = enableBuiltinRuleSets
+        self.ruleSetSource = ruleSetSource
         self.allowLAN = allowLAN
         self.localProxyPort = localProxyPort
         self.remoteDNSType = remoteDNSType
@@ -90,6 +102,9 @@ public struct TunnelReloadFingerprint: Equatable, Sendable {
         self.tunStack = tunStack
         self.tunMTU = tunMTU
         self.strictRoute = strictRoute
+        self.coreLogLevel = coreLogLevel
+        self.urlTestURL = urlTestURL
+        self.compiledCandidatesHash = compiledCandidatesHash
     }
 }
 
@@ -116,11 +131,11 @@ public class ConfigManager: NSObject, ObservableObject, @unchecked Sendable {
 
         public var errorDescription: String? {
             switch self {
-            case .invalidURL: return "Invalid URL"
-            case .networkError(let error): return "Network Error: \(error.localizedDescription)"
-            case .emptyData: return "Empty response from server"
-            case .decodingFailed: return "Failed to decode subscription content"
-            case .noValidServers: return "No valid proxy servers found in subscription"
+            case .invalidURL: return L("sub_err_invalid_url")
+            case .networkError(let error): return String(format: L("sub_err_network_format"), error.localizedDescription)
+            case .emptyData: return L("sub_err_empty_data")
+            case .decodingFailed: return L("sub_err_decoding_failed")
+            case .noValidServers: return L("sub_err_no_valid_servers")
             }
         }
     }
@@ -139,10 +154,15 @@ public class ConfigManager: NSObject, ObservableObject, @unchecked Sendable {
     let latencyService = LatencyService()
     private let persistQueue = DispatchQueue(label: "io.github.alioth1017.relaybox.ios.config.persist", qos: .utility)
     private var isLoading = false
+    var suppressRuleSetSourceMigration = false
     private var persistWorkItem: DispatchWorkItem?
     private var pendingPersistScope: PersistScope = []
     private var lastNotifiedTunnelFingerprint: TunnelReloadFingerprint?
-    var refreshingSubscriptionIDs: Set<UUID> = []
+    @Published public internal(set) var refreshingSubscriptionIDs: Set<UUID> = []
+    @Published public internal(set) var isTestingLatencies: Bool = false
+    @Published public internal(set) var testingServerIDs: Set<UUID> = []
+    @Published public var pendingProxySubscriptionId: UUID? = nil
+    @Published public var pendingOpenAddProfile: Bool = false
 
     /// Unified stream emitting only when a tunnel-affecting setting fingerprint actually changes.
     public let tunnelSettingsDidChange = PassthroughSubject<TunnelReloadFingerprint, Never>()
@@ -206,7 +226,21 @@ public class ConfigManager: NSObject, ObservableObject, @unchecked Sendable {
         didSet { if !isLoading { schedulePersist(scope: .settings) } }
     }
 
+    @Published public var ruleSetSource: RuleSetSource = .sagernet {
+        didSet {
+            guard !isLoading else { return }
+            if oldValue != ruleSetSource && !suppressRuleSetSourceMigration {
+                migrateManagedCustomRuleSets(to: ruleSetSource)
+            }
+            schedulePersist(scope: .settings)
+        }
+    }
+
     @Published public var enableOnDemand: Bool = false {
+        didSet { if !isLoading { schedulePersist(scope: .settings) } }
+    }
+
+    @Published public var onDemandMode: OnDemandMode = .always {
         didSet { if !isLoading { schedulePersist(scope: .settings) } }
     }
 
@@ -305,6 +339,32 @@ public class ConfigManager: NSObject, ObservableObject, @unchecked Sendable {
     @Published public var enableLiveActivity: Bool = true {
         didSet { if !isLoading { schedulePersist(scope: .settings) } }
     }
+    @Published public var autoSelectOutbound: Bool = false {
+        didSet { if !isLoading { schedulePersist(scope: .settings) } }
+    }
+    @Published public var autoCheckExitIP: Bool = true {
+        didSet { if !isLoading { schedulePersist(scope: .settings) } }
+    }
+    @Published public var coreLogLevel: String = "info" {
+        didSet {
+            let normalized = CoreLogLevel.normalize(coreLogLevel)
+            if coreLogLevel != normalized {
+                coreLogLevel = normalized
+                return
+            }
+            if !isLoading { schedulePersist(scope: .settings) }
+        }
+    }
+    @Published public var urlTestURL: String = URLTestProbePreset.gstatic.rawValue {
+        didSet {
+            let normalized = URLTestProbePreset.normalize(urlTestURL)
+            if urlTestURL != normalized {
+                urlTestURL = normalized
+                return
+            }
+            if !isLoading { schedulePersist(scope: .settings) }
+        }
+    }
 
     var isRefreshingDueSubscriptions = false
 
@@ -334,7 +394,9 @@ public class ConfigManager: NSObject, ObservableObject, @unchecked Sendable {
         upstreamDNS = settings.upstreamDNS
         enableFakeIP = settings.enableFakeIP
         enableBuiltinRuleSets = settings.enableBuiltinRuleSets
+        ruleSetSource = settings.ruleSetSource
         enableOnDemand = settings.enableOnDemand
+        onDemandMode = settings.onDemandMode
         onDemandExcludedSSIDs = settings.onDemandExcludedSSIDs
         remoteDNSType = settings.remoteDNSType
         remoteDNSServer = settings.remoteDNSServer
@@ -370,6 +432,10 @@ public class ConfigManager: NSObject, ObservableObject, @unchecked Sendable {
         proxyGridMode = settings.proxyGridMode
         autoPingAfterImport = settings.autoPingAfterImport
         enableLiveActivity = settings.enableLiveActivity
+        autoSelectOutbound = settings.autoSelectOutbound
+        autoCheckExitIP = settings.autoCheckExitIP
+        coreLogLevel = CoreLogLevel.normalize(settings.coreLogLevel)
+        urlTestURL = URLTestProbePreset.normalize(settings.urlTestURL)
 
         rules = repository.loadRules()
         customRuleSets = repository.loadCustomRuleSets()
@@ -398,7 +464,9 @@ public class ConfigManager: NSObject, ObservableObject, @unchecked Sendable {
             upstreamDNS: upstreamDNS,
             enableFakeIP: enableFakeIP,
             enableBuiltinRuleSets: enableBuiltinRuleSets,
+            ruleSetSource: ruleSetSource,
             enableOnDemand: enableOnDemand,
+            onDemandMode: onDemandMode,
             onDemandExcludedSSIDs: onDemandExcludedSSIDs,
             remoteDNSType: remoteDNSType,
             remoteDNSServer: remoteDNSServer,
@@ -428,7 +496,11 @@ public class ConfigManager: NSObject, ObservableObject, @unchecked Sendable {
             pinnedServerIds: Array(pinnedServerIds),
             proxyGridMode: proxyGridMode,
             autoPingAfterImport: autoPingAfterImport,
-            enableLiveActivity: enableLiveActivity
+            enableLiveActivity: enableLiveActivity,
+            autoSelectOutbound: autoSelectOutbound,
+            autoCheckExitIP: autoCheckExitIP,
+            coreLogLevel: CoreLogLevel.normalize(coreLogLevel),
+            urlTestURL: URLTestProbePreset.normalize(urlTestURL)
         )
     }
 
@@ -480,8 +552,25 @@ public class ConfigManager: NSObject, ObservableObject, @unchecked Sendable {
             self.persistWorkItem = nil
             guard !scopeToSave.isEmpty else { return }
             let payload = self.capturePersistPayload(scope: scopeToSave)
+            #if canImport(UIKit)
+            var bgTask: UIBackgroundTaskIdentifier = .invalid
+            bgTask = UIApplication.shared.beginBackgroundTask(withName: "RelayBoxPersist") {
+                if bgTask != .invalid {
+                    UIApplication.shared.endBackgroundTask(bgTask)
+                    bgTask = .invalid
+                }
+            }
+            #endif
             self.persistQueue.async { [weak self] in
                 self?.writePersistPayload(payload)
+                #if canImport(UIKit)
+                DispatchQueue.main.async {
+                    if bgTask != .invalid {
+                        UIApplication.shared.endBackgroundTask(bgTask)
+                        bgTask = .invalid
+                    }
+                }
+                #endif
             }
         }
         persistWorkItem = item
@@ -515,6 +604,7 @@ public class ConfigManager: NSObject, ObservableObject, @unchecked Sendable {
             upstreamDNS: upstreamDNS,
             enableFakeIP: enableFakeIP,
             enableBuiltinRuleSets: enableBuiltinRuleSets,
+            ruleSetSource: ruleSetSource,
             allowLAN: allowLAN,
             localProxyPort: localProxyPort,
             remoteDNSType: remoteDNSType,
@@ -534,8 +624,100 @@ public class ConfigManager: NSObject, ObservableObject, @unchecked Sendable {
             independentDNSCache: independentDNSCache,
             tunStack: tunStack,
             tunMTU: tunMTU,
-            strictRoute: strictRoute
+            strictRoute: strictRoute,
+            coreLogLevel: CoreLogLevel.normalize(coreLogLevel),
+            urlTestURL: URLTestProbePreset.normalize(urlTestURL),
+            compiledCandidatesHash: Self.computeCompiledCandidatesHash(
+                proxies: proxies,
+                selectedServerId: selectedServerId,
+                activeProfileId: activeProfileId,
+                pinnedServerIds: pinnedServerIds,
+                autoSelectOutbound: autoSelectOutbound
+            )
         )
+    }
+
+    static func orderedCandidateServers(
+        proxies: [ProxyServer],
+        selectedServer: ProxyServer?,
+        activeProfileId: UUID?,
+        pinnedServerIds: Set<UUID>,
+        serverLatencies: [UUID: Int] = [:]
+    ) -> [ProxyServer] {
+        var result: [ProxyServer] = []
+        var seen = Set<UUID>()
+        func appendIfNeeded(_ server: ProxyServer?) {
+            guard let server, seen.insert(server.id).inserted else { return }
+            result.append(server)
+        }
+        func sortedByLatency(_ servers: [ProxyServer]) -> [ProxyServer] {
+            servers.enumerated().sorted { lhs, rhs in
+                func rank(_ server: ProxyServer) -> (Int, Int) {
+                    guard let ms = serverLatencies[server.id] else {
+                        return (1, Int.max)
+                    }
+                    if ms > 0 {
+                        return (0, ms)
+                    }
+                    return (2, Int.max)
+                }
+                let lr = rank(lhs.element)
+                let rr = rank(rhs.element)
+                if lr.0 != rr.0 { return lr.0 < rr.0 }
+                if lr.1 != rr.1 { return lr.1 < rr.1 }
+                return lhs.offset < rhs.offset
+            }.map(\.element)
+        }
+        if let selectedServer {
+            appendIfNeeded(selectedServer)
+            if let detourID = selectedServer.detourServerId {
+                appendIfNeeded(proxies.first(where: { $0.id == detourID }))
+            }
+        }
+        if let activeProfileId {
+            let active = proxies.filter { $0.subscriptionId == activeProfileId }
+            active.filter { pinnedServerIds.contains($0.id) }.forEach(appendIfNeeded)
+            sortedByLatency(active.filter { !pinnedServerIds.contains($0.id) }).forEach(appendIfNeeded)
+        }
+        proxies.filter { pinnedServerIds.contains($0.id) }.forEach(appendIfNeeded)
+        sortedByLatency(proxies.filter { !pinnedServerIds.contains($0.id) }).forEach(appendIfNeeded)
+        return result
+    }
+
+    static func computeCompiledCandidatesHash(
+        proxies: [ProxyServer],
+        selectedServerId: UUID?,
+        activeProfileId: UUID?,
+        pinnedServerIds: Set<UUID>,
+        autoSelectOutbound: Bool = false
+    ) -> Int {
+        let selected = selectedServerId.flatMap { id in proxies.first(where: { $0.id == id }) } ?? proxies.first
+        let ordered = orderedCandidateServers(
+            proxies: proxies,
+            selectedServer: selected,
+            activeProfileId: activeProfileId,
+            pinnedServerIds: pinnedServerIds
+        ).prefix(SingBoxCompileOptions().maxCompiledOutbounds)
+        var hasher = Hasher()
+        hasher.combine(autoSelectOutbound ? activeProfileId : nil)
+        for server in ordered {
+            hasher.combine(server.id)
+            hasher.combine(server.type)
+            hasher.combine(server.host)
+            hasher.combine(server.port)
+            hasher.combine(server.password)
+            hasher.combine(server.uuid)
+            hasher.combine(server.method)
+            hasher.combine(server.serverName)
+            hasher.combine(server.transportType)
+            hasher.combine(server.transportPath)
+            hasher.combine(server.realityPublicKey)
+            hasher.combine(server.realityShortId)
+            hasher.combine(server.detourServerId)
+            hasher.combine(server.serverPorts)
+            hasher.combine(server.hopInterval)
+        }
+        return hasher.finalize()
     }
 
     public var activeWARPConfig: WARPConfig {

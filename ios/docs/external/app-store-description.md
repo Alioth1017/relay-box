@@ -1,4 +1,4 @@
-# App Store Listing Draft (v3.1.0)
+# App Store Listing Draft (v3.2.2)
 
 ## App Name (8/30)
 
@@ -33,7 +33,7 @@ Note: RelayBox is strictly a client-side utility ("bring your own server"). It d
 - **7 Languages**: English, Simplified Chinese, Traditional Chinese, Japanese, Korean, Spanish, and Russian.
 - **Privacy First**: Zero analytics, zero ad SDKs, `NSPrivacyTracking = false`, ephemeral HTTP sessions, and `ThisDeviceOnly` Keychain isolation for server credentials, WARP keys, and remote gateway passwords.
 
-## What's New (v3.1.0)
+## What's New (v3.2.2)
 
 - Unified upstream core to sing-box v1.14.11 with seamless node switching and hot reload.
 - Added full AnyTLS protocol support and Hysteria2 `mport` port hopping (`server_ports` + `hop_interval`).

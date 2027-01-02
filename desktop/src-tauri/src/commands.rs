@@ -47,6 +47,7 @@ pub struct LocalUiState {
     pub system_proxy_enabled: bool,
     pub tun_enabled: bool,
     pub last_error: String,
+    pub pending_region_candidates: std::collections::HashMap<String, Option<String>>,
 }
 
 impl LocalUiState {
@@ -72,6 +73,7 @@ impl Default for LocalUiState {
             system_proxy_enabled: false,
             tun_enabled: false,
             last_error: String::new(),
+            pending_region_candidates: std::collections::HashMap::new(),
         }
     }
 }
@@ -131,6 +133,7 @@ pub struct LocalStateView {
     pub regions: Vec<RegionView>,
     pub system_proxy_enabled: bool,
     pub tun_enabled: bool,
+    pub log_level: String,
     pub tun_capability: TunCapabilities,
     pub helper_outdated: bool,
     pub up_bps: u64,
@@ -177,6 +180,7 @@ impl AppState {
         let core_err = self.core.last_error().await.unwrap_or_default();
         let admin_port = self.supervisor.admin_port().await;
         let lan_auto_port = self.supervisor.read_lan_auto_port();
+        let log_level = self.supervisor.read_log_level();
         let setup_mode = self.supervisor.is_setup_mode();
         let sup_running = self.supervisor.is_running().await;
 
@@ -338,6 +342,18 @@ impl AppState {
                         .or_else(|| proxy_snapshot.active_now.get(&r.tag))
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty())
+                        .map(|c| {
+                            if c.ends_with("-auto") {
+                                proxy_snapshot
+                                    .active_now
+                                    .get(&c)
+                                    .map(|s| s.trim().to_string())
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or(c)
+                            } else {
+                                c
+                            }
+                        })
                         .unwrap_or_else(|| failover_active_cand.clone());
 
                     if r.delay_ms.is_none() {
@@ -533,6 +549,7 @@ impl AppState {
                 regions,
                 system_proxy_enabled: ui.system_proxy_enabled && self.sysproxy.is_active(),
                 tun_enabled: effective_tun,
+                log_level,
                 tun_capability,
                 helper_outdated,
                 up_bps,
@@ -583,6 +600,7 @@ impl AppState {
             regions,
             system_proxy_enabled: ui.system_proxy_enabled && self.sysproxy.is_active(),
             tun_enabled: effective_tun,
+            log_level,
             tun_capability,
             helper_outdated,
             up_bps,
@@ -671,13 +689,14 @@ impl AppState {
     }
 
     pub async fn apply_saved_clash_state(&self) {
-        let (routing_mode, active_region) = {
+        let (routing_mode, active_region, pending_candidates) = {
             let ui = self.ui.lock().await;
-            (ui.routing_mode.clone(), ui.active_region.clone())
+            (
+                ui.routing_mode.clone(),
+                ui.active_region.clone(),
+                ui.pending_region_candidates.clone(),
+            )
         };
-        if routing_mode == "rule" && active_region == "auto" {
-            return;
-        }
         let mut ready = false;
         for _ in 0..12 {
             if self.supervisor.clash_fetch_routing_mode().await.is_some() {
@@ -689,11 +708,59 @@ impl AppState {
         if !ready {
             return;
         }
-        if routing_mode != "rule" {
-            let _ = self.supervisor.clash_set_routing_mode(&routing_mode).await;
-        }
-        if active_region != "auto" {
-            let _ = self.supervisor.clash_switch_region(&active_region).await;
+        // Always push routing_mode and active_region so stale sing-box-cache.db entries are overwritten.
+        let _ = self.supervisor.clash_set_routing_mode(&routing_mode).await;
+        let _ = self.supervisor.clash_switch_region(&active_region).await;
+
+        if !pending_candidates.is_empty() {
+            let snap = self.supervisor.clash_fetch_proxy_snapshot().await;
+            let mut applied_tags: Vec<String> = Vec::new();
+            for (reg_tag, maybe_cand) in &pending_candidates {
+                let hop_group = format!("{reg_tag}-hop");
+                let mut selected = false;
+                for group in [hop_group.as_str(), reg_tag.as_str()] {
+                    if let Some(members) = snap.group_members.get(group) {
+                        if members.len() > 1 {
+                            let target = maybe_cand
+                                .as_deref()
+                                .and_then(|c| {
+                                    if members.iter().any(|m| m == c) {
+                                        Some(c.to_string())
+                                    } else if c.ends_with("-auto") {
+                                        let group_auto = format!("{group}-auto");
+                                        if members.iter().any(|m| m == &group_auto) {
+                                            Some(group_auto)
+                                        } else {
+                                            None
+                                        }
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .or_else(|| members.iter().find(|m| !m.ends_with("-auto")).cloned())
+                                .unwrap_or_else(|| members[0].clone());
+                            if self
+                                .supervisor
+                                .select_region_candidate(group, &target)
+                                .await
+                                .is_ok()
+                            {
+                                selected = true;
+                            }
+                            break;
+                        }
+                    }
+                }
+                if selected || !snap.group_members.is_empty() {
+                    applied_tags.push(reg_tag.clone());
+                }
+            }
+            if !applied_tags.is_empty() {
+                let mut ui = self.ui.lock().await;
+                for tag in applied_tags {
+                    ui.pending_region_candidates.remove(&tag);
+                }
+            }
         }
     }
 
@@ -918,18 +985,39 @@ pub async fn select_local_node(
         }
     }
 
-    if !switched_instantly {
+    state.ui.lock().await.active_region = clean_tag.clone();
+
+    if switched_instantly {
+        state
+            .ui
+            .lock()
+            .await
+            .pending_region_candidates
+            .remove(&clean_tag);
+        if state.core.status().await.running {
+            let _ = state.supervisor.clash_switch_region(&clean_tag).await;
+        }
+    } else {
         state
             .supervisor
             .pin_region_node(&clean_tag, clean_remark)
             .await?;
-        tokio::time::sleep(Duration::from_millis(350)).await;
+        state
+            .ui
+            .lock()
+            .await
+            .pending_region_candidates
+            .insert(clean_tag.clone(), None);
+        if state.core.status().await.running {
+            if let Err((_code, msg)) = state.core.restart_singbox().await {
+                state.ui.lock().await.last_error = msg.clone();
+                return Err(msg);
+            }
+            state.ui.lock().await.last_error.clear();
+            state.apply_saved_clash_state().await;
+        }
     }
 
-    if state.core.status().await.running {
-        let _ = state.supervisor.clash_switch_region(&clean_tag).await;
-    }
-    state.ui.lock().await.active_region = clean_tag.clone();
     state
         .persist_prefs_patch(|p| p.last_active_region = clean_tag)
         .await;
@@ -1486,7 +1574,7 @@ pub(crate) fn locate_staged_helper_bin(app: &AppHandle) -> Option<PathBuf> {
     None
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) fn locate_staged_singbox_bin(app: &AppHandle) -> Option<PathBuf> {
     if let Ok(current_exe) = std::env::current_exe() {
         if let Some(dir) = current_exe.parent() {
@@ -1497,9 +1585,33 @@ pub(crate) fn locate_staged_singbox_bin(app: &AppHandle) -> Option<PathBuf> {
         }
     }
     if let Ok(res_dir) = app.path().resource_dir() {
-        let direct = res_dir.join("binaries").join("sing-box");
+        let bin_dir = res_dir.join("binaries");
+        let direct = bin_dir.join("sing-box");
         if direct.is_file() {
             return Some(direct);
+        }
+        if let Ok(entries) = std::fs::read_dir(&bin_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file()
+                    && entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|n| n.starts_with("sing-box"))
+                {
+                    return Some(path);
+                }
+            }
+        }
+    }
+    if cfg!(debug_assertions) {
+        let dev_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("bin")
+            .join("sing-box");
+        if dev_path.is_file() {
+            return Some(dev_path);
         }
     }
     None
@@ -1571,24 +1683,31 @@ pub fn detect_helper_outdated(staged_helper: Option<&Path>, staged_singbox: Opti
             }
         }
         let installed_sb = Path::new("/Library/Application Support/RelayBox/bin/sing-box");
-        if installed_sb.is_file() {
+        if let Some(src_sb) = staged_singbox.filter(|p| p.is_file()) {
+            if !installed_sb.is_file() {
+                return true;
+            }
             if has_quarantine_xattr(installed_sb) {
                 return true;
             }
-            if let Some(src_sb) = staged_singbox.filter(|p| p.is_file()) {
-                let src_len = std::fs::metadata(src_sb).ok().map(|m| m.len());
-                let dst_len = std::fs::metadata(installed_sb).ok().map(|m| m.len());
-                if src_len != dst_len {
+            let src_len = std::fs::metadata(src_sb).ok().map(|m| m.len());
+            let dst_len = std::fs::metadata(installed_sb).ok().map(|m| m.len());
+            if src_len != dst_len {
+                return true;
+            }
+            if let (Some(a), Some(b)) = (sha256_file_hex(src_sb), sha256_file_hex(installed_sb)) {
+                if a != b {
                     return true;
                 }
             }
+        } else if installed_sb.is_file() && has_quarantine_xattr(installed_sb) {
+            return true;
         }
         false
     }
 
     #[cfg(target_os = "linux")]
     {
-        let _ = staged_singbox;
         let installed_helper = Path::new("/usr/local/lib/relay-box/relay-box-helper");
         if !installed_helper.is_file() {
             return false;
@@ -1603,6 +1722,22 @@ pub fn detect_helper_outdated(staged_helper: Option<&Path>, staged_singbox: Opti
                 sha256_file_hex(src_helper),
                 sha256_file_hex(installed_helper),
             ) {
+                if a != b {
+                    return true;
+                }
+            }
+        }
+        let installed_sb = Path::new("/usr/local/lib/relay-box/sing-box");
+        if let Some(src_sb) = staged_singbox.filter(|p| p.is_file()) {
+            if !installed_sb.is_file() {
+                return true;
+            }
+            let src_len = std::fs::metadata(src_sb).ok().map(|m| m.len());
+            let dst_len = std::fs::metadata(installed_sb).ok().map(|m| m.len());
+            if src_len != dst_len {
+                return true;
+            }
+            if let (Some(a), Some(b)) = (sha256_file_hex(src_sb), sha256_file_hex(installed_sb)) {
                 if a != b {
                     return true;
                 }
@@ -1641,6 +1776,8 @@ async fn build_helper_status_payload(state: &AppState) -> HelperStatusPayload {
     let caps = state.core.query_tun_capabilities_fresh().await;
     let helper_outdated = if caps.helper_installed {
         state.is_helper_outdated_fresh().await
+            || caps.reason.contains("unauthorized_peer")
+            || caps.reason.contains("SHA-256 mismatch")
     } else {
         false
     };
@@ -1729,24 +1866,60 @@ pub async fn helper_install(
 
     #[cfg(target_os = "linux")]
     {
-        let helper_src_str = helper_src.to_string_lossy().into_owned();
-        let script = "set -e; \
-            groupadd -f relay-box; \
-            id -u _relaybox >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin -g relay-box _relaybox; \
+        // Copy staged binaries out of any unprivileged AppImage FUSE mount (/tmp/.mount_*)
+        // before calling pkexec, since Linux kernel FUSE denies open() to root without allow_other.
+        let stage_dir =
+            std::env::temp_dir().join(format!("relay-box-install-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&stage_dir);
+        std::fs::create_dir_all(&stage_dir)
+            .map_err(|e| format!("failed to create temp staging dir: {e}"))?;
+        let staged_helper_copy = stage_dir.join("relay-box-helper");
+        std::fs::copy(&helper_src, &staged_helper_copy)
+            .map_err(|e| format!("failed to stage relay-box-helper: {e}"))?;
+        let staged_sb_copy = if let Some(sb_src) = locate_staged_singbox_bin(&app) {
+            let dst = stage_dir.join("sing-box");
+            std::fs::copy(&sb_src, &dst).map_err(|e| format!("failed to stage sing-box: {e}"))?;
+            Some(dst)
+        } else {
+            None
+        };
+        // SAFETY: geteuid has no preconditions.
+        let caller_uid = unsafe { libc::geteuid() };
+        let is_appimage = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.to_str().map(|s| s.starts_with("/tmp/.mount_")))
+            .unwrap_or(false);
+        let mut manifest_flags = format!("--allow-uid {caller_uid}");
+        if is_appimage {
+            manifest_flags.push_str(" --allow-appimage");
+        }
+        let sb_arg = staged_sb_copy
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let script = format!(
+            "set -e; \
             install -d -m 0755 /usr/local/lib/relay-box; \
             install -o root -g root -m 0755 \"$1\" /usr/local/lib/relay-box/relay-box-helper; \
-            /usr/local/lib/relay-box/relay-box-helper --print-manifest | awk '/^# relay-box-helper\\.service$/{f=\"/etc/systemd/system/relay-box-helper.service\";next}/^# relay-box-helper\\.socket$/{f=\"/etc/systemd/system/relay-box-helper.socket\";next}f{print > f}'; \
+            if [ -n \"$2\" ]; then install -o root -g root -m 0755 \"$2\" /usr/local/lib/relay-box/sing-box; fi; \
+            systemctl disable --now relay-box-helper.socket 2>/dev/null || true; \
+            rm -f /etc/systemd/system/relay-box-helper.socket; \
+            /usr/local/lib/relay-box/relay-box-helper --print-manifest {manifest_flags} | awk '/^# relay-box-helper\\.service$/{{f=\"/etc/systemd/system/relay-box-helper.service\";next}}f{{print > f}}'; \
             systemctl daemon-reload; \
-            systemctl enable --now relay-box-helper.socket relay-box-helper.service";
+            systemctl enable --now relay-box-helper.service"
+        );
         let status = tokio::process::Command::new("pkexec")
             .arg("/bin/sh")
             .arg("-c")
             .arg(script)
             .arg("relay-box-install")
-            .arg(helper_src_str)
+            .arg(staged_helper_copy.to_string_lossy().into_owned())
+            .arg(sb_arg)
             .status()
             .await
-            .map_err(|e| format!("failed to launch pkexec: {e}"))?;
+            .map_err(|e| format!("failed to launch pkexec: {e}"));
+        let _ = std::fs::remove_dir_all(&stage_dir);
+        let status = status?;
         if !status.success() {
             return Err("helper installation via pkexec was cancelled or failed".to_string());
         }
@@ -1809,6 +1982,7 @@ pub async fn helper_uninstall(
         let script = "(launchctl bootout system/io.github.alioth1017.relay-box-helper 2>/dev/null || true) && \
             rm -f '/Library/LaunchDaemons/io.github.alioth1017.relay-box-helper.plist' \
             '/Library/Application Support/RelayBox/bin/relay-box-helper' \
+            '/Library/Application Support/RelayBox/bin/sing-box' \
             '/var/run/relay-box/helper.sock'";
         let osa = format!(
             "do shell script \"{}\" with administrator privileges",
@@ -1829,7 +2003,7 @@ pub async fn helper_uninstall(
     {
         let script = "set -e; \
             systemctl disable --now relay-box-helper.service relay-box-helper.socket 2>/dev/null || true; \
-            rm -f /etc/systemd/system/relay-box-helper.service /etc/systemd/system/relay-box-helper.socket /usr/local/lib/relay-box/relay-box-helper; \
+            rm -f /etc/systemd/system/relay-box-helper.service /etc/systemd/system/relay-box-helper.socket /usr/local/lib/relay-box/relay-box-helper /usr/local/lib/relay-box/sing-box; \
             systemctl daemon-reload";
         let status = tokio::process::Command::new("pkexec")
             .arg("/bin/sh")
@@ -1916,6 +2090,9 @@ pub async fn set_local_tun(state: &AppState, enabled: bool) -> Result<LocalState
                 .core
                 .push_log("[desktop] disabled system proxy after enabling TUN mode");
         }
+        state
+            .persist_prefs_patch(|p| p.restore_sysproxy = false)
+            .await;
     }
     Ok(state.build_local_view().await)
 }
@@ -1936,9 +2113,420 @@ pub async fn local_get_logs(
     state: State<'_, Arc<AppState>>,
     lines: Option<usize>,
 ) -> Result<Value, String> {
-    let limit = lines.unwrap_or(200);
+    let limit = lines.unwrap_or(500);
     let out = state.core.get_logs(limit);
     Ok(json!({ "lines": out }))
+}
+
+#[tauri::command]
+pub async fn local_set_log_level(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    level: String,
+) -> Result<LocalStateView, String> {
+    let clean = match level.trim().to_ascii_lowercase().as_str() {
+        "warn" => "warn",
+        "info" => "info",
+        "debug" => "debug",
+        _ => return Err("log_level must be warn, info, or debug".to_string()),
+    };
+    state.supervisor.ensure_ready().await?;
+    let was_running = state.core.status().await.running;
+    state.supervisor.set_log_level(clean, true).await?;
+    if was_running {
+        if let Err((_code, msg)) = state.core.restart_singbox().await {
+            state.ui.lock().await.last_error = msg.clone();
+            return Err(msg);
+        }
+        state.ui.lock().await.last_error.clear();
+        state.apply_saved_clash_state().await;
+    }
+    let view = state.build_local_view().await;
+    emit_local_state(&app, &view);
+    Ok(view)
+}
+
+pub(crate) fn redact_json_value(val: &Value) -> Value {
+    match val {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                let lower = k.to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "password"
+                        | "uuid"
+                        | "private_key"
+                        | "public_key"
+                        | "pre_shared_key"
+                        | "short_id"
+                        | "secret"
+                        | "sub_token"
+                        | "bot_token"
+                        | "webhook_url"
+                        | "totp_secret"
+                        | "api_token"
+                        | "csrf_token"
+                        | "cookie"
+                ) {
+                    out.insert(k.clone(), Value::String("<redacted>".to_string()));
+                } else if lower == "sub_url" || lower == "default_sub_url" {
+                    let redacted_url = v
+                        .as_str()
+                        .map(|raw| match Url::parse(raw.trim()) {
+                            Ok(u) => {
+                                let host = u.host_str().unwrap_or("<redacted>");
+                                if let Some(port) = u.port() {
+                                    format!("{}://{host}:{port}/<redacted>", u.scheme())
+                                } else {
+                                    format!("{}://{host}/<redacted>", u.scheme())
+                                }
+                            }
+                            Err(_) if raw.trim().is_empty() => String::new(),
+                            Err(_) => "<redacted>".to_string(),
+                        })
+                        .unwrap_or_default();
+                    out.insert(k.clone(), Value::String(redacted_url));
+                } else {
+                    out.insert(k.clone(), redact_json_value(v));
+                }
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(redact_json_value).collect()),
+        Value::String(s) => Value::String(crate::config::redact_line(s)),
+        _ => val.clone(),
+    }
+}
+
+fn reveal_diagnostic_file(path: &Path) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open")
+            .arg("-R")
+            .arg(path)
+            .spawn();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer.exe")
+            .arg(format!("/select,{}", path.display()))
+            .spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(parent) = path.parent() {
+            let _ = std::process::Command::new("xdg-open").arg(parent).spawn();
+        }
+    }
+}
+
+pub async fn reset_region_to_auto_candidate(state: &AppState, region_tag: &str) {
+    let clean_tag = region_tag.trim();
+    if clean_tag.is_empty() {
+        return;
+    }
+    state
+        .ui
+        .lock()
+        .await
+        .pending_region_candidates
+        .remove(clean_tag);
+    if state.core.status().await.running {
+        let snap = state.supervisor.clash_fetch_proxy_snapshot().await;
+        let hop_group = format!("{clean_tag}-hop");
+        for group in [hop_group.as_str(), clean_tag] {
+            if let Some(members) = snap.group_members.get(group) {
+                let auto_cand = format!("{group}-auto");
+                if members.iter().any(|m| m == &auto_cand) {
+                    let _ = state
+                        .supervisor
+                        .select_region_candidate(group, &auto_cand)
+                        .await;
+                    return;
+                }
+            }
+        }
+    }
+    state
+        .ui
+        .lock()
+        .await
+        .pending_region_candidates
+        .insert(clean_tag.to_string(), Some(format!("{clean_tag}-auto")));
+}
+
+#[tauri::command]
+pub async fn local_export_diagnostics(
+    state: State<'_, Arc<AppState>>,
+    reveal: Option<bool>,
+) -> Result<Value, String> {
+    export_local_diagnostics(&state, reveal.unwrap_or(true)).await
+}
+
+pub async fn export_local_diagnostics(state: &AppState, reveal: bool) -> Result<Value, String> {
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let core_status = state.core.status().await;
+    let helper_raw = state.core.query_helper_status_raw().await;
+    let tun_caps = state.core.query_tun_capabilities().await;
+    let helper_outdated = if tun_caps.helper_installed {
+        state.is_helper_outdated().await
+    } else {
+        false
+    };
+    let ui_snapshot = state.ui.lock().await.clone();
+    let local_view = state.build_local_view().await;
+    let clash_mode = if core_status.running {
+        state.supervisor.clash_fetch_routing_mode().await
+    } else {
+        None
+    };
+    let clash_snap = if core_status.running {
+        state.supervisor.clash_fetch_proxy_snapshot().await
+    } else {
+        Default::default()
+    };
+    let conns_json = if core_status.running {
+        state.supervisor.fetch_connections_summary().await
+    } else {
+        Value::Null
+    };
+    let status_json = state.supervisor.fetch_status().await.ok();
+
+    let mut lines: Vec<String> = Vec::with_capacity(256);
+    lines.push("RelayBox Desktop Diagnostic Bundle (Redacted)".to_string());
+    lines.push(format!("generated_unix_ts: {now_unix}"));
+    lines.push(String::new());
+
+    // [1/6] Environment & Core Runtime
+    lines.push("=== [1/6] ENVIRONMENT & CORE RUNTIME ===".to_string());
+    lines.push(format!("app_version: {}", env!("CARGO_PKG_VERSION")));
+    lines.push(format!(
+        "os: {} arch: {}",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    ));
+    lines.push(format!(
+        "core_running: {} mode: {} pid: {:?}",
+        core_status.running, core_status.mode, core_status.pid
+    ));
+    lines.push(format!(
+        "sysproxy_active: {} ui_sysproxy: {} tun_enabled: {} log_level: {}",
+        state.sysproxy.is_active(),
+        ui_snapshot.system_proxy_enabled,
+        local_view.tun_enabled,
+        local_view.log_level
+    ));
+    lines.push(format!(
+        "tun_capable: {} helper_installed: {} helper_outdated: {} reason: {}",
+        tun_caps.capable,
+        tun_caps.helper_installed,
+        helper_outdated,
+        crate::config::redact_line(&tun_caps.reason)
+    ));
+    lines.push(format!(
+        "ui_routing_mode: {} ui_active_region: {} last_error: {}",
+        ui_snapshot.routing_mode,
+        ui_snapshot.active_region,
+        crate::config::redact_line(&local_view.last_error)
+    ));
+    lines.push(String::new());
+
+    // [2/6] UI vs Clash Kernel Outbound Topology
+    lines.push("=== [2/6] UI VS CLASH KERNEL OUTBOUND TOPOLOGY ===".to_string());
+    lines.push(format!(
+        "clash_live_mode: {}",
+        clash_mode.as_deref().unwrap_or("unavailable")
+    ));
+    lines.push(format!(
+        "ui_resolved_region: {} active_node: {} ({}) {}",
+        local_view.resolved_region,
+        local_view.active_node_name,
+        local_view.active_node_protocol,
+        local_view.active_node_server
+    ));
+    if let Some(desktop_now) = clash_snap.active_now.get("desktop-out") {
+        lines.push(format!("kernel_desktop_out_selected: {desktop_now}"));
+    }
+    let mut group_keys: Vec<&String> = clash_snap.active_now.keys().collect();
+    group_keys.sort();
+    for key in group_keys {
+        let now_val = clash_snap
+            .active_now
+            .get(key)
+            .map(String::as_str)
+            .unwrap_or("");
+        let members = clash_snap
+            .group_members
+            .get(key)
+            .map(|v| v.join(", "))
+            .unwrap_or_default();
+        lines.push(format!("  group[{key}] now={now_val} members=[{members}]"));
+    }
+    let mut delay_keys: Vec<&String> = clash_snap.delays.keys().collect();
+    delay_keys.sort();
+    if !delay_keys.is_empty() {
+        let delay_pairs: Vec<String> = delay_keys
+            .into_iter()
+            .take(64)
+            .map(|k| format!("{k}={}ms", clash_snap.delays.get(k).copied().unwrap_or(0)))
+            .collect();
+        lines.push(format!("delays: {}", delay_pairs.join(", ")));
+    }
+    lines.push(String::new());
+
+    // [3/6] Active Connections Snapshot
+    lines.push("=== [3/6] ACTIVE CONNECTIONS SNAPSHOT (UP TO 50) ===".to_string());
+    if let Some(arr) = conns_json.get("connections").and_then(Value::as_array) {
+        if arr.is_empty() {
+            lines.push("(none)".to_string());
+        } else {
+            for row in arr.iter().take(50) {
+                let net = row.get("network").and_then(Value::as_str).unwrap_or("?");
+                let host = row
+                    .get("host")
+                    .and_then(Value::as_str)
+                    .map(crate::config::redact_line)
+                    .unwrap_or_default();
+                let rule = row.get("rule").and_then(Value::as_str).unwrap_or("");
+                let chains = row
+                    .get("chains")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(" -> ")
+                    })
+                    .unwrap_or_default();
+                lines.push(format!(
+                    "  [{net}] host={host} rule={rule} chains=[{chains}]"
+                ));
+            }
+        }
+    } else {
+        lines.push("(unavailable)".to_string());
+    }
+    lines.push(String::new());
+
+    // [4/6] Geo Assets & Admin Status
+    lines.push("=== [4/6] GEO ASSETS & ADMIN STATUS ===".to_string());
+    if let Some(st) = status_json {
+        let pretty = serde_json::to_string_pretty(&redact_json_value(&st)).unwrap_or_default();
+        lines.push(pretty);
+    } else {
+        lines.push("(admin status unavailable)".to_string());
+    }
+    let geo_dir = state.paths.data_dir.join("cache").join("geo");
+    if let Ok(entries) = std::fs::read_dir(&geo_dir) {
+        let mut srs_lines: Vec<String> = Vec::new();
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("srs") {
+                let meta = p.metadata().ok();
+                let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("?");
+                srs_lines.push(format!("  - {name} size={size}"));
+            }
+        }
+        srs_lines.sort();
+        lines.push(format!("local_geo_assets ({}):", srs_lines.len()));
+        lines.extend(srs_lines);
+    } else {
+        lines.push("local_geo_assets: unavailable".to_string());
+    }
+    lines.push(String::new());
+
+    // [5/6] Redacted Settings & Effective sing-box Config
+    lines.push("=== [5/6] REDACTED SETTINGS & EFFECTIVE SING-BOX CONFIG ===".to_string());
+    for (label, path) in [
+        ("settings.json", state.paths.data_dir.join("settings.json")),
+        ("config.json", state.paths.data_dir.join("config.json")),
+    ] {
+        lines.push(format!("--- {label} (redacted) ---"));
+        match std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        {
+            Some(val) => {
+                lines.push(
+                    serde_json::to_string_pretty(&redact_json_value(&val)).unwrap_or_default(),
+                );
+            }
+            None => lines.push("(unavailable)".to_string()),
+        }
+    }
+    lines.push(String::new());
+
+    // [6/6] Privileged Helper & Core Persistent Logs
+    lines.push("=== [6/6] PRIVILEGED HELPER & CORE PERSISTENT LOGS ===".to_string());
+    if let Some(h) = helper_raw {
+        lines.push(format!(
+            "helper_status: mode={:?} running={} pid={:?} last_error={:?}",
+            h.mode, h.running, h.pid, h.last_error
+        ));
+        if !h.recent_logs.is_empty() {
+            lines.push("--- helper recent stderr ---".to_string());
+            for l in &h.recent_logs {
+                lines.push(crate::config::redact_line(l));
+            }
+        }
+    } else {
+        lines.push("helper_status: unavailable".to_string());
+    }
+    lines.push(String::new());
+    lines.push("--- persisted relay.log(.1) ---".to_string());
+    let persisted = state.core.read_persisted_relay_logs(512 * 1024);
+    lines.push(if persisted.is_empty() {
+        "(empty)".to_string()
+    } else {
+        persisted
+    });
+    lines.push(String::new());
+    lines.push("--- in-memory core log ring ---".to_string());
+    let mem_logs = state.core.get_logs(1000);
+    if mem_logs.is_empty() {
+        lines.push("(empty)".to_string());
+    } else {
+        lines.extend(mem_logs);
+    }
+
+    let report = lines.join("\n") + "\n";
+    let export_dir = directories::UserDirs::new()
+        .and_then(|u| u.download_dir().map(Path::to_path_buf))
+        .filter(|d| d.is_dir())
+        .unwrap_or_else(|| state.paths.data_dir.join("diagnostics"));
+    std::fs::create_dir_all(&export_dir)
+        .map_err(|e| format!("failed to create export directory: {e}"))?;
+    let filename = format!("relaybox-desktop-diagnostics-{now_unix}.log");
+    let out_path = export_dir.join(&filename);
+    {
+        use std::io::Write;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create(true).write(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut fh = opts
+            .open(&out_path)
+            .map_err(|e| format!("failed to create diagnostics file: {e}"))?;
+        fh.write_all(report.as_bytes())
+            .map_err(|e| format!("failed to write diagnostics file: {e}"))?;
+    }
+    if reveal {
+        reveal_diagnostic_file(&out_path);
+    }
+    Ok(json!({
+        "path": out_path.to_string_lossy(),
+        "filename": filename,
+        "bytes": report.len()
+    }))
 }
 
 pub async fn open_console_window(
@@ -2219,7 +2807,43 @@ pub async fn node_import_sub_to_local(
 ) -> Result<Value, String> {
     let node = state.find_node(&node_id).await?;
     let sub_url = state.remote.fetch_subscription_url(&node).await?;
-    let view = run_quick_connect(&state, &sub_url).await?;
+    let clean_url = validate_sub_url(&sub_url).map_err(|e| e.to_string())?;
+    let view = if state.supervisor.is_setup_mode() {
+        run_quick_connect(&state, &clean_url).await?
+    } else {
+        state.supervisor.ensure_ready().await?;
+        let was_running = state.core.status().await.running;
+        let existing = state.supervisor.list_local_subscriptions();
+        if existing.iter().any(|item| item.sub_url.trim() == clean_url) {
+            state.supervisor.sync_subscriptions(false).await?;
+        } else {
+            let clean_remark: String = node
+                .name
+                .trim()
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(64)
+                .collect();
+            let remark = if clean_remark.is_empty() {
+                "Remote".to_string()
+            } else {
+                clean_remark
+            };
+            state
+                .supervisor
+                .add_local_subscription(&remark, &clean_url, "", true)
+                .await?;
+        }
+        if was_running {
+            if let Err((_code, msg)) = state.core.restart_singbox().await {
+                state.ui.lock().await.last_error = msg.clone();
+                return Err(msg);
+            }
+            state.ui.lock().await.last_error.clear();
+            state.apply_saved_clash_state().await;
+        }
+        state.build_local_view().await
+    };
     emit_local_state(&app, &view);
     Ok(json!({ "ok": true }))
 }
@@ -2349,5 +2973,31 @@ mod tests {
         assert_eq!(out[1].delay_ms, Some(491));
         assert_eq!(out[2].delay_ms, Some(310));
         assert_eq!(out[3].delay_ms, None);
+    }
+
+    #[test]
+    fn redact_json_value_masks_secrets_and_sub_url_tokens() {
+        let input = json!({
+            "password": "secret-password",
+            "nested": {
+                "uuid": "11111111-2222-3333-4444-555555555555",
+                "private_key": "priv-key",
+                "short_id": "abcd1234",
+                "sub_url": "https://sub.example.com:8443/sub/topsecret?token=xyz"
+            },
+            "note": "GET /sub/abc123?token=999"
+        });
+        let redacted = redact_json_value(&input);
+        assert_eq!(redacted["password"], "<redacted>");
+        assert_eq!(redacted["nested"]["uuid"], "<redacted>");
+        assert_eq!(redacted["nested"]["private_key"], "<redacted>");
+        assert_eq!(redacted["nested"]["short_id"], "<redacted>");
+        assert_eq!(
+            redacted["nested"]["sub_url"],
+            "https://sub.example.com:8443/<redacted>"
+        );
+        let note = redacted["note"].as_str().unwrap_or("");
+        assert!(!note.contains("abc123"));
+        assert!(!note.contains("999"));
     }
 }

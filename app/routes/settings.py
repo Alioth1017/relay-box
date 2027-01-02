@@ -37,9 +37,14 @@ from app.config_history import (
     record_settings_snapshot,
 )
 from app.fetcher import fetch_text, load_region_cache, save_region_cache
+from app.geo_assets import (
+    get_geo_assets_status,
+    refresh_geo_assets_if_stale,
+    seed_bundled_geo_assets,
+)
 from app.health_guard import load_failover_state
 from app.parsers import parse_subscription
-from app.rulesets import BUILTIN_RULE_SETS
+from app.rulesets import ALLOWED_RULE_SET_SOURCES, BUILTIN_RULE_SETS
 from app.settings import (
     DEFAULT_EXCLUDE_REGEX,
     DEFAULT_PROTOCOLS,
@@ -309,6 +314,7 @@ class SettingsRoutesMixin(_RouteMixinBase):
 
     def _handle_get_settings(self) -> None:
         settings_path = self.state.data_dir / "settings.json"
+        geo_dir = self.state.data_dir / "cache" / "geo"
         if not settings_path.is_file():
             tpl = default_settings_template()
             if self._req_lang() == "en":
@@ -319,6 +325,11 @@ class SettingsRoutesMixin(_RouteMixinBase):
                     "is_default": True,
                     "settings": tpl,
                     "builtin_rule_sets": list(BUILTIN_RULE_SETS),
+                    "rule_set_sources": list(ALLOWED_RULE_SET_SOURCES),
+                    "geo_status": get_geo_assets_status(
+                        geo_dir,
+                        default_source=str(tpl.get("rule_set_source") or "sagernet"),
+                    ),
                 },
                 compress=False,
             )
@@ -330,8 +341,49 @@ class SettingsRoutesMixin(_RouteMixinBase):
                 "is_default": False,
                 "settings": settings,
                 "builtin_rule_sets": list(BUILTIN_RULE_SETS),
+                "rule_set_sources": list(ALLOWED_RULE_SET_SOURCES),
+                "geo_status": get_geo_assets_status(
+                    geo_dir,
+                    default_source=str(settings.get("rule_set_source") or "sagernet"),
+                ),
             },
             compress=False,
+        )
+
+    def _handle_geo_refresh(self) -> None:
+        content_len = int(self.headers.get("Content-Length") or 0)
+        body = self._read_json_body() if content_len > 0 else {}
+        settings_path = self.state.data_dir / "settings.json"
+        settings = load_settings(settings_path) if settings_path.is_file() else default_settings_template()
+        raw_source = body.get("source") if isinstance(body, dict) else ""
+        source = str(raw_source or settings.get("rule_set_source") or "sagernet").strip().lower()
+        if source not in ALLOWED_RULE_SET_SOURCES:
+            raise ValueError(f"rule_set_source must be one of {ALLOWED_RULE_SET_SOURCES}, got {source!r}")
+
+        geo_dir = self.state.data_dir / "cache" / "geo"
+        seed_bundled_geo_assets(geo_dir)
+        proxy_url = str(settings.get("fetch_proxy") or "").strip()
+        if not proxy_url and not settings.get("lan_auth_enabled", True):
+            proxy_url = f"http://127.0.0.1:{int(settings['lan_auto_port'])}"
+        results = refresh_geo_assets_if_stale(
+            geo_dir,
+            source=source,
+            proxy_url=proxy_url,
+            force=True,
+            timeout=15,
+        )
+        updated_count = sum(1 for v in results.values() if v)
+        total_count = len(results)
+        reloaded = self._srv()._signal_supervisor("reload_singbox") if updated_count > 0 else False
+        self._send_json(
+            200,
+            {
+                "ok": updated_count == total_count,
+                "updated_count": updated_count,
+                "total_count": total_count,
+                "reloaded": reloaded,
+                "geo_status": get_geo_assets_status(geo_dir, default_source=source),
+            },
         )
 
     def _handle_put_settings(self) -> None:

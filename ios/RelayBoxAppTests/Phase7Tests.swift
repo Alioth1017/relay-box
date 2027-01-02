@@ -29,7 +29,7 @@ struct Phase7Tests {
         )
         let appleCN = CustomRuleSet(
             name: "Apple CN",
-            url: "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-apple-cn.srs",
+            url: "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-apple@cn.srs",
             policy: .direct,
             enabled: true
         )
@@ -71,6 +71,37 @@ struct Phase7Tests {
             (rule["rule_set"] as? [String])?.contains(appleCN.tag) == true && rule["server"] as? String == "dns-direct"
         }
         #expect(hasDirectCustomDNS)
+
+        var error: NSError?
+        #expect(LibboxCheckConfig(json, &error), "LibboxCheckConfig failed: \(error?.localizedDescription ?? "unknown")")
+    }
+
+    @Test func legacyBrokenSagerNetAppleCNURLIsNormalizedDuringBuild() throws {
+        let legacyAppleCN = CustomRuleSet(
+            name: "Apple CN",
+            url: "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-apple-cn.srs",
+            policy: .direct,
+            enabled: true
+        )
+
+        let json = try SingBoxConfigBuilder.buildJSON(input: SingBoxCompileInput(
+            selectedServer: makeSSServer(),
+            runningMode: .config,
+            rules: [],
+            customRuleSets: [legacyAppleCN],
+            udpForwarding: true,
+            ipv6Support: false
+        ))
+
+        let root = try #require(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        let route = try #require(root["route"] as? [String: Any])
+        let ruleSets = try #require(route["rule_set"] as? [[String: Any]])
+        let compiled = try #require(ruleSets.first { $0["tag"] as? String == legacyAppleCN.tag })
+        #expect(
+            compiled["url"] as? String
+                == "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-apple@cn.srs"
+        )
+        #expect(!json.contains("geosite-apple-cn.srs"))
 
         var error: NSError?
         #expect(LibboxCheckConfig(json, &error), "LibboxCheckConfig failed: \(error?.localizedDescription ?? "unknown")")

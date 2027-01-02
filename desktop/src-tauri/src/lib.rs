@@ -91,9 +91,9 @@ pub fn run() {
             initial_ui.routing_mode = last_routing_mode;
             initial_ui.active_region = last_active_region;
             let staged_helper_bin = commands::locate_staged_helper_bin(app.handle());
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             let staged_singbox_bin = commands::locate_staged_singbox_bin(app.handle());
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             let staged_singbox_bin = None;
             let state = Arc::new(AppState {
                 paths: paths.clone(),
@@ -163,6 +163,30 @@ pub fn run() {
                 let _ = app_boot.emit("state-changed", &view);
             });
 
+            // Handle Unix SIGTERM / SIGINT cleanly so OS system proxy & helper TUN are restored.
+            #[cfg(unix)]
+            {
+                let state_sig = Arc::clone(&state);
+                let app_sig = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    use tokio::signal::unix::{signal, SignalKind};
+                    let mut sigterm = signal(SignalKind::terminate()).ok();
+                    tokio::select! {
+                        _ = tokio::signal::ctrl_c() => {}
+                        _ = async {
+                            if let Some(ref mut s) = sigterm {
+                                s.recv().await;
+                            } else {
+                                std::future::pending::<()>().await;
+                            }
+                        } => {}
+                    }
+                    state_sig.set_quitting(true);
+                    state_sig.graceful_shutdown().await;
+                    app_sig.exit(0);
+                });
+            }
+
             // Low-frequency background tray sync while main window is hidden in tray.
             let state_bg = Arc::clone(&state);
             let app_bg = app.handle().clone();
@@ -196,9 +220,21 @@ pub fn run() {
                         .try_state::<Arc<AppState>>()
                         .is_some_and(|st| st.is_quitting());
                     if !quitting {
-                        api.prevent_close();
-                        let _ = window.hide();
-                        tray::hide_to_tray_if_no_visible_windows(window.app_handle());
+                        let has_tray = window.app_handle().tray_by_id(tray::MAIN_TRAY_ID).is_some();
+                        if has_tray {
+                            api.prevent_close();
+                            let _ = window.hide();
+                            tray::hide_to_tray_if_no_visible_windows(window.app_handle());
+                        } else if let Some(st) = window.app_handle().try_state::<Arc<AppState>>() {
+                            api.prevent_close();
+                            let st_exit = Arc::clone(&st);
+                            let app_exit = window.app_handle().clone();
+                            st_exit.set_quitting(true);
+                            tauri::async_runtime::spawn(async move {
+                                st_exit.graceful_shutdown().await;
+                                app_exit.exit(0);
+                            });
+                        }
                     }
                 }
             } else if matches!(event, WindowEvent::Destroyed) {
@@ -227,6 +263,8 @@ pub fn run() {
             commands::helper_install,
             commands::helper_uninstall,
             commands::local_get_logs,
+            commands::local_set_log_level,
+            commands::local_export_diagnostics,
             commands::open_full_console,
             commands::node_probe_cert,
             commands::node_add,

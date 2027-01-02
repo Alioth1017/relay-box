@@ -126,6 +126,7 @@
           <div class="stage-actions">
             <button type="button" id="btn-local-sync" class="btn btn-ghost btn-sm" data-i18n="local.sync_sub">Sync Sub</button>
             <button type="button" id="btn-local-edit-sub" class="btn btn-ghost btn-sm" data-i18n="local.manage_subs">Subscriptions</button>
+            <button type="button" id="btn-local-mobile-qr" class="btn btn-ghost btn-sm" data-i18n="local.mobile_sync_qr">Mobile QR</button>
             <button type="button" id="btn-local-console" class="btn btn-secondary btn-sm">
               <svg class="btn-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M6.5 3.5H3.5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-3"/>
@@ -274,16 +275,32 @@
               <span class="pill pill-xs tabular" id="logs-count-pill">0 lines</span>
             </button>
             <div class="logs-actions" id="logs-actions" hidden>
+              <select id="logs-level-select" class="select-xs" aria-label="Core Log Level">
+                <option value="warn">WARN</option>
+                <option value="info" selected>INFO</option>
+                <option value="debug">DEBUG</option>
+              </select>
               <label class="checkbox-inline">
                 <input type="checkbox" id="logs-autoscroll" checked>
                 <span data-i18n="local.logs_autoscroll">Auto-scroll</span>
               </label>
+              <button type="button" id="btn-logs-export" class="btn btn-secondary btn-sm" data-i18n="local.logs_export">Export Diagnostics</button>
               <button type="button" id="btn-logs-copy" class="btn btn-ghost btn-sm" data-i18n="local.logs_copy">Copy</button>
               <button type="button" id="btn-logs-refresh" class="btn btn-ghost btn-sm" data-i18n="local.logs_refresh">Refresh</button>
               <button type="button" id="btn-logs-clear" class="btn btn-ghost btn-sm" data-i18n="local.logs_clear">Clear</button>
             </div>
           </div>
           <div id="logs-panel" class="logs-panel" hidden>
+            <div class="logs-filter-bar">
+              <div class="logs-filter-pills" role="group" aria-label="Log level filter">
+                <button type="button" class="log-filter-pill active" data-log-filter="all" aria-pressed="true" data-i18n="local.logs_filter_all">All</button>
+                <button type="button" class="log-filter-pill" data-log-filter="error" aria-pressed="false">ERROR</button>
+                <button type="button" class="log-filter-pill" data-log-filter="warn" aria-pressed="false">WARN</button>
+                <button type="button" class="log-filter-pill" data-log-filter="info" aria-pressed="false">INFO</button>
+                <button type="button" class="log-filter-pill" data-log-filter="debug" aria-pressed="false">DEBUG</button>
+              </div>
+              <input type="search" id="logs-search-input" class="input logs-search-input" autocomplete="off" spellcheck="false" data-i18n-placeholder="local.logs_search_placeholder" placeholder="Filter logs…">
+            </div>
             <div id="logs-output" class="logs-output mono" role="log" aria-live="off"></div>
             <div id="logs-empty" class="logs-empty" data-i18n="local.logs_empty">No log lines yet. Click Refresh or wait for local core activity.</div>
           </div>
@@ -311,6 +328,7 @@
           <button type="button" id="btn-remote-sync" class="btn btn-secondary" data-i18n="remote.sync_now">Sync Now</button>
           <button type="button" id="btn-remote-doctor" class="btn btn-secondary" data-i18n="remote.run_doctor">Run Doctor</button>
           <button type="button" id="btn-remote-import" class="btn btn-secondary" data-i18n="remote.import_local">Import to Local</button>
+          <button type="button" id="btn-remote-mobile-qr" class="btn btn-secondary" data-i18n="remote.mobile_pair_qr">Mobile QR</button>
           <button type="button" id="btn-remote-console" class="btn btn-primary" data-i18n="remote.open_console">Open Console</button>
         </div>
 
@@ -536,6 +554,25 @@
           <button type="submit" id="btn-submit-edit-sub" class="btn btn-primary" data-i18n="dialog.sub_add_btn">Add &amp; Sync</button>
         </div>
       </form>
+    </div>
+  </dialog>
+
+  <!-- Mobile Sync / Pair QR Dialog -->
+  <dialog id="mobile-qr-dialog" class="modal modal-sm" closedby="any" aria-labelledby="mobile-qr-title">
+    <div class="modal-body">
+      <div class="modal-head">
+        <div>
+          <h2 id="mobile-qr-title" data-i18n="dialog.mobile_qr_title">Scan with RelayBox iOS</h2>
+          <p id="mobile-qr-desc" class="muted"></p>
+        </div>
+        <button type="button" id="btn-close-mobile-qr-dialog" class="icon-btn" aria-label="Close">×</button>
+      </div>
+      <div id="mobile-qr-container" class="mobile-qr-box" aria-label="QR Code"></div>
+      <div class="code-box mono mobile-qr-link" id="mobile-qr-uri"></div>
+      <div class="modal-actions">
+        <button type="button" id="btn-copy-mobile-qr-uri" class="btn btn-secondary" data-i18n="dialog.copy_link">Copy Link</button>
+        <button type="button" id="btn-done-mobile-qr" class="btn btn-primary" data-i18n="dialog.close">Close</button>
+      </div>
     </div>
   </dialog>
 

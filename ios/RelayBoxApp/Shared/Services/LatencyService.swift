@@ -23,6 +23,7 @@ public final class LatencyService: @unchecked Sendable {
     private var activeConnections: [UUID: NWConnection] = [:]
     private var pendingServers: [ProxyServer] = []
     private var batchMaxConcurrent: Int = 16
+    private var batchCompletionFlags: [UInt64: Bool] = [:]
     private var timerEnabled = false
     private var timerInterval = 0
     private var timerTickHandler: (@Sendable () -> Void)?
@@ -58,7 +59,8 @@ public final class LatencyService: @unchecked Sendable {
         for servers: [ProxyServer],
         maxConcurrent: Int = 16,
         timeout: TimeInterval = 3.0,
-        onResult: @escaping @Sendable (UUID, Int) -> Void
+        onResult: @escaping @Sendable (UUID, Int) -> Void,
+        onComplete: (@Sendable () -> Void)? = nil
     ) {
         var seenIDs = Set<UUID>()
         let uniqueServers = servers.filter { seenIDs.insert($0.id).inserted }
@@ -81,6 +83,7 @@ public final class LatencyService: @unchecked Sendable {
             self.activeConnections.removeAll()
             self.pendingServers = uniqueServers
             self.batchMaxConcurrent = limit
+            self.batchCompletionFlags.removeAll()
             self.stateLock.unlock()
 
             for connection in connectionsToCancel {
@@ -88,12 +91,20 @@ public final class LatencyService: @unchecked Sendable {
                 connection.cancel()
             }
 
-            guard !uniqueServers.isEmpty else { return }
+            guard !uniqueServers.isEmpty else {
+                if let onComplete {
+                    DispatchQueue.main.async {
+                        onComplete()
+                    }
+                }
+                return
+            }
 
             self.pumpBatch(
                 generation: generation,
                 timeout: timeout,
-                onResult: onResult
+                onResult: onResult,
+                onComplete: onComplete
             )
         }
     }
@@ -101,17 +112,32 @@ public final class LatencyService: @unchecked Sendable {
     private func pumpBatch(
         generation: UInt64,
         timeout: TimeInterval,
-        onResult: @escaping @Sendable (UUID, Int) -> Void
+        onResult: @escaping @Sendable (UUID, Int) -> Void,
+        onComplete: (@Sendable () -> Void)?
     ) {
         while true {
             let server: ProxyServer?
+            var shouldNotifyComplete = false
 
             stateLock.lock()
             guard !isCancelled,
                   batchGeneration == generation,
                   activeConnections.count < batchMaxConcurrent,
                   !pendingServers.isEmpty else {
+                if !isCancelled,
+                   batchGeneration == generation,
+                   pendingServers.isEmpty,
+                   activeConnections.isEmpty,
+                   batchCompletionFlags[generation] != true {
+                    batchCompletionFlags[generation] = true
+                    shouldNotifyComplete = true
+                }
                 stateLock.unlock()
+                if shouldNotifyComplete, let onComplete {
+                    DispatchQueue.main.async {
+                        onComplete()
+                    }
+                }
                 return
             }
             server = pendingServers.removeFirst()
@@ -127,10 +153,17 @@ public final class LatencyService: @unchecked Sendable {
                     guard let strongSelf = self else { return }
 
                     let shouldDeliver: Bool
+                    var didFinishBatch = false
                     strongSelf.stateLock.lock()
                     if !strongSelf.isCancelled && strongSelf.batchGeneration == generation {
                         strongSelf.activeConnections.removeValue(forKey: serverID)
                         shouldDeliver = true
+                        if strongSelf.pendingServers.isEmpty,
+                           strongSelf.activeConnections.isEmpty,
+                           strongSelf.batchCompletionFlags[generation] != true {
+                            strongSelf.batchCompletionFlags[generation] = true
+                            didFinishBatch = true
+                        }
                     } else {
                         shouldDeliver = false
                     }
@@ -141,13 +174,17 @@ public final class LatencyService: @unchecked Sendable {
                     DispatchQueue.main.async {
                         guard strongSelf.isCurrentGeneration(generation) else { return }
                         onResult(serverID, result)
+                        if didFinishBatch, let onComplete {
+                            onComplete()
+                        }
                     }
 
                     strongSelf.schedulerQueue.async {
                         strongSelf.pumpBatch(
                             generation: generation,
                             timeout: timeout,
-                            onResult: onResult
+                            onResult: onResult,
+                            onComplete: onComplete
                         )
                     }
                 }
@@ -188,6 +225,8 @@ public final class LatencyService: @unchecked Sendable {
 
         let host = NWEndpoint.Host(server.host)
         let params = NWParameters.tcp
+        // Avoid probing through local utun/gVisor FakeIP handshakes (~1ms false positives) while VPN is active.
+        params.prohibitedInterfaceTypes = [.other]
 
         let connection = NWConnection(host: host, port: port, using: params)
         let start = DispatchTime.now()
@@ -241,6 +280,7 @@ public final class LatencyService: @unchecked Sendable {
         connectionsToCancel = Array(activeConnections.values)
         activeConnections.removeAll()
         pendingServers.removeAll()
+        batchCompletionFlags.removeAll()
         stateLock.unlock()
 
         for connection in connectionsToCancel {
@@ -255,6 +295,7 @@ public final class LatencyService: @unchecked Sendable {
         let connectionsToCancel = Array(activeConnections.values)
         activeConnections.removeAll()
         pendingServers.removeAll()
+        batchCompletionFlags.removeAll()
         stateLock.unlock()
 
         for connection in connectionsToCancel {

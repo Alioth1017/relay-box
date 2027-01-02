@@ -2,14 +2,14 @@ import Foundation
 import UniformTypeIdentifiers
 import UIKit
 
-/// Modern SwiftUI alert payload used across Home and Proxies.
+/// Modern SwiftUI alert payload used across ContentView, Home, and Proxies.
 struct AppAlertMessage: Identifiable, Equatable, Sendable {
     let id = UUID()
     let title: String
     let message: String
 }
 
-/// Shared import flow used by Home and Proxies to eliminate duplication.
+/// Shared import flow used by ContentView, Home, and Proxies to eliminate duplication.
 /// Security invariant: NEVER log clipboard contents, raw URLs, or imported node credentials.
 enum ProfileImportCoordinator {
     static let allowedImportContentTypes: [UTType] = [
@@ -39,6 +39,7 @@ enum ProfileImportCoordinator {
     static func importSubscription(
         urlString: String,
         name: String,
+        updateIntervalHours: Int? = nil,
         configManager: ConfigManager,
         onToast: @escaping @MainActor @Sendable (String, ToastView.ToastType) -> Void,
         onAlert: @escaping @MainActor @Sendable (AppAlertMessage) -> Void
@@ -68,10 +69,78 @@ enum ProfileImportCoordinator {
             }
         }
 
+        onToast(L("importing_subscription"), .info)
         if trimmedName.isEmpty {
-            configManager.addSubscription(fromURL: trimmedURL, completion: completion)
+            configManager.addSubscription(fromURL: trimmedURL, updateIntervalHours: updateIntervalHours, completion: completion)
         } else {
-            configManager.addSubscription(url: url, name: trimmedName, completion: completion)
+            configManager.addSubscription(url: url, name: trimmedName, updateIntervalHours: updateIntervalHours, completion: completion)
+        }
+    }
+
+    @MainActor
+    static func importSubscriptionBatch(
+        _ seeds: [RelayBoxSubscriptionSeed],
+        configManager: ConfigManager,
+        onToast: @escaping @MainActor @Sendable (String, ToastView.ToastType) -> Void,
+        onAlert: @escaping @MainActor @Sendable (AppAlertMessage) -> Void
+    ) {
+        var seenURLs = Set<String>()
+        let uniqueSeeds = seeds.filter { seenURLs.insert($0.url.absoluteString).inserted }
+        guard !uniqueSeeds.isEmpty else {
+            onAlert(AppAlertMessage(title: L("error"), message: L("failed_parse_config")))
+            HiddifyHaptics.notify(.error)
+            return
+        }
+        if uniqueSeeds.count == 1, let single = uniqueSeeds.first {
+            importSubscription(
+                urlString: single.url.absoluteString,
+                name: single.name ?? "",
+                configManager: configManager,
+                onToast: onToast,
+                onAlert: onAlert
+            )
+            return
+        }
+
+        onToast(L("importing_subscription"), .info)
+        Task { @MainActor in
+            var totalServers = 0
+            var succeeded = 0
+            var failedMessages: [String] = []
+            for seed in uniqueSeeds {
+                do {
+                    let result = try await configManager.upsertAndRefreshSubscription(
+                        url: seed.url,
+                        name: seed.name ?? "",
+                        suppressAutoPing: true
+                    )
+                    totalServers += result.serverCount
+                    succeeded += 1
+                } catch {
+                    failedMessages.append(error.localizedDescription)
+                }
+            }
+            if succeeded > 0 {
+                if totalServers > 0 && configManager.autoPingAfterImport {
+                    configManager.testAllLatencies()
+                }
+                if failedMessages.isEmpty {
+                    onToast(String(format: L("added_servers_format"), totalServers), .success)
+                    HiddifyHaptics.notify(.success)
+                } else {
+                    onAlert(AppAlertMessage(
+                        title: L("error"),
+                        message: "\(String(format: L("added_servers_format"), totalServers))\n\(failedMessages.joined(separator: "\n"))"
+                    ))
+                    HiddifyHaptics.notify(.warning)
+                }
+            } else {
+                onAlert(AppAlertMessage(
+                    title: L("error"),
+                    message: failedMessages.first ?? L("failed_parse_config")
+                ))
+                HiddifyHaptics.notify(.error)
+            }
         }
     }
 
@@ -82,17 +151,52 @@ enum ProfileImportCoordinator {
         onToast: @escaping @MainActor @Sendable (String, ToastView.ToastType) -> Void,
         onAlert: @escaping @MainActor @Sendable (AppAlertMessage) -> Void
     ) {
-        let lower = payload.lowercased()
-        if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
-            importSubscription(urlString: payload, name: "", configManager: configManager, onToast: onToast, onAlert: onAlert)
+        let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("relaybox://") || lower.hasPrefix("sub://") {
+            guard let url = URL(string: trimmed),
+                  let action = DeepLinkParser.parse(url) else {
+                onAlert(AppAlertMessage(title: L("error"), message: L("failed_parse_config")))
+                HiddifyHaptics.notify(.error)
+                return
+            }
+            switch action {
+            case .importServer(let server):
+                configManager.addServer(server)
+                onToast(L("added_server_success"), .success)
+                HiddifyHaptics.notify(.success)
+            case .importSubscription(let subURL):
+                importSubscription(urlString: subURL.absoluteString, name: "", configManager: configManager, onToast: onToast, onAlert: onAlert)
+            case .syncSubscriptions(let seeds):
+                importSubscriptionBatch(seeds, configManager: configManager, onToast: onToast, onAlert: onAlert)
+            case .pairRemoteNode(let pairPayload):
+                let store = RelayBoxRemoteNodeStore.shared
+                if let existing = store.node(matchingBaseURL: pairPayload.url),
+                   let existingPin = existing.pinnedSPKISHA256?.lowercased(),
+                   let incomingPin = pairPayload.spkiSHA256?.lowercased(),
+                   existingPin != incomingPin {
+                    RuntimeCoordinator.shared.pendingDeepLinkAction = .pairRemoteNode(pairPayload)
+                    return
+                }
+                let result = store.upsertByBaseURL(pairPayload)
+                if result.pinChanged {
+                    Task { await RelayBoxRemoteClient.shared.lock(nodeID: result.node.id) }
+                }
+                onToast(L("remote_node_saved"), .success)
+                HiddifyHaptics.notify(.success)
+            }
             return
         }
-        if configManager.addServer(fromURL: payload) {
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+            importSubscription(urlString: trimmed, name: "", configManager: configManager, onToast: onToast, onAlert: onAlert)
+            return
+        }
+        if configManager.addServer(fromURL: trimmed) {
             onToast(L("added_server_success"), .success)
             HiddifyHaptics.notify(.success)
             return
         }
-        let summary = configManager.importProfileContent(payload)
+        let summary = configManager.importProfileContent(trimmed)
         if summary.addedServersCount > 0 || summary.importedRulesCount > 0 {
             onToast(
                 String(

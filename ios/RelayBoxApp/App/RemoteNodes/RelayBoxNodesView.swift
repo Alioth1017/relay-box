@@ -64,7 +64,13 @@ struct RelayBoxNodesView: View {
         }
         .sheet(item: $editorNode) { node in
             RelayBoxRemoteNodeEditorSheet(existing: node) { saved, password in
+                let endpointOrPinChanged = saved.baseURL != node.baseURL
+                    || saved.pinnedSPKISHA256?.lowercased() != node.pinnedSPKISHA256?.lowercased()
                 remoteStore.upsert(saved)
+                if endpointOrPinChanged {
+                    unlockedNodeIDs.remove(saved.id)
+                    Task { await RelayBoxRemoteClient.shared.lock(nodeID: saved.id) }
+                }
                 if let password, !password.isEmpty {
                     remoteStore.savePassword(password, for: saved.id)
                 }
@@ -80,6 +86,8 @@ struct RelayBoxNodesView: View {
             ) { status, updatedPassword, remember in
                 if remember, !updatedPassword.isEmpty {
                     remoteStore.savePassword(updatedPassword, for: node.id)
+                } else if !remember {
+                    remoteStore.deletePassword(for: node.id)
                 }
                 unlockedNodeIDs.insert(node.id)
                 remoteStore.updateStatus(status, for: node.id)
@@ -109,6 +117,9 @@ struct RelayBoxNodesView: View {
         .toast(isPresented: $showToast, message: toastMessage, type: toastType)
         .task {
             await syncUnlockedFlags()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            Task { await syncUnlockedFlags() }
         }
     }
 
@@ -343,18 +354,22 @@ struct RelayBoxNodesView: View {
             let subURL = bundle.singBoxSubURL
             let subName = "\(node.name) (sing-box)"
 
-            let targetSubID: UUID?
+            let targetSubID: UUID
             if let existingID = node.linkedSubscriptionId,
                configManager.subscriptions.contains(where: { $0.id == existingID }) {
+                let oldUrl = configManager.subscriptions.first(where: { $0.id == existingID })?.url
                 configManager.updateSubscription(existingID, name: subName, url: subURL)
-                configManager.refreshSubscription(existingID)
+                if oldUrl == subURL {
+                    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                        configManager.refreshSubscription(existingID) { result in
+                            continuation.resume(with: result.map { _ in () })
+                        }
+                    }
+                }
                 targetSubID = existingID
-            } else if let byURL = configManager.subscriptions.first(where: { $0.url.absoluteString == subURL.absoluteString }) {
-                configManager.refreshSubscription(byURL.id)
-                targetSubID = byURL.id
             } else {
-                configManager.addSubscription(url: subURL, name: subName)
-                targetSubID = configManager.subscriptions.last?.id
+                let synced = try await configManager.upsertAndRefreshSubscription(url: subURL, name: subName)
+                targetSubID = synced.subscriptionID
             }
             remoteStore.markSynced(for: node.id, linkedSubscriptionId: targetSubID, portalURL: bundle.portalURL)
             presentToast(L("remote_sub_synced"), type: .success)

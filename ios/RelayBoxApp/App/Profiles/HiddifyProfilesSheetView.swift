@@ -6,62 +6,78 @@ struct HiddifyProfilesSheetView: View {
     @EnvironmentObject private var configManager: ConfigManager
     @EnvironmentObject private var themeManager: ThemeManager
 
-    var presentedAsSheet: Bool = true
-    var onAddProfile: (() -> Void)? = nil
-    var onProfileSelected: (() -> Void)? = nil
+    var onSelectSubscription: ((UUID) -> Void)? = nil
+    var onSelectLocalNodes: (() -> Void)? = nil
 
     @State private var showingAddSubscriptionSheet = false
+    @State private var pendingDeleteSubscription: ServerSubscription?
+    @State private var alertMessage: AppAlertMessage?
+    @State private var showToast = false
+    @State private var toastMessage = ""
+    @State private var toastType: ToastView.ToastType = .success
 
     var body: some View {
-        Group {
-            if presentedAsSheet {
-                NavigationStack {
-                    pageContent
+        NavigationStack {
+            pageContent
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .sheet(isPresented: $showingAddSubscriptionSheet) {
+            SubscriptionEditView(
+                mode: .add,
+                onImportedToast: { message, type in
+                    toastMessage = message
+                    toastType = type
+                    showToast = true
+                },
+                onImportedAlert: { alert in
+                    alertMessage = alert
                 }
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-            } else {
-                pageContent
+            )
+            .hiddifySheetBackground()
+        }
+        .confirmationDialog(
+            L("delete"),
+            isPresented: Binding(
+                get: { pendingDeleteSubscription != nil },
+                set: { if !$0 { pendingDeleteSubscription = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: pendingDeleteSubscription
+        ) { sub in
+            Button(L("delete"), role: .destructive) {
+                configManager.deleteSubscription(sub.id)
+                pendingDeleteSubscription = nil
+            }
+            Button(L("cancel"), role: .cancel) {
+                pendingDeleteSubscription = nil
             }
         }
-        .sheet(isPresented: $showingAddSubscriptionSheet) {
-            SubscriptionEditView(mode: .add)
-                .hiddifySheetBackground()
+        .alert(
+            alertMessage?.title ?? L("error"),
+            isPresented: Binding(
+                get: { alertMessage != nil },
+                set: { if !$0 { alertMessage = nil } }
+            ),
+            presenting: alertMessage
+        ) { _ in
+            Button(L("ok"), role: .cancel) { alertMessage = nil }
+        } message: { item in
+            Text(item.message)
         }
+        .toast(isPresented: $showToast, message: toastMessage, type: toastType)
     }
 
     private var pageContent: some View {
         HiddifyPageScaffold(
-            title: presentedAsSheet ? L("profiles") : L("subscriptions"),
-            leading: presentedAsSheet ? .close : .back,
-            hidesTabBar: !presentedAsSheet
+            title: L("subscriptions"),
+            leading: .close
         ) {
             HiddifyCircleIconButton(systemName: "plus", isPrimaryGradient: true) {
-                if presentedAsSheet, let onAddProfile {
-                    onAddProfile()
-                } else {
-                    showingAddSubscriptionSheet = true
-                }
+                showingAddSubscriptionSheet = true
             }
         } content: {
-            if presentedAsSheet {
-                // All Profiles option
-                profileTile(
-                    title: L("all_profiles"),
-                    icon: "square.stack.3d.up.fill",
-                    nodeCount: configManager.proxies.count,
-                    isSelected: configManager.activeProfileId == nil,
-                    subtitle: nil,
-                    subscription: nil
-                ) {
-                    configManager.selectProfile(nil)
-                    HiddifyHaptics.impact(.light)
-                    onProfileSelected?()
-                    dismiss()
-                }
-            }
-
-            if !presentedAsSheet && configManager.subscriptions.isEmpty {
+            if configManager.subscriptions.isEmpty {
                 HiddifyEmptyStateView(
                     icon: "link.badge.plus",
                     title: L("subscriptions"),
@@ -72,58 +88,66 @@ struct HiddifyProfilesSheetView: View {
                     showingAddSubscriptionSheet = true
                 }
             } else {
-                // Subscription profiles
                 ForEach(configManager.subscriptions) { sub in
                     let count = configManager.proxies(for: sub.id).count
                     let isSelected = configManager.activeProfileId == sub.id
                     profileTile(
-                        title: sub.name,
-                        icon: "link.circle.fill",
+                        subscription: sub,
                         nodeCount: count,
                         isSelected: isSelected,
-                        subtitle: "\(L("updated_prefix"))\(sub.lastUpdated?.formatted(date: .numeric, time: .shortened) ?? L("never"))",
-                        subscription: sub
-                    ) {
-                        configManager.selectProfile(sub.id)
-                        HiddifyHaptics.impact(.light)
-                        onProfileSelected?()
-                        if presentedAsSheet {
+                        onTap: {
+                            configManager.selectProfile(sub.id)
+                            onSelectSubscription?(sub.id)
+                            HiddifyHaptics.impact(.light)
                             dismiss()
+                        },
+                        onDeleteRequest: {
+                            pendingDeleteSubscription = sub
                         }
-                    }
+                    )
                 }
             }
 
-            if presentedAsSheet && !configManager.manualProxies.isEmpty {
-                HiddifyCard(padding: 14) {
-                    HStack(spacing: 12) {
-                        Image(systemName: "server.rack")
-                            .font(.title3)
-                            .foregroundStyle(HiddifyPalette.brandViolet)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(L("local_nodes"))
-                                .font(.subheadline.weight(.semibold))
-                            Text(String(format: L("nodes_count_format"), configManager.manualProxies.count))
-                                .font(.caption)
+            if !configManager.manualProxies.isEmpty {
+                Button {
+                    onSelectLocalNodes?()
+                    HiddifyHaptics.impact(.light)
+                    dismiss()
+                } label: {
+                    HiddifyCard(padding: 14) {
+                        HStack(spacing: 12) {
+                            Image(systemName: "server.rack")
+                                .font(.title3)
+                                .foregroundStyle(HiddifyPalette.brandViolet)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L("local_nodes"))
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Text(String(format: L("nodes_count_format"), configManager.manualProxies.count))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.secondary)
                         }
-                        Spacer()
                     }
                 }
+                .buttonStyle(.plain)
             }
         }
     }
 
     private func profileTile(
-        title: String,
-        icon: String,
+        subscription: ServerSubscription,
         nodeCount: Int,
         isSelected: Bool,
-        subtitle: String?,
-        subscription: ServerSubscription?,
-        onTap: @escaping () -> Void
+        onTap: @escaping () -> Void,
+        onDeleteRequest: @escaping () -> Void
     ) -> some View {
-        HiddifyCard(
+        let isRefreshing = configManager.refreshingSubscriptionIDs.contains(subscription.id)
+        return HiddifyCard(
             padding: 14,
             borderColor: isSelected ? HiddifyPalette.brandIndigo : nil
         ) {
@@ -135,12 +159,12 @@ struct HiddifyProfilesSheetView: View {
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                                     .fill((isSelected ? HiddifyPalette.brandIndigo : Color.secondary).opacity(0.14))
                                     .frame(width: 40, height: 40)
-                                Image(systemName: icon)
+                                Image(systemName: "link.circle.fill")
                                     .font(.system(size: 18, weight: .semibold))
                                     .foregroundStyle(isSelected ? HiddifyPalette.brandIndigo : Color.secondary)
                             }
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(title)
+                                Text(subscription.name)
                                     .font(.headline)
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
@@ -148,7 +172,7 @@ struct HiddifyProfilesSheetView: View {
                                     Text(String(format: L("nodes_count_format"), nodeCount))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
-                                    if let expireAt = subscription?.expireAt {
+                                    if let expireAt = subscription.expireAt {
                                         let days = Calendar.current.dateComponents([.day], from: Date(), to: expireAt).day ?? 0
                                         HiddifyBadge(
                                             text: days < 0 ? L("expired") : String(format: L("days_remaining_format"), days),
@@ -156,75 +180,92 @@ struct HiddifyProfilesSheetView: View {
                                         )
                                     }
                                 }
-                                if let subtitle {
-                                    Text(subtitle)
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
+                                Text("\(L("updated_prefix"))\(subscription.lastUpdated?.formatted(date: .numeric, time: .shortened) ?? L("never"))")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
                             }
                             Spacer()
                         }
                     }
                     .buttonStyle(.plain)
 
-                    if let subscription {
-                        HStack(spacing: 6) {
-                            Button {
-                                configManager.refreshSubscription(subscription.id)
-                                HiddifyHaptics.impact(.light)
-                            } label: {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.subheadline)
-                                    .foregroundStyle(HiddifyPalette.brandIndigo)
-                                    .padding(7)
-                                    .background(
-                                        Circle().fill(
-                                            HiddifyPalette.pillBackground(
-                                                HiddifyPalette.brandIndigo,
-                                                scheme: colorScheme,
-                                                trueBlack: themeManager.isTrueBlack
-                                            )
-                                        )
-                                    )
-                                    .overlay(
-                                        Circle().stroke(
-                                            HiddifyPalette.pillBorder(
-                                                HiddifyPalette.brandIndigo,
-                                                scheme: colorScheme,
-                                                trueBlack: themeManager.isTrueBlack
-                                            ),
-                                            lineWidth: 1
-                                        )
-                                    )
+                    HStack(spacing: 6) {
+                        Button {
+                            guard !isRefreshing else { return }
+                            HiddifyHaptics.impact(.light)
+                            configManager.refreshSubscription(subscription.id) { result in
+                                DispatchQueue.main.async {
+                                    switch result {
+                                    case .success(let count):
+                                        toastMessage = String(format: L("subscription_updated_nodes_format"), count)
+                                        toastType = .success
+                                        showToast = true
+                                        HiddifyHaptics.notify(.success)
+                                    case .failure(let error):
+                                        toastMessage = error.localizedDescription
+                                        toastType = .error
+                                        showToast = true
+                                        HiddifyHaptics.notify(.error)
+                                    }
+                                }
                             }
-                            .buttonStyle(.plain)
-
-                            NavigationLink(destination: SubscriptionEditView(mode: .edit(subscription))) {
-                                Image(systemName: "pencil")
-                                    .font(.subheadline)
-                                    .foregroundStyle(HiddifyPalette.unselectedLabel(colorScheme))
-                                    .padding(7)
-                                    .background(
-                                        Circle().fill(
-                                            HiddifyPalette.controlSurface(colorScheme, trueBlack: themeManager.isTrueBlack)
-                                        )
-                                    )
-                                    .overlay(
-                                        Circle().stroke(
-                                            HiddifyPalette.controlBorder(colorScheme, trueBlack: themeManager.isTrueBlack),
-                                            lineWidth: 1
-                                        )
-                                    )
+                        } label: {
+                            Group {
+                                if isRefreshing {
+                                    ProgressView()
+                                        .scaleEffect(0.7)
+                                } else {
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.subheadline)
+                                        .foregroundStyle(HiddifyPalette.brandIndigo)
+                                }
                             }
+                            .frame(width: 30, height: 30)
+                            .background(
+                                Circle().fill(
+                                    HiddifyPalette.pillBackground(
+                                        HiddifyPalette.brandIndigo,
+                                        scheme: colorScheme,
+                                        trueBlack: themeManager.isTrueBlack
+                                    )
+                                )
+                            )
+                            .overlay(
+                                Circle().stroke(
+                                    HiddifyPalette.pillBorder(
+                                        HiddifyPalette.brandIndigo,
+                                        scheme: colorScheme,
+                                        trueBlack: themeManager.isTrueBlack
+                                    ),
+                                    lineWidth: 1
+                                )
+                            )
                         }
-                    } else if isSelected {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(HiddifyPalette.brandIndigo)
-                            .font(.title3)
+                        .buttonStyle(.plain)
+                        .disabled(isRefreshing)
+                        .accessibilityLabel(L("update_now"))
+
+                        NavigationLink(destination: SubscriptionEditView(mode: .edit(subscription))) {
+                            Image(systemName: "pencil")
+                                .font(.subheadline)
+                                .foregroundStyle(HiddifyPalette.unselectedLabel(colorScheme))
+                                .padding(7)
+                                .background(
+                                    Circle().fill(
+                                        HiddifyPalette.controlSurface(colorScheme, trueBlack: themeManager.isTrueBlack)
+                                    )
+                                )
+                                .overlay(
+                                    Circle().stroke(
+                                        HiddifyPalette.controlBorder(colorScheme, trueBlack: themeManager.isTrueBlack),
+                                        lineWidth: 1
+                                    )
+                                )
+                        }
                     }
                 }
 
-                if let subscription, (subscription.webPageURL != nil || subscription.supportURL != nil) {
+                if subscription.webPageURL != nil || subscription.supportURL != nil {
                     HStack(spacing: 8) {
                         if let webURL = subscription.webPageURL {
                             Link(destination: webURL) {
@@ -286,7 +327,7 @@ struct HiddifyProfilesSheetView: View {
                     }
                 }
 
-                if let subscription, let total = subscription.totalBytes, total > 0 {
+                if let total = subscription.totalBytes, total > 0 {
                     let used = max(0, (subscription.uploadBytes ?? 0) + (subscription.downloadBytes ?? 0))
                     let progress = min(1.0, Double(used) / Double(total))
                     VStack(spacing: 4) {
@@ -307,13 +348,11 @@ struct HiddifyProfilesSheetView: View {
                 }
             }
             .contextMenu {
-                if let subscription {
-                    Button(L("update_now"), systemImage: "arrow.clockwise") {
-                        configManager.refreshSubscription(subscription.id)
-                    }
-                    Button(L("delete"), systemImage: "trash", role: .destructive) {
-                        configManager.deleteSubscription(subscription.id)
-                    }
+                Button(L("update_now"), systemImage: "arrow.clockwise") {
+                    configManager.refreshSubscription(subscription.id)
+                }
+                Button(L("delete"), systemImage: "trash", role: .destructive) {
+                    onDeleteRequest()
                 }
             }
         }
@@ -327,11 +366,13 @@ struct HiddifyAddProfileSheet: View {
     var onScanQR: () -> Void
     var onManualNode: () -> Void
     var onImportFile: () -> Void
-    var onSubscriptionSubmitted: (String, String) -> Void
+    var onSubscriptionSubmitted: (String, String, Int?) -> Void
 
     @State private var showURLForm = false
     @State private var urlInput = ""
     @State private var nameInput = ""
+    @State private var updateIntervalHours: Int = 0
+    @State private var urlValidationError: String?
 
     var body: some View {
         HiddifyPageScaffold(
@@ -355,6 +396,11 @@ struct HiddifyAddProfileSheet: View {
                         text: $urlInput,
                         monospaced: true
                     )
+                    SubscriptionIntervalPicker(hours: $updateIntervalHours)
+                }
+
+                if let urlValidationError {
+                    HiddifyAlertBanner(kind: .error, message: urlValidationError)
                 }
 
                 HiddifyPrimaryButton(
@@ -362,7 +408,13 @@ struct HiddifyAddProfileSheet: View {
                     systemImage: "arrow.down.circle.fill",
                     isDisabled: urlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ) {
-                    onSubscriptionSubmitted(urlInput, nameInput)
+                    guard let validURL = SubscriptionService.parseSafeHTTPURL(urlInput) else {
+                        urlValidationError = L("failed_parse_config")
+                        HiddifyHaptics.notify(.error)
+                        return
+                    }
+                    urlValidationError = nil
+                    onSubscriptionSubmitted(validURL.absoluteString, nameInput, updateIntervalHours > 0 ? updateIntervalHours : nil)
                 }
             } else {
                 addOptionCard(

@@ -161,5 +161,123 @@ struct LibboxIntegrationTests {
         ))
         try assertValidSingBoxJSON(json)
     }
+
+    @Test func localBundledGeoAssetsCompileAsLocalRuleSetsAndPassLibboxCheck() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rb-geo-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        // Copy real bundled .srs assets from source tree into temp dir (or fallback minimal check)
+        let sourceRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("RelayBoxApp/Resources/GeoAssets", isDirectory: true)
+        for name in GeoAssetManager.coreAssetFileNames {
+            let src = sourceRoot.appendingPathComponent(name)
+            let dst = tmpDir.appendingPathComponent(name)
+            let data = try Data(contentsOf: src)
+            #expect(GeoAssetManager.isValidSRSData(data))
+            try data.write(to: dst)
+            #expect(GeoAssetManager.isValidSRSFile(at: dst))
+        }
+
+        let json = try SingBoxConfigBuilder.buildJSON(input: SingBoxCompileInput(
+            selectedServer: makeSSServer(),
+            runningMode: .config,
+            rules: [],
+            udpForwarding: true,
+            ipv6Support: false,
+            upstreamDNS: "local",
+            options: SingBoxCompileOptions(
+                enableFakeIP: true,
+                enableBuiltinRuleSets: true,
+                ruleSetSource: .sagernet,
+                localGeoAssetsDir: tmpDir.path
+            )
+        ))
+        try assertValidSingBoxJSON(json)
+
+        let root = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        let route = try #require(root["route"] as? [String: Any])
+        let ruleSets = try #require(route["rule_set"] as? [[String: Any]])
+        #expect(ruleSets.count == 4)
+        let tags = Set(ruleSets.compactMap { $0["tag"] as? String })
+        #expect(tags.contains("geosite-geolocation-not-cn"))
+        #expect(tags.contains("geosite-cn"))
+        #expect(tags.contains("geoip-cn"))
+        #expect(tags.contains("geosite-category-ads-all"))
+        for rs in ruleSets {
+            #expect(rs["type"] as? String == "local")
+            #expect(rs["path"] as? String != nil)
+        }
+
+        // Verify lastUpdatedDate round-trip on isolated defaults
+        let suiteName = "test.geo.updated.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        #expect(GeoAssetManager.lastUpdatedDate(defaults: defaults) == nil)
+        let stamp = Date(timeIntervalSince1970: 1_767_000_000)
+        defaults.set(stamp.timeIntervalSince1970, forKey: GeoAssetManager.lastUpdatedAtDefaultsKey)
+        #expect(GeoAssetManager.lastUpdatedDate(defaults: defaults) == stamp)
+    }
+
+    @Test func metaCubeXSourceDynamicGeoIPAndMatchRejectOrderingPassLibboxCheck() throws {
+        // MetaCubeX geosite-ir falls back to SagerNet
+        #expect(
+            RuleSetSource.metacubex.geositeURL(name: "ir")
+                == "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-ir.srs"
+        )
+        #expect(
+            RuleSetSource.metacubex.geositeURL(name: "cn")
+                == "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/cn.srs"
+        )
+
+        let rules = [
+            Rule(type: .geoIP, value: "JP", policy: .proxy),
+            Rule(type: .geoIP, value: "US", policy: .direct),
+            Rule(type: .geoIP, value: "invalid!", policy: .direct),
+            Rule(type: .match, value: "", policy: .reject)
+        ]
+        let json = try SingBoxConfigBuilder.buildJSON(input: SingBoxCompileInput(
+            selectedServer: makeSSServer(),
+            runningMode: .config,
+            rules: rules,
+            udpForwarding: true,
+            ipv6Support: false,
+            upstreamDNS: "local",
+            options: SingBoxCompileOptions(
+                enableFakeIP: true,
+                enableBuiltinRuleSets: true,
+                ruleSetSource: .metacubex,
+                regionPreset: .cn
+            )
+        ))
+        try assertValidSingBoxJSON(json)
+
+        let root = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        let route = try #require(root["route"] as? [String: Any])
+        let ruleSets = try #require(route["rule_set"] as? [[String: Any]])
+        let tags = Set(ruleSets.compactMap { $0["tag"] as? String })
+        #expect(tags.contains("geoip-jp"))
+        #expect(tags.contains("geoip-us"))
+        #expect(tags.contains("geosite-cn"))
+        #expect(tags.contains("geoip-cn"))
+        #expect(!tags.contains("geoip-invalid!"))
+
+        // Non-CN (!CN) proxy rule MUST precede regional CN direct, which MUST precede final MATCH,REJECT
+        let routeRules = try #require(route["rules"] as? [[String: Any]])
+        let nonCNProxyIndex = try #require(routeRules.firstIndex {
+            ($0["rule_set"] as? [String])?.contains("geosite-geolocation-not-cn") == true && $0["outbound"] as? String == "proxy"
+        })
+        let cnDirectIndex = try #require(routeRules.firstIndex {
+            ($0["rule_set"] as? [String])?.contains("geosite-cn") == true && $0["outbound"] as? String == "direct"
+        })
+        let finalRejectIndex = try #require(routeRules.lastIndex {
+            $0["action"] as? String == "reject" && $0["rule_set"] == nil && $0["domain_suffix"] == nil
+        })
+        #expect(nonCNProxyIndex < cnDirectIndex)
+        #expect(cnDirectIndex < finalRejectIndex)
+    }
 }
 #endif

@@ -70,6 +70,7 @@ struct MonitorView: View {
     var presentedAsSheet = false
 
     @Environment(\.colorScheme) private var colorScheme
+    @EnvironmentObject private var vpnManager: VPNManager
     @EnvironmentObject private var tunnelCommandService: TunnelCommandService
     @EnvironmentObject private var configManager: ConfigManager
     @EnvironmentObject private var themeManager: ThemeManager
@@ -79,11 +80,21 @@ struct MonitorView: View {
     @State private var logSearchText = ""
     @State private var isLogPaused = false
     @State private var pausedLogsSnapshot: [TunnelLogItem] = []
+    @State private var persistedFallbackLogs: [TunnelLogItem] = []
     @State private var copiedLogs = false
+    @State private var diagnosticExportItem: DiagnosticExportFileItem?
+    @State private var exportErrorMessage: String?
 
     @State private var connectionActiveOnly = true
     @State private var connectionSearchText = ""
     @State private var selectedConnection: TunnelConnectionItem?
+    @State private var showRuleToast = false
+    @State private var ruleToastMessage = ""
+
+    struct DiagnosticExportFileItem: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
 
     enum MonitorSubTab: String, CaseIterable {
         case logs
@@ -91,15 +102,27 @@ struct MonitorView: View {
     }
 
     enum LogLevelFilter: String, CaseIterable {
-        case all = "ALL"
-        case info = "INFO"
-        case warn = "WARN"
-        case error = "ERROR"
+        case all
+        case debug
+        case info
+        case warn
+        case error
+
+        var displayLabel: String {
+            switch self {
+            case .all: return L("all")
+            case .debug: return L("log_level_debug")
+            case .info: return L("log_level_info")
+            case .warn: return L("log_level_warn")
+            case .error: return L("log_level_error")
+            }
+        }
 
         func matches(level: Int32) -> Bool {
             switch self {
             case .all: return true
-            case .info: return level >= 4
+            case .debug: return level >= 5
+            case .info: return level == 4
             case .warn: return level == 3
             case .error: return level <= 2
             }
@@ -107,7 +130,8 @@ struct MonitorView: View {
     }
 
     private var sourceLogs: [TunnelLogItem] {
-        isLogPaused ? pausedLogsSnapshot : tunnelCommandService.logs
+        if isLogPaused { return pausedLogsSnapshot }
+        return tunnelCommandService.logs.isEmpty ? persistedFallbackLogs : tunnelCommandService.logs
     }
 
     private var displayedLogs: [TunnelLogItem] {
@@ -140,8 +164,9 @@ struct MonitorView: View {
             hidesTabBar: !embedded && !presentedAsSheet,
             scrollable: false
         ) {
+            coreLogLevelMenu
             if tunnelCommandService.isConnectedToCore {
-                HiddifyBadge(text: "command.sock", tint: HiddifyPalette.connectedEmerald)
+                HiddifyBadge(text: L("core_ipc_connected"), tint: HiddifyPalette.connectedEmerald)
             }
         } content: {
             VStack(spacing: 12) {
@@ -160,8 +185,104 @@ struct MonitorView: View {
             .padding(.top, 8)
         }
         .sheet(item: $selectedConnection) { item in
-            CoreConnectionDetailSheet(item: item, proxies: configManager.proxies)
-                .hiddifySheetBackground()
+            CoreConnectionDetailSheet(
+                item: item,
+                proxies: configManager.proxies,
+                onCreateRule: { type, value, policy in
+                    applyQuickRule(type: type, value: value, policy: policy)
+                }
+            )
+            .hiddifySheetBackground()
+        }
+        .sheet(item: $diagnosticExportItem) { item in
+            DiagnosticShareSheet(url: item.url)
+                .ignoresSafeArea()
+        }
+        .onAppear {
+            loadPersistedFallbackLogs()
+        }
+        .onChange(of: tunnelCommandService.isConnectedToCore) { _, _ in
+            loadPersistedFallbackLogs()
+        }
+        .onChange(of: exportErrorMessage) { _, msg in
+            guard let msg, !msg.isEmpty else { return }
+            ruleToastMessage = msg
+            showRuleToast = true
+            exportErrorMessage = nil
+        }
+        .toast(isPresented: $showRuleToast, message: ruleToastMessage, type: .success)
+    }
+
+    private var coreLogLevelMenu: some View {
+        let current = CoreLogLevel.normalize(configManager.coreLogLevel)
+        let tint = current == CoreLogLevel.debug.rawValue ? HiddifyPalette.connectingAmber : HiddifyPalette.brandIndigo
+        return Menu {
+            ForEach(CoreLogLevel.allCases, id: \.self) { level in
+                Button {
+                    configManager.coreLogLevel = level.rawValue
+                    if level == .debug {
+                        ruleToastMessage = L("debug_log_active_hint")
+                        showRuleToast = true
+                    }
+                    HiddifyHaptics.impact(.light)
+                } label: {
+                    Label(
+                        levelDisplayName(level),
+                        systemImage: current == level.rawValue ? "checkmark" : ""
+                    )
+                }
+            }
+        } label: {
+            Text(current.uppercased())
+                .font(.caption2.weight(.bold).monospaced())
+                .foregroundStyle(tint)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(
+                    Capsule().fill(
+                        HiddifyPalette.pillBackground(tint, scheme: colorScheme, trueBlack: themeManager.isTrueBlack)
+                    )
+                )
+                .overlay(
+                    Capsule().stroke(
+                        HiddifyPalette.pillBorder(tint, scheme: colorScheme, trueBlack: themeManager.isTrueBlack),
+                        lineWidth: 1
+                    )
+                )
+        }
+        .accessibilityLabel(L("core_log_level"))
+    }
+
+    private func levelDisplayName(_ level: CoreLogLevel) -> String {
+        switch level {
+        case .warn: return L("log_level_warn")
+        case .info: return L("log_level_info")
+        case .debug: return L("log_level_debug")
+        }
+    }
+
+    private func loadPersistedFallbackLogs() {
+        DispatchQueue.global(qos: .utility).async {
+            let entries = PersistentDiagnosticLogStore.shared.readRecentEntries(limit: 400)
+            let mapped = entries.map { TunnelLogItem(timestamp: $0.timestamp, level: $0.level, message: $0.message) }
+            DispatchQueue.main.async {
+                persistedFallbackLogs = mapped
+            }
+        }
+    }
+
+    private func exportDiagnostics() {
+        do {
+            let url = try DiagnosticBundleExporter.writeTemporaryExportFile(
+                config: configManager,
+                vpn: vpnManager,
+                command: tunnelCommandService
+            )
+            diagnosticExportItem = DiagnosticExportFileItem(url: url)
+            HiddifyHaptics.notify(.success)
+        } catch {
+            exportErrorMessage = error.localizedDescription
+            HiddifyHaptics.notify(.error)
         }
     }
 
@@ -218,35 +339,39 @@ struct MonitorView: View {
 
     private var logsSection: some View {
         VStack(spacing: 10) {
-            HStack(spacing: 6) {
-                ForEach(LogLevelFilter.allCases, id: \.self) { level in
-                    let selected = logLevelFilter == level
-                    Button {
-                        logLevelFilter = level
-                        HiddifyHaptics.impact(.light)
-                    } label: {
-                        Text(level.rawValue)
-                            .font(.caption2.weight(.bold).monospaced())
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(
-                                Capsule()
-                                    .fill(selected ? HiddifyPalette.solidIndigo : HiddifyPalette.controlSurface(colorScheme, trueBlack: themeManager.isTrueBlack))
-                            )
-                            .overlay(
-                                Capsule()
-                                    .stroke(selected ? .clear : HiddifyPalette.controlBorder(colorScheme, trueBlack: themeManager.isTrueBlack), lineWidth: 1)
-                            )
-                            .foregroundStyle(selected ? Color.white : HiddifyPalette.unselectedLabel(colorScheme))
+            HStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(LogLevelFilter.allCases, id: \.self) { level in
+                            let selected = logLevelFilter == level
+                            Button {
+                                logLevelFilter = level
+                                HiddifyHaptics.impact(.light)
+                            } label: {
+                                Text(level.displayLabel)
+                                    .font(.caption2.weight(.bold))
+                                    .lineLimit(1)
+                                    .fixedSize()
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        Capsule()
+                                            .fill(selected ? HiddifyPalette.solidIndigo : HiddifyPalette.controlSurface(colorScheme, trueBlack: themeManager.isTrueBlack))
+                                    )
+                                    .overlay(
+                                        Capsule()
+                                            .stroke(selected ? .clear : HiddifyPalette.controlBorder(colorScheme, trueBlack: themeManager.isTrueBlack), lineWidth: 1)
+                                    )
+                                    .foregroundStyle(selected ? Color.white : HiddifyPalette.unselectedLabel(colorScheme))
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                    .buttonStyle(.plain)
                 }
-
-                Spacer()
 
                 Button {
                     if !isLogPaused {
-                        pausedLogsSnapshot = tunnelCommandService.logs
+                        pausedLogsSnapshot = tunnelCommandService.logs.isEmpty ? persistedFallbackLogs : tunnelCommandService.logs
                     }
                     isLogPaused.toggle()
                     HiddifyHaptics.impact(.light)
@@ -287,8 +412,22 @@ struct MonitorView: View {
                 }
 
                 Button {
+                    exportDiagnostics()
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(HiddifyPalette.brandIndigo)
+                        .frame(width: 30, height: 30)
+                        .background(Circle().fill(HiddifyPalette.controlSurface(colorScheme, trueBlack: themeManager.isTrueBlack)))
+                        .overlay(Circle().stroke(HiddifyPalette.controlBorder(colorScheme, trueBlack: themeManager.isTrueBlack), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L("export_diagnostics"))
+
+                Button {
                     tunnelCommandService.clearLogs()
                     pausedLogsSnapshot = []
+                    persistedFallbackLogs = []
                     HiddifyHaptics.impact(.light)
                 } label: {
                     Image(systemName: "trash")
@@ -305,6 +444,26 @@ struct MonitorView: View {
 
             HiddifySearchField(placeholder: L("search_logs"), text: $logSearchText, font: .caption)
                 .padding(.horizontal, 16)
+
+            if CoreLogLevel.normalize(configManager.coreLogLevel) == CoreLogLevel.debug.rawValue {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(HiddifyPalette.connectingAmber)
+                    Text(L("debug_log_active_hint"))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(HiddifyPalette.pillBackground(HiddifyPalette.connectingAmber, scheme: colorScheme, trueBlack: themeManager.isTrueBlack))
+                )
+                .padding(.horizontal, 16)
+            }
 
             ScrollView {
                 LazyVStack(spacing: 0) {
@@ -348,6 +507,7 @@ struct MonitorView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 20)
             }
+            .scrollDismissesKeyboard(.interactively)
         }
     }
 
@@ -406,7 +566,7 @@ struct MonitorView: View {
                             )
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(L("close"))
+                    .accessibilityLabel(L("close_connection"))
                 }
             }
             .padding(.horizontal, 16)
@@ -430,6 +590,7 @@ struct MonitorView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 20)
             }
+            .scrollDismissesKeyboard(.interactively)
         }
     }
 
@@ -480,11 +641,46 @@ struct MonitorView: View {
             .contentShape(Rectangle())
             .onTapGesture { selectedConnection = conn }
         }
+        .contextMenu {
+            if let candidate = Rule.extractRuleCandidate(domain: conn.domain, destination: conn.displayDestination) {
+                Button {
+                    applyQuickRule(type: candidate.primaryType, value: candidate.primaryValue, policy: .proxy)
+                } label: {
+                    Label("\(L("policy_proxy")): \(candidate.primaryValue)", systemImage: "globe")
+                }
+                Button {
+                    applyQuickRule(type: candidate.primaryType, value: candidate.primaryValue, policy: .direct)
+                } label: {
+                    Label("\(L("policy_direct")): \(candidate.primaryValue)", systemImage: "arrow.right")
+                }
+                Button {
+                    applyQuickRule(type: candidate.primaryType, value: candidate.primaryValue, policy: .reject)
+                } label: {
+                    Label("\(L("policy_reject")): \(candidate.primaryValue)", systemImage: "nosign")
+                }
+            }
+            if !conn.isClosed {
+                Divider()
+                Button(role: .destructive) {
+                    tunnelCommandService.closeConnection(id: conn.id)
+                } label: {
+                    Label(L("close_connection"), systemImage: "xmark.circle")
+                }
+            }
+        }
+    }
+
+    private func applyQuickRule(type: RuleType, value: String, policy: RulePolicy) {
+        configManager.upsertPriorityRule(type: type, value: value, policy: policy)
+        ruleToastMessage = String(format: L("rule_created_toast_format"), value, ConfigView.localizedPolicyLabel(for: policy))
+        showRuleToast = true
+        HiddifyHaptics.notify(.success)
     }
 
     private func levelBadge(for level: Int32) -> (String, Color) {
         if level <= 2 { return ("ERROR", HiddifyPalette.errorRose) }
         if level == 3 { return ("WARN", HiddifyPalette.connectingAmber) }
+        if level >= 5 { return ("DEBUG", HiddifyPalette.brandIndigo) }
         return ("INFO", HiddifyPalette.connectedEmerald)
     }
 
@@ -498,8 +694,19 @@ struct MonitorView: View {
 // MARK: - Connection Detail Sheet
 
 private struct CoreConnectionDetailSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    @EnvironmentObject private var themeManager: ThemeManager
+
     let item: TunnelConnectionItem
     let proxies: [ProxyServer]
+    let onCreateRule: (RuleType, String, RulePolicy) -> Void
+
+    @State private var useExactDomain = false
+
+    private var candidate: ConnectionRuleCandidate? {
+        Rule.extractRuleCandidate(domain: item.domain, destination: item.displayDestination)
+    }
 
     private var chainText: String {
         item.chain
@@ -524,13 +731,60 @@ private struct CoreConnectionDetailSheet: View {
                 }
             }
 
+            if let candidate {
+                let targetType: RuleType = (useExactDomain && candidate.exactDomainValue != nil)
+                    ? .domain
+                    : candidate.primaryType
+                let targetValue = (useExactDomain ? candidate.exactDomainValue : nil) ?? candidate.primaryValue
+
+                HiddifySectionCard(title: L("quick_rule_from_conn"), badge: ConfigView.localizedRuleTypeLabel(for: targetType)) {
+                    if let exact = candidate.exactDomainValue {
+                        HiddifySegmentedBar(
+                            options: [
+                                (false, "\(L("rule_match_suffix")) · \(candidate.primaryValue)"),
+                                (true, "\(L("rule_match_exact")) · \(exact)")
+                            ],
+                            selection: $useExactDomain
+                        )
+                    } else {
+                        Text(targetValue)
+                            .font(.caption.weight(.semibold).monospaced())
+                            .foregroundStyle(.primary)
+                    }
+
+                    HStack(spacing: 8) {
+                        quickRulePolicyButton(
+                            title: L("policy_proxy"),
+                            tint: HiddifyPalette.brandIndigo
+                        ) {
+                            onCreateRule(targetType, targetValue, .proxy)
+                            dismiss()
+                        }
+                        quickRulePolicyButton(
+                            title: L("policy_direct"),
+                            tint: HiddifyPalette.connectingAmber
+                        ) {
+                            onCreateRule(targetType, targetValue, .direct)
+                            dismiss()
+                        }
+                        quickRulePolicyButton(
+                            title: L("policy_reject"),
+                            tint: HiddifyPalette.errorRose
+                        ) {
+                            onCreateRule(targetType, targetValue, .reject)
+                            dismiss()
+                        }
+                    }
+                }
+            }
+
             HiddifySectionCard(title: L("routing")) {
                 HiddifyInfoRow(label: L("connection_rule"), value: item.rule.isEmpty ? "-" : item.rule, valueTint: HiddifyPalette.brandIndigo)
                 Divider()
                 HiddifyInfoRow(label: L("chain"), value: chainText.isEmpty ? item.outbound : chainText, valueTint: HiddifyPalette.connectedEmerald)
             }
 
-            HiddifySectionCard(title: L("live_traffic")) {
+            HiddifySectionCard(title: L("subscription_traffic")) {
                 HiddifyInfoRow(label: "↓", value: ConnectionMonitor.formatBytes(Double(item.downlinkTotal)), valueTint: HiddifyPalette.connectedEmerald)
                 Divider()
                 HiddifyInfoRow(label: "↑", value: ConnectionMonitor.formatBytes(Double(item.uplinkTotal)), valueTint: HiddifyPalette.brandIndigo)
@@ -539,4 +793,50 @@ private struct CoreConnectionDetailSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
+
+    private func quickRulePolicyButton(
+        title: String,
+        tint: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            action()
+        } label: {
+            Text(title)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(tint)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 9)
+                .background(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(HiddifyPalette.pillBackground(tint, scheme: colorScheme, trueBlack: themeManager.isTrueBlack))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .stroke(HiddifyPalette.pillBorder(tint, scheme: colorScheme, trueBlack: themeManager.isTrueBlack), lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct DiagnosticShareSheet: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        if let popover = controller.popoverPresentationController {
+            popover.sourceView = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .flatMap(\.windows)
+                .first { $0.isKeyWindow }
+            if let sourceView = popover.sourceView {
+                popover.sourceRect = CGRect(x: sourceView.bounds.midX, y: sourceView.bounds.midY, width: 1, height: 1)
+                popover.permittedArrowDirections = []
+            }
+        }
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }

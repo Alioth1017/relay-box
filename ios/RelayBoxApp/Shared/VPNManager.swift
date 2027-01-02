@@ -1,5 +1,8 @@
 import Foundation
 @preconcurrency import NetworkExtension
+#if canImport(Libbox)
+@preconcurrency import Libbox
+#endif
 import Combine
 
 class VPNManager: ObservableObject, @unchecked Sendable {
@@ -14,16 +17,27 @@ class VPNManager: ObservableObject, @unchecked Sendable {
     private var manager: NETunnelProviderManager?
     private let diagnosticsStore = TunnelDiagnosticsStore()
     private let expectedLocalizedDescription = "RelayBox"
+    private static let onDemandPausedKey = "on_demand_paused_by_disconnect"
     private var userInitiatedDisconnect = false
     private var unexpectedDisconnectRetryCount = 0
     private var reconnectWorkItem: DispatchWorkItem?
     private var hotReloadWorkItem: DispatchWorkItem?
+    private var pendingHotReloadReason: String?
     private var readyWaiters: [@Sendable (Bool) -> Void] = []
     private let lifecycleLock = NSLock()
     private var connectGeneration: UInt64 = 0
     #if DEBUG
     private let connectivityProbe = VPNConnectivityProbe()
     #endif
+
+    private var isOnDemandPausedByDisconnect: Bool {
+        get { AppGroupStorage.groupDefaults?.bool(forKey: Self.onDemandPausedKey) ?? false }
+        set { AppGroupStorage.groupDefaults?.set(newValue, forKey: Self.onDemandPausedKey) }
+    }
+
+    private var effectiveOnDemandEnabled: Bool {
+        ConfigManager.shared.enableOnDemand && !isOnDemandPausedByDisconnect
+    }
 
     private func bumpConnectGeneration() -> UInt64 {
         lifecycleLock.lock()
@@ -172,26 +186,45 @@ class VPNManager: ObservableObject, @unchecked Sendable {
         (Bundle.main.bundleIdentifier ?? "") + ".PacketTunnel"
     }
 
-    static func buildOnDemandRules(enabled: Bool, excludedSSIDs: [String]) -> [NEOnDemandRule] {
+    static func buildOnDemandRules(
+        enabled: Bool,
+        mode: OnDemandMode = .untrustedWiFi,
+        excludedSSIDs: [String]
+    ) -> [NEOnDemandRule] {
         guard enabled else { return [] }
-        var rules: [NEOnDemandRule] = []
 
-        var seen = Set<String>()
-        let cleanedSSIDs = excludedSSIDs
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty && seen.insert($0).inserted }
-
-        if !cleanedSSIDs.isEmpty {
+        switch mode {
+        case .always:
+            let connectRule = NEOnDemandRuleConnect()
+            connectRule.interfaceTypeMatch = .any
+            return [connectRule]
+        case .cellularOnly:
             let wifiDisconnect = NEOnDemandRuleDisconnect()
             wifiDisconnect.interfaceTypeMatch = .wiFi
-            wifiDisconnect.ssidMatch = cleanedSSIDs
-            rules.append(wifiDisconnect)
-        }
+            let cellularConnect = NEOnDemandRuleConnect()
+            cellularConnect.interfaceTypeMatch = .cellular
+            let fallbackDisconnect = NEOnDemandRuleDisconnect()
+            fallbackDisconnect.interfaceTypeMatch = .any
+            return [wifiDisconnect, cellularConnect, fallbackDisconnect]
+        case .untrustedWiFi:
+            var rules: [NEOnDemandRule] = []
+            var seen = Set<String>()
+            let cleanedSSIDs = excludedSSIDs
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && seen.insert($0).inserted }
 
-        let connectRule = NEOnDemandRuleConnect()
-        connectRule.interfaceTypeMatch = .any
-        rules.append(connectRule)
-        return rules
+            if !cleanedSSIDs.isEmpty {
+                let wifiDisconnect = NEOnDemandRuleDisconnect()
+                wifiDisconnect.interfaceTypeMatch = .wiFi
+                wifiDisconnect.ssidMatch = cleanedSSIDs
+                rules.append(wifiDisconnect)
+            }
+
+            let connectRule = NEOnDemandRuleConnect()
+            connectRule.interfaceTypeMatch = .any
+            rules.append(connectRule)
+            return rules
+        }
     }
 
     private func configure(manager: NETunnelProviderManager) {
@@ -202,15 +235,17 @@ class VPNManager: ObservableObject, @unchecked Sendable {
         manager.protocolConfiguration = protocolConfig
         manager.localizedDescription = expectedLocalizedDescription
         manager.isEnabled = true
-        let onDemandEnabled = ConfigManager.shared.enableOnDemand
+        let onDemandEnabled = effectiveOnDemandEnabled
         manager.isOnDemandEnabled = onDemandEnabled
         manager.onDemandRules = Self.buildOnDemandRules(
             enabled: onDemandEnabled,
+            mode: ConfigManager.shared.onDemandMode,
             excludedSSIDs: ConfigManager.shared.onDemandExcludedSSIDs
         )
     }
 
     func applyOnDemandSettings() {
+        isOnDemandPausedByDisconnect = false
         guard let manager else { return }
         configure(manager: manager)
         manager.saveToPreferences { error in
@@ -232,7 +267,7 @@ class VPNManager: ObservableObject, @unchecked Sendable {
             || proto.disconnectOnSleep != false
             || manager.localizedDescription != expectedLocalizedDescription
             || !manager.isEnabled
-            || manager.isOnDemandEnabled != ConfigManager.shared.enableOnDemand
+            || manager.isOnDemandEnabled != effectiveOnDemandEnabled
     }
 
     private func prepareManager(_ manager: NETunnelProviderManager, needsSave: Bool? = nil) {
@@ -243,8 +278,9 @@ class VPNManager: ObservableObject, @unchecked Sendable {
             guard let self else { return }
             DispatchQueue.main.async {
                 self.manager = manager
+                // Populate status/isConnected synchronously BEFORE resuming waitUntilReady() waiters.
+                self.applyStatusNowOnMain()
                 self.markReadyOnMain()
-                self.updateStatus()
             }
         }
 
@@ -260,9 +296,9 @@ class VPNManager: ObservableObject, @unchecked Sendable {
                 RBLogger.vpn.error("Failed to refresh VPN manager configuration: \(error.localizedDescription)")
                 DispatchQueue.main.async {
                     self.manager = manager
-                    self.markReadyOnMain()
+                    self.applyStatusNowOnMain()
                     self.connectionError = "Failed to refresh VPN configuration: \(error.localizedDescription)"
-                    self.updateStatus()
+                    self.markReadyOnMain()
                 }
                 return
             }
@@ -272,9 +308,9 @@ class VPNManager: ObservableObject, @unchecked Sendable {
                     RBLogger.vpn.error("Failed to reload refreshed VPN manager: \(error.localizedDescription)")
                     DispatchQueue.main.async {
                         self.manager = manager
-                        self.markReadyOnMain()
+                        self.applyStatusNowOnMain()
                         self.connectionError = "Failed to reload VPN configuration: \(error.localizedDescription)"
-                        self.updateStatus()
+                        self.markReadyOnMain()
                     }
                     return
                 }
@@ -289,45 +325,57 @@ class VPNManager: ObservableObject, @unchecked Sendable {
     }
     
     private func updateStatus() {
-        guard let manager = manager else { return }
-        
+        guard manager != nil else { return }
         DispatchQueue.main.async {
-            let previousStatus = self.status
-            let newStatus = manager.connection.status
-            // Deduplicate: only log & update when status actually changes
-            guard newStatus != self.status else { return }
-            RBLogger.vpn.info("Status: \(newStatus.rawValue) (0=invalid,1=disconnected,2=connecting,3=connected,4=reasserting,5=disconnecting)")
-            self.status = newStatus
-            self.isConnected = (newStatus == .connected || newStatus == .connecting || newStatus == .reasserting)
+            self.applyStatusNowOnMain()
+        }
+    }
 
-            if newStatus == .connected {
-                self.connectedDate = manager.connection.connectedDate ?? self.connectedDate ?? Date()
+    private func applyStatusNowOnMain() {
+        guard let manager = manager else { return }
+        let previousStatus = self.status
+        let newStatus = manager.connection.status
+        // Deduplicate: only log & update when status actually changes
+        guard newStatus != self.status else { return }
+        RBLogger.vpn.info("Status: \(newStatus.rawValue) (0=invalid,1=disconnected,2=connecting,3=connected,4=reasserting,5=disconnecting)")
+        self.status = newStatus
+        self.isConnected = (newStatus == .connected || newStatus == .connecting || newStatus == .reasserting)
+
+        if newStatus == .connecting {
+            self.userInitiatedDisconnect = false
+        } else if newStatus == .connected {
+            self.userInitiatedDisconnect = false
+            self.connectedDate = manager.connection.connectedDate ?? self.connectedDate ?? Date()
+            self.unexpectedDisconnectRetryCount = 0
+            self.reconnectWorkItem?.cancel()
+            self.reconnectWorkItem = nil
+            if let pendingReason = self.pendingHotReloadReason {
+                self.pendingHotReloadReason = nil
+                self.requestTunnelHotReload(reason: pendingReason, immediate: false)
+            }
+        } else if newStatus == .disconnected || newStatus == .invalid {
+            self.connectedDate = nil
+            self.pendingHotReloadReason = nil
+        }
+
+        #if DEBUG
+        if newStatus == .connected {
+            self.connectivityProbe.schedule()
+        } else if newStatus == .disconnected || newStatus == .disconnecting || newStatus == .invalid {
+            self.connectivityProbe.cancel()
+        }
+        #endif
+
+        if newStatus == .disconnected {
+            if self.userInitiatedDisconnect {
+                self.userInitiatedDisconnect = false
                 self.unexpectedDisconnectRetryCount = 0
                 self.reconnectWorkItem?.cancel()
                 self.reconnectWorkItem = nil
-            } else if newStatus == .disconnected || newStatus == .invalid {
-                self.connectedDate = nil
+                return
             }
-
-            #if DEBUG
-            if newStatus == .connected {
-                self.connectivityProbe.schedule()
-            } else if newStatus == .disconnected || newStatus == .disconnecting || newStatus == .invalid {
-                self.connectivityProbe.cancel()
-            }
-            #endif
-
-            if newStatus == .disconnected {
-                if self.userInitiatedDisconnect {
-                    self.userInitiatedDisconnect = false
-                    self.unexpectedDisconnectRetryCount = 0
-                    self.reconnectWorkItem?.cancel()
-                    self.reconnectWorkItem = nil
-                    return
-                }
-                if !self.scheduleAutoReconnectIfNeeded(previousStatus: previousStatus) {
-                    self.maybeExposeTunnelDiagnostic(previousStatus: previousStatus)
-                }
+            if !self.scheduleAutoReconnectIfNeeded(previousStatus: previousStatus) {
+                self.maybeExposeTunnelDiagnostic(previousStatus: previousStatus)
             }
         }
     }
@@ -339,7 +387,11 @@ class VPNManager: ObservableObject, @unchecked Sendable {
         RBLogger.vpn.info("Selected server id: \(ConfigManager.shared.selectedServerId?.uuidString ?? "nil")")
         RBLogger.vpn.info("isReady=\(self.isReady), manager=\(self.manager != nil ? "exists" : "nil")")
         
-        // Clear previous error
+        // Clear previous error and resume On-Demand on explicit user connect.
+        isOnDemandPausedByDisconnect = false
+        hotReloadWorkItem?.cancel()
+        hotReloadWorkItem = nil
+        pendingHotReloadReason = nil
         DispatchQueue.main.async {
             self.userInitiatedDisconnect = false
             self.connectionError = nil
@@ -419,9 +471,15 @@ class VPNManager: ObservableObject, @unchecked Sendable {
                     
                     RBLogger.vpn.info("Compiled tunnel snapshot: id=\(snapshot.snapshotID.uuidString), schema=\(snapshot.schemaVersion)")
                     RBLogger.vpn.info("Starting VPN tunnel with snapshot_id=\(snapshot.snapshotID.uuidString), mode=\(ConfigManager.shared.runningMode.rawValue)")
+                    PersistentDiagnosticLogStore.shared.append(
+                        level: "INFO",
+                        category: "VPN",
+                        message: "startVPNTunnel snapshot=\(snapshot.snapshotID.uuidString) mode=\(ConfigManager.shared.runningMode.rawValue) server=\(server.id.uuidString) log_level=\(CoreLogLevel.normalize(ConfigManager.shared.coreLogLevel))"
+                    )
                     try manager.connection.startVPNTunnel(options: options)
                     RBLogger.vpn.info("startVPNTunnel() called successfully")
                 } catch {
+                    PersistentDiagnosticLogStore.shared.append(level: "ERROR", category: "VPN", message: "startVPNTunnel failed: \(error.localizedDescription)")
                     RBLogger.vpn.error("Failed to start VPN: \(error.localizedDescription)")
                     DispatchQueue.main.async {
                         self.connectionError = "Failed to start VPN: \(error.localizedDescription)"
@@ -433,22 +491,151 @@ class VPNManager: ObservableObject, @unchecked Sendable {
     
     func disconnect() {
         RBLogger.vpn.info("disconnect() called")
+        PersistentDiagnosticLogStore.shared.append(level: "INFO", category: "VPN", message: "disconnect() requested by user")
         _ = bumpConnectGeneration()
         userInitiatedDisconnect = true
+        if ConfigManager.shared.enableOnDemand {
+            isOnDemandPausedByDisconnect = true
+        }
         unexpectedDisconnectRetryCount = 0
         reconnectWorkItem?.cancel()
         reconnectWorkItem = nil
         hotReloadWorkItem?.cancel()
         hotReloadWorkItem = nil
+        pendingHotReloadReason = nil
         connectionError = nil
         #if DEBUG
         connectivityProbe.cancel()
         #endif
-        manager?.connection.stopVPNTunnel()
+        guard let manager else { return }
+        manager.connection.stopVPNTunnel()
+        if manager.isOnDemandEnabled {
+            manager.isOnDemandEnabled = false
+            manager.saveToPreferences { error in
+                if let error {
+                    RBLogger.vpn.error("Failed to pause On-Demand during disconnect: \(error.localizedDescription)")
+                    return
+                }
+                manager.loadFromPreferences { _ in
+                    manager.connection.stopVPNTunnel()
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func disconnectFromIntent() async {
+        _ = await waitUntilReady(timeoutSeconds: 4.0)
+        _ = bumpConnectGeneration()
+        userInitiatedDisconnect = true
+        if ConfigManager.shared.enableOnDemand {
+            isOnDemandPausedByDisconnect = true
+        }
+        unexpectedDisconnectRetryCount = 0
+        reconnectWorkItem?.cancel()
+        reconnectWorkItem = nil
+        hotReloadWorkItem?.cancel()
+        hotReloadWorkItem = nil
+        pendingHotReloadReason = nil
+        connectionError = nil
+        guard let manager else { return }
+        manager.connection.stopVPNTunnel()
+        if manager.isOnDemandEnabled {
+            manager.isOnDemandEnabled = false
+            let saveError: Error? = await withCheckedContinuation { continuation in
+                manager.saveToPreferences { error in
+                    continuation.resume(returning: error)
+                }
+            }
+            if let saveError {
+                RBLogger.vpn.error("Intent failed to pause On-Demand during disconnect: \(saveError.localizedDescription)")
+            } else {
+                let _: Error? = await withCheckedContinuation { continuation in
+                    manager.loadFromPreferences { error in
+                        continuation.resume(returning: error)
+                    }
+                }
+                manager.connection.stopVPNTunnel()
+            }
+        }
+    }
+
+    @MainActor
+    func setTunnelConnectedFromIntent(_ shouldConnect: Bool, server: ProxyServer?) async {
+        _ = await waitUntilReady(timeoutSeconds: 4.0)
+        if !shouldConnect {
+            await disconnectFromIntent()
+            return
+        }
+        guard let server else { return }
+        guard let manager else {
+            connect(with: server)
+            return
+        }
+
+        let generation = bumpConnectGeneration()
+        isOnDemandPausedByDisconnect = false
+        hotReloadWorkItem?.cancel()
+        hotReloadWorkItem = nil
+        pendingHotReloadReason = nil
+        userInitiatedDisconnect = false
+        connectionError = nil
+        reconnectWorkItem?.cancel()
+        reconnectWorkItem = nil
+        configure(manager: manager)
+
+        let saveError: Error? = await withCheckedContinuation { continuation in
+            manager.saveToPreferences { error in
+                continuation.resume(returning: error)
+            }
+        }
+        if let saveError {
+            RBLogger.vpn.error("Intent saveToPreferences failed: \(saveError.localizedDescription)")
+        }
+        guard isCurrentConnectGeneration(generation), !userInitiatedDisconnect else { return }
+
+        let loadError: Error? = await withCheckedContinuation { continuation in
+            manager.loadFromPreferences { error in
+                continuation.resume(returning: error)
+            }
+        }
+        if let loadError {
+            connectionError = "Failed to load preferences: \(loadError.localizedDescription)"
+            return
+        }
+        guard isCurrentConnectGeneration(generation), !userInitiatedDisconnect else { return }
+
+        do {
+            let snapshot = try SnapshotCompiler.compileAndPersist(config: ConfigManager.shared, server: server)
+            let options: [String: NSObject] = [
+                "snapshot_id": snapshot.snapshotID.uuidString as NSObject,
+                "mode": ConfigManager.shared.runningMode.rawValue as NSObject
+            ]
+            try manager.connection.startVPNTunnel(options: options)
+        } catch {
+            connectionError = "Failed to start VPN: \(error.localizedDescription)"
+            RBLogger.vpn.error("Intent startVPNTunnel failed: \(error.localizedDescription)")
+        }
+    }
+
+    public static func formatHotReloadFailureMessage(from reply: String) -> String? {
+        if reply == "ok" {
+            return nil
+        }
+        if reply.hasPrefix("rolled_back:") {
+            let detail = String(reply.dropFirst("rolled_back:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            return "Hot reload failed (reverted to previous config): \(detail)"
+        }
+        return "Hot reload failed: \(reply)"
     }
 
     func requestTunnelHotReload(reason: String, immediate: Bool = false) {
-        guard status == .connected || status == .connecting || status == .reasserting else {
+        if status == .connecting {
+            // Queue until .connected so we never overwrite the snapshot UUID that startTunnel is booting.
+            pendingHotReloadReason = reason
+            return
+        }
+        guard status == .connected || status == .reasserting else {
             return
         }
 
@@ -463,15 +650,38 @@ class VPNManager: ObservableObject, @unchecked Sendable {
             guard let session = self.manager?.connection as? NETunnelProviderSession else { return }
 
             do {
-                let snapshot = try SnapshotCompiler.compileAndPersist(config: ConfigManager.shared, server: server)
+                let (snapshot, singBoxJSON) = try SnapshotCompiler.compile(config: ConfigManager.shared, server: server)
+                #if canImport(Libbox)
+                if let singBoxJSON {
+                    var checkError: NSError?
+                    guard LibboxCheckConfig(singBoxJSON, &checkError) else {
+                        let msg = checkError?.localizedDescription ?? "Invalid sing-box configuration"
+                        DispatchQueue.main.async {
+                            RBLogger.vpn.error("Hot reload pre-check failed: \(msg)")
+                            self.connectionError = "Hot reload failed: \(msg)"
+                        }
+                        return
+                    }
+                }
+                #endif
+                try SnapshotCompiler.persistCompiled(snapshot: snapshot, singBoxJSON: singBoxJSON)
                 let payload = "reload_snapshot:\(snapshot.snapshotID.uuidString)"
                 let messageData = Data(payload.utf8)
                 try session.sendProviderMessage(messageData) { response in
                     DispatchQueue.main.async {
                         if let response,
-                           let reply = String(data: response, encoding: .utf8),
-                           reply != "ok" {
-                            RBLogger.vpn.error("Tunnel hot reload failed: \(reply)")
+                           let reply = String(data: response, encoding: .utf8) {
+                            if let failure = Self.formatHotReloadFailureMessage(from: reply) {
+                                PersistentDiagnosticLogStore.shared.append(level: "ERROR", category: "RELOAD", message: "hot reload failed (\(reason)): \(reply)")
+                                RBLogger.vpn.error("Tunnel hot reload failed: \(reply)")
+                                self.connectionError = failure
+                            } else {
+                                PersistentDiagnosticLogStore.shared.append(level: "INFO", category: "RELOAD", message: "hot reload applied: \(reason)")
+                                RBLogger.vpn.info("Tunnel hot reload applied: \(reason)")
+                                if self.connectionError?.hasPrefix("Hot reload failed") == true {
+                                    self.connectionError = nil
+                                }
+                            }
                         } else {
                             RBLogger.vpn.info("Tunnel hot reload applied: \(reason)")
                         }
@@ -480,6 +690,7 @@ class VPNManager: ObservableObject, @unchecked Sendable {
             } catch {
                 DispatchQueue.main.async {
                     RBLogger.vpn.error("Failed to send tunnel hot reload: \(error.localizedDescription)")
+                    self.connectionError = "Hot reload failed: \(error.localizedDescription)"
                 }
             }
         }
@@ -524,7 +735,8 @@ class VPNManager: ObservableObject, @unchecked Sendable {
                 "snapshot load failed",
                 "vpn profile not ready",
                 "failed to load preferences",
-                "failed to start vpn"
+                "failed to start vpn",
+                "unexpected status: 404"
             ]
             if nonRetriableMarkers.contains(where: { lowercased.contains($0) }) {
                 return false

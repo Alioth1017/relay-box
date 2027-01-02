@@ -1,0 +1,28 @@
+{
+  "version": "1.14.11",
+  "channel": "stable",
+  "upstream_repo": "SagerNet/sing-box",
+  "ghcr_image": "ghcr.io/sagernet/sing-box",
+  "archives": {
+    "darwin-arm64": {
+      "ext": "tar.gz",
+      "sha256": "d0a70b99f597a6c8fdda1e74f3d378f534dea04c2ca43517f25717545b33f01a"
+    },
+    "darwin-amd64": {
+      "ext": "tar.gz",
+      "sha256": "b279108c39f7ad7c5c949e41abf451277df2ef6b09c5561739d2df63eb53607b"
+    },
+    "windows-amd64": {
+      "ext": "zip",
+      "sha256": "8cccfc8e6c8f1fe5c52095f62140b86c0b507a94b94010db4281b7dec7c27405"
+    },
+    "linux-amd64": {
+      "ext": "tar.gz",
+      "sha256": "4ee312005becc6cdb9315508f42238d2908eac62cde895d2000aa278ec7feeec"
+    },
+    "linux-arm64": {
+      "ext": "tar.gz",
+      "sha256": "ec4d676f4f92b6f75065eb9b8e5ea9a3f4181d0624ba1517b5bebd4409bf4182"
+    }
+  }
+}

@@ -136,9 +136,13 @@ class TestChangelogAndRelease(unittest.TestCase):
             "app/__init__.py",
             "app/web/index.html",
             "docs/index.html",
+            "docs/ios/index.html",
             "desktop/Cargo.toml",
             "desktop/src-tauri/tauri.conf.json",
             "ios/Config/Version.xcconfig",
+            "ios/docs/external/README.md",
+            "ios/docs/external/app-store-description.md",
+            "ios/docs/external/support-site/index.html",
         ]
         for rel_path in files:
             target = dest / rel_path
@@ -181,6 +185,13 @@ class TestChangelogAndRelease(unittest.TestCase):
             ios_ver.write_text(orig_ios.replace(f"MARKETING_VERSION = {cur_ver}", "MARKETING_VERSION = 7.7.7", 1), encoding="utf-8")
             errors = ec.validate_repo_versions(root)
             self.assertTrue(any("ios/Config/Version.xcconfig MARKETING_VERSION" in e for e in errors), errors)
+            ios_ver.write_text(orig_ios, encoding="utf-8")
+
+            docs_ios = root / "docs" / "ios" / "index.html"
+            orig_docs_ios = docs_ios.read_text(encoding="utf-8")
+            docs_ios.write_text(orig_docs_ios.replace(f"v{cur_ver}", "v6.6.6", 1), encoding="utf-8")
+            errors = ec.validate_repo_versions(root)
+            self.assertTrue(any("docs/ios/index.html version" in e for e in errors), errors)
 
     def test_release_script_dry_run_and_actual_bump(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -225,6 +236,7 @@ class TestChangelogAndRelease(unittest.TestCase):
             self.assertIn('version = "99.0.0"', (root / "desktop" / "Cargo.toml").read_text(encoding="utf-8"))
             self.assertIn('"version": "99.0.0"', (root / "desktop" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
             self.assertIn("MARKETING_VERSION = 99.0.0", (root / "ios" / "Config" / "Version.xcconfig").read_text(encoding="utf-8"))
+            self.assertIn('class="meta-pill">v99.0.0 ·', (root / "docs" / "ios" / "index.html").read_text(encoding="utf-8"))
             lock_path = root / "desktop" / "Cargo.lock"
             if lock_path.is_file():
                 lock_text = lock_path.read_text(encoding="utf-8")

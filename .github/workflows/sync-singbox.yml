@@ -1,0 +1,228 @@
+name: Sync sing-box
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+    inputs:
+      target_version:
+        description: "Optional specific sing-box version (e.g. 1.14.12); empty = latest stable"
+        required: false
+        type: string
+        default: ""
+      auto_merge_patch:
+        description: "Auto-merge patch upgrades when all CI gates pass"
+        required: false
+        type: boolean
+        default: true
+      auto_release_patch:
+        description: "Auto-tag patch release after merge (requires RELEASE_BOT_TOKEN secret)"
+        required: false
+        type: boolean
+        default: true
+
+concurrency:
+  group: sync-singbox
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  check-and-bump:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      updated: ${{ steps.bump.outputs.updated }}
+      deferred: ${{ steps.bump.outputs.deferred }}
+      old_version: ${{ steps.bump.outputs.old_version }}
+      new_version: ${{ steps.bump.outputs.new_version }}
+      bump_kind: ${{ steps.bump.outputs.bump_kind }}
+      next_relay_version: ${{ steps.bump.outputs.next_relay_version }}
+      branch: ${{ steps.pr.outputs.branch }}
+      pr_number: ${{ steps.pr.outputs.pr_number }}
+      has_release_bot_token: ${{ steps.token_flag.outputs.has_release_bot_token }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Detect RELEASE_BOT_TOKEN availability
+        id: token_flag
+        env:
+          RELEASE_BOT_TOKEN: ${{ secrets.RELEASE_BOT_TOKEN }}
+        run: |
+          if [[ -n "${RELEASE_BOT_TOKEN:-}" ]]; then
+            echo "has_release_bot_token=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_release_bot_token=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check upstream sing-box release and apply bump
+        id: bump
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASE_BOT_TOKEN || github.token }}
+          TARGET_VERSION: ${{ inputs.target_version }}
+        run: |
+          ARGS=(--apply --github-output "$GITHUB_OUTPUT" --pr-body-file /tmp/singbox-pr-body.md)
+          if [[ -n "${TARGET_VERSION:-}" ]]; then
+            ARGS+=(--version "${TARGET_VERSION}")
+          fi
+          python3 scripts/update_singbox.py "${ARGS[@]}"
+
+      - name: Commit bump branch and open/update PR
+        id: pr
+        if: steps.bump.outputs.updated == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW_VERSION: ${{ steps.bump.outputs.new_version }}
+          BRANCH: chore/sing-box-bump
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin "${BRANCH}" 2>/dev/null || true
+          git checkout -B "${BRANCH}"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "ERROR: Expected staged sing-box bump changes but working tree is clean" >&2
+            exit 1
+          fi
+          git commit -m "chore(deps): bump sing-box to v${NEW_VERSION}"
+          git push --force-with-lease origin "${BRANCH}"
+
+          PR_NUMBER="$(gh pr list --head "${BRANCH}" --base main --state open --json number --jq '.[0].number // empty')"
+          TITLE="chore(deps): bump sing-box to v${NEW_VERSION}"
+          if [[ -n "${PR_NUMBER}" ]]; then
+            gh pr edit "${PR_NUMBER}" --title "${TITLE}" --body-file /tmp/singbox-pr-body.md
+          else
+            PR_URL="$(gh pr create --base main --head "${BRANCH}" --title "${TITLE}" --body-file /tmp/singbox-pr-body.md)"
+            PR_NUMBER="$(gh pr view "${PR_URL}" --json number --jq '.number')"
+          fi
+          echo "branch=${BRANCH}" >> "$GITHUB_OUTPUT"
+          echo "pr_number=${PR_NUMBER}" >> "$GITHUB_OUTPUT"
+
+  verify-backend:
+    needs: check-and-bump
+    if: needs.check-and-bump.outputs.updated == 'true'
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.check-and-bump.outputs.branch }}
+
+  verify-desktop:
+    needs: check-and-bump
+    if: needs.check-and-bump.outputs.updated == 'true'
+    uses: ./.github/workflows/desktop-ci.yml
+    with:
+      ref: ${{ needs.check-and-bump.outputs.branch }}
+
+  verify-ios:
+    needs: check-and-bump
+    if: needs.check-and-bump.outputs.updated == 'true'
+    uses: ./.github/workflows/ios-ci.yml
+    with:
+      ref: ${{ needs.check-and-bump.outputs.branch }}
+
+  finalize:
+    needs: [check-and-bump, verify-backend, verify-desktop, verify-ios]
+    if: always() && needs.check-and-bump.outputs.updated == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_BOT_TOKEN || github.token }}
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Evaluate Mode B gates, merge, and optionally tag patch release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_BOT_TOKEN || github.token }}
+          PR_NUMBER: ${{ needs.check-and-bump.outputs.pr_number }}
+          OLD_VER: ${{ needs.check-and-bump.outputs.old_version }}
+          NEW_VER: ${{ needs.check-and-bump.outputs.new_version }}
+          BUMP_KIND: ${{ needs.check-and-bump.outputs.bump_kind }}
+          NEXT_RELAY_VERSION: ${{ needs.check-and-bump.outputs.next_relay_version }}
+          HAS_RELEASE_BOT_TOKEN: ${{ needs.check-and-bump.outputs.has_release_bot_token }}
+          AUTO_MERGE_PATCH: ${{ inputs.auto_merge_patch }}
+          AUTO_RELEASE_PATCH: ${{ inputs.auto_release_patch }}
+          RES_BACKEND: ${{ needs.verify-backend.result }}
+          RES_DESKTOP: ${{ needs.verify-desktop.result }}
+          RES_IOS: ${{ needs.verify-ios.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          EFF_AUTO_MERGE="${AUTO_MERGE_PATCH:-true}"
+          EFF_AUTO_RELEASE="${AUTO_RELEASE_PATCH:-true}"
+
+          if [[ "${RES_BACKEND}" != "success" || "${RES_DESKTOP}" != "success" || "${RES_IOS}" != "success" ]]; then
+            gh pr comment "${PR_NUMBER}" --body "$(cat <<EOF
+          Mode B verification failed for \`sing-box v${NEW_VER}\` — PR was **not** merged.
+
+          - Backend CI: \`${RES_BACKEND}\`
+          - Desktop CI: \`${RES_DESKTOP}\`
+          - iOS CI: \`${RES_IOS}\`
+          - Workflow run: ${RUN_URL}
+          EOF
+          )"
+            exit 1
+          fi
+
+          if [[ "${BUMP_KIND}" != "patch" ]]; then
+            gh pr comment "${PR_NUMBER}" --body "$(cat <<EOF
+          All 3 verification gates passed (\`backend\`, \`desktop\`, \`ios\`) for \`sing-box v${OLD_VER}\` → \`v${NEW_VER}\`.
+
+          Mode B policy requires **manual review and merge** for \`${BUMP_KIND}\` upgrades.
+          EOF
+          )"
+            exit 0
+          fi
+
+          if [[ "${EFF_AUTO_MERGE}" != "true" ]]; then
+            gh pr comment "${PR_NUMBER}" --body "All 3 verification gates passed for \`sing-box v${NEW_VER}\`. Auto-merge was skipped via dispatch input \`auto_merge_patch=false\`."
+            exit 0
+          fi
+
+          gh pr merge "${PR_NUMBER}" --squash --delete-branch
+
+          if [[ "${EFF_AUTO_RELEASE}" == "true" && "${HAS_RELEASE_BOT_TOKEN}" == "true" ]]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git fetch origin main --tags
+            git checkout -B main origin/main
+
+            NEXT_TAG="$(python3 scripts/update_singbox.py --prepare-auto-release --old-version "${OLD_VER}" --new-version "${NEW_VER}")"
+            python3 scripts/extract_changelog.py --validate
+            python3 scripts/sync_singbox_version.py --check
+
+            git add -A
+            git commit -m "chore(release): bump version to ${NEXT_TAG}"
+            git tag -a "${NEXT_TAG}" -m "Release ${NEXT_TAG}"
+            git push --atomic origin main "${NEXT_TAG}"
+
+            gh pr comment "${PR_NUMBER}" --body "Auto-merged \`sing-box v${NEW_VER}\` and pushed patch release tag \`${NEXT_TAG}\` (triggers \`Release\` and \`Pages\` workflows)."
+          else
+            gh pr comment "${PR_NUMBER}" --body "$(cat <<EOF
+          Auto-merged \`sing-box v${NEW_VER}\` after all 3 verification gates passed.
+
+          Automated release tagging was skipped (\`auto_release_patch=${EFF_AUTO_RELEASE}\`, \`has_release_bot_token=${HAS_RELEASE_BOT_TOKEN}\`).
+          To enable unattended patch releases, configure a repository secret named \`RELEASE_BOT_TOKEN\` (fine-grained PAT with **Contents: Read and write** and **Pull requests: Read and write**), or run \`python3 scripts/release.py ${NEXT_RELAY_VERSION}\` locally.
+          EOF
+          )"
+          fi

@@ -4,8 +4,25 @@ set -euo pipefail
 
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 PROJECT_ROOT="$( cd "$SCRIPT_DIR/.." && pwd )"
+REPO_ROOT="$( cd "$PROJECT_ROOT/.." && pwd )"
 
-SING_BOX_VERSION="${SING_BOX_VERSION:-v1.14.11}"
+if [ -z "${SING_BOX_VERSION:-}" ]; then
+    LOCK_FILE="${REPO_ROOT}/sing-box.lock.json"
+    if [ ! -f "${LOCK_FILE}" ]; then
+        echo "ERROR: Missing ${LOCK_FILE} and SING_BOX_VERSION is unset" >&2
+        exit 1
+    fi
+    LOCK_VER="$(python3 - "${LOCK_FILE}" <<'PY'
+import json, re, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+ver = data.get("version")
+if not isinstance(ver, str) or not re.match(r"^\d+\.\d+\.\d+$", ver):
+    raise SystemExit(f"Invalid version in {sys.argv[1]}: {ver!r}")
+print(f"v{ver}")
+PY
+)"
+    SING_BOX_VERSION="${LOCK_VER}"
+fi
 GOMOBILE_VERSION="v0.1.13"
 LIBBOX_PLATFORMS="${LIBBOX_PLATFORMS:-ios/arm64,iossimulator/arm64,maccatalyst/arm64}"
 
@@ -23,7 +40,7 @@ if ! command -v gomobile >/dev/null 2>&1 || ! command -v gobind >/dev/null 2>&1;
     go install -v "github.com/sagernet/gomobile/cmd/gobind@${GOMOBILE_VERSION}"
 fi
 
-CACHE_DIR="${TMPDIR:-/tmp}/relaybox-sing-box-${SING_BOX_VERSION}"
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/Library/Caches}/relaybox/sing-box-${SING_BOX_VERSION}"
 if [ -d "${CACHE_DIR}" ] && [ ! -f "${CACHE_DIR}/go.mod" ]; then
     rm -rf "${CACHE_DIR}"
 fi
@@ -44,7 +61,7 @@ if [ ! -d "${CACHE_DIR}" ]; then
     fi
 fi
 
-# Upstream sing-box v1.14.11 guards UIKit in service/powerreport/device_darwin.m
+# Upstream sing-box (1.14.x+) guards UIKit in service/powerreport/device_darwin.m
 # with `#if TARGET_OS_IOS`, which fails under gomobile maccatalyst because
 # TARGET_OS_IOS is 1 on Mac Catalyst while iOSSupport headers are not on clang's default path.
 POWERREPORT_OBJC="${CACHE_DIR}/service/powerreport/device_darwin.m"

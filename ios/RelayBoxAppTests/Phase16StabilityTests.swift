@@ -22,11 +22,25 @@ struct Phase16StabilityTests {
             "Snapshot load failed",
             "VPN profile not ready",
             "Failed to load preferences",
-            "Failed to start VPN"
+            "Failed to start VPN",
+            "initial rule-set: unexpected status: 404 Not Found"
         ]
         for diag in nonRetriableDiagnostics {
             #expect(!VPNManager.shouldAutoReconnect(stopReasonRawValue: 2, diagnostic: diag))
         }
+    }
+
+    @Test func vpnManagerFormatsHotReloadFailureMessages() {
+        #expect(VPNManager.formatHotReloadFailureMessage(from: "ok") == nil)
+        #expect(
+            VPNManager.formatHotReloadFailureMessage(
+                from: "rolled_back:initial rule-set: unexpected status: 404 Not Found"
+            ) == "Hot reload failed (reverted to previous config): initial rule-set: unexpected status: 404 Not Found"
+        )
+        #expect(
+            VPNManager.formatHotReloadFailureMessage(from: "initial rule-set: timeout")
+                == "Hot reload failed: initial rule-set: timeout"
+        )
     }
 
     @Test func tunnelCommandServiceUsesBoundedExponentialReconnectBackoff() {

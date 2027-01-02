@@ -56,7 +56,7 @@ def render_portal_html(
             "never": "长期有效",
             "feeds": "客户端订阅地址",
             "quick_import": "一键导入客户端",
-            "qr_hint": "使用代理客户端扫码导入（Clash / v2rayN / sing-box / Shadowrocket / Surge / Loon）",
+            "qr_hint": "使用代理客户端扫码导入（RelayBox / Clash / v2rayN / sing-box / Shadowrocket / Surge / Loon）",
             "footer": "只读访客视图 · 仅展示当前订阅状态",
         }
         if is_zh
@@ -72,7 +72,7 @@ def render_portal_html(
             "never": "Never",
             "feeds": "Subscription Feeds",
             "quick_import": "Quick Import",
-            "qr_hint": "Scan with your proxy client (Clash / v2rayN / sing-box / Shadowrocket / Surge / Loon)",
+            "qr_hint": "Scan with your proxy client (RelayBox / Clash / v2rayN / sing-box / Shadowrocket / Surge / Loon)",
             "footer": "Read-only guest view · Shows only this subscription",
         }
     )

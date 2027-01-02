@@ -271,7 +271,7 @@ public enum ShareLinkParser {
         guard let components = URLComponents(string: urlString),
               let host = components.host, !host.isEmpty,
               let rawPort = components.port, let port = UInt16(exactly: rawPort),
-              let password = components.user, !password.isEmpty else {
+              let password = extractUserInfoSecret(from: components), !password.isEmpty else {
             return nil
         }
 
@@ -279,7 +279,7 @@ public enum ShareLinkParser {
         let query = queryDictionary(from: components)
 
         var server = ProxyServer(name: remarks, type: .trojan, host: stripIPv6Brackets(host), port: port)
-        server.password = password.removingPercentEncoding ?? password
+        server.password = password
         server.enableTLS = true
         server.allowInsecure = isTruthy(query["allowinsecure"]) || isTruthy(query["insecure"])
         server.serverName = nonEmpty(query["sni"]) ?? nonEmpty(query["peer"])
@@ -294,7 +294,7 @@ public enum ShareLinkParser {
     private static func parseHysteria2(_ urlString: String) -> ProxyServer? {
         guard let components = URLComponents(string: urlString),
               let host = components.host, !host.isEmpty,
-              let password = components.user, !password.isEmpty else {
+              let password = extractUserInfoSecret(from: components), !password.isEmpty else {
             return nil
         }
 
@@ -321,7 +321,7 @@ public enum ShareLinkParser {
         }
 
         var server = ProxyServer(name: remarks, type: .hysteria2, host: stripIPv6Brackets(host), port: port)
-        server.password = password.removingPercentEncoding ?? password
+        server.password = password
         server.enableTLS = true
         server.allowInsecure = isTruthy(query["insecure"]) || isTruthy(query["allowinsecure"])
         server.serverName = nonEmpty(query["sni"])
@@ -345,19 +345,10 @@ public enum ShareLinkParser {
               let rawPort = components.port, let port = UInt16(exactly: rawPort), port > 0 else {
             return nil
         }
-        // Preserve colons inside percent-encoded or raw userinfo passwords.
-        let rawAuth: String
-        if let rawUser = components.user, !rawUser.isEmpty {
-            if let rawPass = components.password, !rawPass.isEmpty {
-                rawAuth = "\(rawUser):\(rawPass)"
-            } else {
-                rawAuth = rawUser
-            }
-        } else {
+        // URLComponents.user and .password are already percent-decoded once by Foundation.
+        guard let password = extractUserInfoSecret(from: components), !password.isEmpty else {
             return nil
         }
-        let password = rawAuth.removingPercentEncoding ?? rawAuth
-        guard !password.isEmpty else { return nil }
 
         let remarks = decodedFragment(from: components) ?? "Imported AnyTLS"
         let query = queryDictionary(from: components)
@@ -383,8 +374,8 @@ public enum ShareLinkParser {
             return nil
         }
 
-        let uuid = rawUser.removingPercentEncoding ?? rawUser
-        let password = rawPassword.removingPercentEncoding ?? rawPassword
+        let uuid = rawUser
+        let password = rawPassword
         guard !uuid.isEmpty, !password.isEmpty else { return nil }
 
         let remarks = decodedFragment(from: components) ?? "Imported TUIC"
@@ -478,8 +469,25 @@ public enum ShareLinkParser {
     }
 
     private static func decodedFragment(from components: URLComponents) -> String? {
+        // URLComponents.fragment is already percent-decoded once by Foundation.
         guard let fragment = components.fragment, !fragment.isEmpty else { return nil }
-        return fragment.removingPercentEncoding ?? fragment
+        return fragment
+    }
+
+    private static func extractUserInfoSecret(from components: URLComponents) -> String? {
+        guard let rawUser = components.user, !rawUser.isEmpty else { return nil }
+        if let rawPass = components.password {
+            return "\(rawUser):\(rawPass)"
+        }
+        return rawUser
+    }
+
+    private static func urlComponentsHost(_ host: String) -> String {
+        let stripped = stripIPv6Brackets(host)
+        if stripped.contains(":") {
+            return "[\(stripped)]"
+        }
+        return stripped
     }
 
     private static func applyTransport(to server: inout ProxyServer, query: [String: String]) {
@@ -572,7 +580,7 @@ public enum ShareLinkParser {
         var components = URLComponents()
         components.scheme = "ss"
         components.user = userInfo
-        components.host = server.host
+        components.host = urlComponentsHost(server.host)
         components.port = Int(server.port)
         if let plugin = nonEmpty(server.plugin) {
             let pluginValue = nonEmpty(server.pluginOpts).map { "\(plugin);\($0)" } ?? plugin
@@ -587,7 +595,7 @@ public enum ShareLinkParser {
         var components = URLComponents()
         components.scheme = "vless"
         components.user = uuid
-        components.host = server.host
+        components.host = urlComponentsHost(server.host)
         components.port = Int(server.port)
 
         var items: [URLQueryItem] = []
@@ -657,7 +665,7 @@ public enum ShareLinkParser {
         var components = URLComponents()
         components.scheme = "trojan"
         components.user = password
-        components.host = server.host
+        components.host = urlComponentsHost(server.host)
         components.port = Int(server.port)
         var items: [URLQueryItem] = []
         if let sni = nonEmpty(server.serverName) {
@@ -683,7 +691,7 @@ public enum ShareLinkParser {
         var components = URLComponents()
         components.scheme = "hysteria2"
         components.user = password
-        components.host = server.host
+        components.host = urlComponentsHost(server.host)
         components.port = Int(server.port)
         var items: [URLQueryItem] = []
         if let sni = nonEmpty(server.serverName) {
@@ -718,7 +726,7 @@ public enum ShareLinkParser {
         var components = URLComponents()
         components.scheme = "anytls"
         components.user = password
-        components.host = server.host
+        components.host = urlComponentsHost(server.host)
         components.port = Int(server.port)
         var items: [URLQueryItem] = []
         if let sni = nonEmpty(server.serverName) {
@@ -747,7 +755,7 @@ public enum ShareLinkParser {
         components.scheme = "tuic"
         components.user = uuid
         components.password = password
-        components.host = server.host
+        components.host = urlComponentsHost(server.host)
         components.port = Int(server.port)
         var items: [URLQueryItem] = []
         if let sni = nonEmpty(server.serverName) {
@@ -800,9 +808,20 @@ public struct RelayBoxPairPayload: Equatable, Sendable {
     }
 }
 
+public struct RelayBoxSubscriptionSeed: Equatable, Sendable {
+    public let url: URL
+    public let name: String?
+
+    public init(url: URL, name: String? = nil) {
+        self.url = url
+        self.name = name
+    }
+}
+
 public enum DeepLinkAction: Equatable, Identifiable, Sendable {
     case importServer(ProxyServer)
     case importSubscription(URL)
+    case syncSubscriptions([RelayBoxSubscriptionSeed])
     case pairRemoteNode(RelayBoxPairPayload)
 
     public var id: String {
@@ -811,6 +830,8 @@ public enum DeepLinkAction: Equatable, Identifiable, Sendable {
             return "server-\(server.id.uuidString)"
         case .importSubscription(let url):
             return "sub-\(AppGroupStorage.redactedHost(for: url))-\(url.absoluteString.hashValue)"
+        case .syncSubscriptions(let seeds):
+            return "sync-\(seeds.count)-\(seeds.map { $0.url.absoluteString }.joined(separator: ",").hashValue)"
         case .pairRemoteNode(let payload):
             return "pair-\(AppGroupStorage.redactedHost(for: payload.url))-\(payload.url.absoluteString.hashValue)"
         }
@@ -852,11 +873,48 @@ public enum DeepLinkParser {
         }
 
         if host == "import" || host == "install-config" || host == "sub" {
-            let urlParam = components?.queryItems?.first(where: { $0.name.lowercased() == "url" })?.value
+            let items = components?.queryItems ?? []
+            let urlParam = items.first(where: { $0.name.lowercased() == "url" })?.value
             guard let urlParam, let subURL = validatedHTTPSubscriptionURL(urlParam) else {
                 return nil
             }
+            if let rawName = items.first(where: { $0.name.lowercased() == "name" })?.value?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !rawName.isEmpty {
+                return .syncSubscriptions([
+                    RelayBoxSubscriptionSeed(url: subURL, name: String(rawName.prefix(60)))
+                ])
+            }
             return .importSubscription(subURL)
+        }
+
+        if host == "sync" {
+            let items = components?.queryItems ?? []
+            guard let encoded = items.first(where: { $0.name.lowercased() == "subs" })?.value?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+                  !encoded.isEmpty,
+                  let decoded = ShareLinkParser.decodeBase64Public(encoded) else {
+                return nil
+            }
+            struct RawSeed: Decodable {
+                let url: String
+                let name: String?
+            }
+            guard let rawSeeds = try? JSONDecoder().decode([RawSeed].self, from: Data(decoded.utf8)),
+                  !rawSeeds.isEmpty,
+                  rawSeeds.count <= 12 else {
+                return nil
+            }
+            var validated: [RelayBoxSubscriptionSeed] = []
+            for item in rawSeeds {
+                guard let subURL = validatedHTTPSubscriptionURL(item.url) else {
+                    return nil
+                }
+                let trimmedName = item.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let name = (trimmedName?.isEmpty == false) ? trimmedName.map { String($0.prefix(60)) } : nil
+                validated.append(RelayBoxSubscriptionSeed(url: subURL, name: name))
+            }
+            return .syncSubscriptions(validated)
         }
 
         if host == "pair" {

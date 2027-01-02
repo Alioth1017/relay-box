@@ -152,6 +152,12 @@ def bump_release(
             "docs/index.html",
         ),
         (
+            repo_root / "docs" / "ios" / "index.html",
+            r'(class="meta-pill">)v[0-9][^·\s]*(\s*·)',
+            rf"\g<1>{tag}\g<2>",
+            "docs/ios/index.html",
+        ),
+        (
             repo_root / "README.md",
             r"(release-)v[0-9][^\s\"')-]+(-0b847a)",
             rf"\g<1>{tag}\g<2>",
@@ -180,6 +186,24 @@ def bump_release(
             r"(?m)(^MARKETING_VERSION\s*=\s*)[^\s]+",
             rf"\g<1>{bare}",
             "ios/Config/Version.xcconfig",
+        ),
+        (
+            repo_root / "ios" / "docs" / "external" / "README.md",
+            r"(\(`)v[0-9][^\s`]*(`\))",
+            rf"\g<1>{tag}\g<2>",
+            "ios/docs/external/README.md",
+        ),
+        (
+            repo_root / "ios" / "docs" / "external" / "app-store-description.md",
+            r"(?m)^(##? (?:App Store Listing Draft|What's New) \()v[0-9][^\s)]*(\))$",
+            rf"\g<1>{tag}\g<2>",
+            "ios/docs/external/app-store-description.md",
+        ),
+        (
+            repo_root / "ios" / "docs" / "external" / "support-site" / "index.html",
+            r"(Support Center · )v[0-9][^·\s<]*(\s*·)",
+            rf"\g<1>{tag}\g<2>",
+            "ios/docs/external/support-site/index.html",
         ),
     ]
 

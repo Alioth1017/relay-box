@@ -47,7 +47,10 @@ fn strip_windows_verbatim_str(raw: &str) -> Option<String> {
     }
     if let Some(rest) = raw.strip_prefix(r"\\?\") {
         let bytes = rest.as_bytes();
-        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && rest.len() < 260
+        if bytes.len() >= 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && rest.len() < 260
         {
             return Some(rest.to_string());
         }
@@ -654,14 +657,14 @@ impl SupervisorManager {
         let url = format!("http://127.0.0.1:{port}/api/proxies/select");
         let resp = self
             .client
-            .post(&url)
+            .put(&url)
             .header("Cookie", format!("relay_session={}", sess.cookie))
             .header("X-CSRF-Token", sess.csrf_token)
             .json(&json!({ "group": clean_group, "candidate": clean_cand }))
             .timeout(Duration::from_secs(5))
             .send()
             .await
-            .map_err(|e| format!("local POST /api/proxies/select failed: {e}"))?;
+            .map_err(|e| format!("local PUT /api/proxies/select failed: {e}"))?;
         if resp.status().as_u16() == 401 {
             self.inner.lock().await.session = None;
             return Err("local session expired".to_string());
@@ -828,6 +831,60 @@ impl SupervisorManager {
             .ok_or_else(|| "settings payload is not an object".to_string())?;
         obj.insert("tun_enabled".to_string(), Value::Bool(enabled));
         self.save_local_settings(settings, skip_reload).await
+    }
+
+    pub fn read_log_level(&self) -> String {
+        let raw = std::fs::read_to_string(self.paths.data_dir.join("settings.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| {
+                v.get("log_level")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            });
+        match raw
+            .as_deref()
+            .map(str::trim)
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("warn") | Some("warning") => "warn".to_string(),
+            Some("debug") | Some("trace") => "debug".to_string(),
+            _ => "info".to_string(),
+        }
+    }
+
+    pub async fn set_log_level(&self, level: &str, skip_reload: bool) -> Result<(), String> {
+        let clean = match level.trim().to_ascii_lowercase().as_str() {
+            "warn" => "warn",
+            "info" => "info",
+            "debug" => "debug",
+            _ => return Err("log_level must be warn, info, or debug".to_string()),
+        };
+        let mut settings = self.fetch_local_settings().await?;
+        let obj = settings
+            .as_object_mut()
+            .ok_or_else(|| "settings payload is not an object".to_string())?;
+        obj.insert("log_level".to_string(), Value::String(clean.to_string()));
+        self.save_local_settings(settings, skip_reload).await
+    }
+
+    pub async fn fetch_connections_summary(&self) -> Value {
+        let Ok((port, sess)) = self.ensure_session().await else {
+            return Value::Null;
+        };
+        let url = format!("http://127.0.0.1:{port}/api/connections");
+        let resp = self
+            .client
+            .get(&url)
+            .header("Cookie", format!("relay_session={}", sess.cookie))
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await;
+        match resp {
+            Ok(r) if r.status().is_success() => r.json().await.unwrap_or(Value::Null),
+            _ => Value::Null,
+        }
     }
 
     pub async fn sync_subscriptions(&self, force_reload: bool) -> Result<Value, String> {
@@ -1899,7 +1956,9 @@ mod tests {
         let server = tokio::spawn(async move {
             if let Ok((mut stream, _)) = listener.accept().await {
                 let _ = stream
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    )
                     .await;
             }
         });

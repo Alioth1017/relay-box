@@ -45,17 +45,25 @@ GUM = _load_manifest_module()
 
 class TestStageResources(unittest.TestCase):
     def test_constants_and_targets(self) -> None:
-        self.assertEqual(SR.SING_BOX_VERSION, "1.14.11")
+        lock_path = Path(__file__).resolve().parents[1] / "sing-box.lock.json"
+        lock = json.loads(lock_path.read_text(encoding="utf-8"))
+        self.assertEqual(SR.SING_BOX_VERSION, lock["version"])
         self.assertEqual(SR.WINTUN_VERSION, "0.14.1")
         self.assertIn("test", SR.TRIM_STDLIB_DIRS)
         self.assertIn("tkinter", SR.TRIM_STDLIB_DIRS)
         expected_triples = {
-            "aarch64-apple-darwin",
-            "x86_64-apple-darwin",
-            "x86_64-pc-windows-msvc",
-            "x86_64-unknown-linux-gnu",
+            "aarch64-apple-darwin": "darwin-arm64",
+            "x86_64-apple-darwin": "darwin-amd64",
+            "x86_64-pc-windows-msvc": "windows-amd64",
+            "x86_64-unknown-linux-gnu": "linux-amd64",
         }
-        self.assertEqual(set(SR.TARGET_MAP.keys()), expected_triples)
+        self.assertEqual(set(SR.TARGET_MAP.keys()), set(expected_triples.keys()))
+        for triple, plat_key in expected_triples.items():
+            self.assertEqual(
+                SR.TARGET_MAP[triple].sing_box_sha256,
+                lock["archives"][plat_key]["sha256"],
+                f"lockfile digest mismatch for {triple}",
+            )
         self.assertTrue(SR.TARGET_MAP["x86_64-pc-windows-msvc"].needs_wintun)
         self.assertFalse(SR.TARGET_MAP["aarch64-apple-darwin"].needs_wintun)
 
@@ -198,7 +206,7 @@ class TestStageResources(unittest.TestCase):
             with redirect_stdout(buf):
                 rc = SR.main(["--target", "aarch64-apple-darwin", "--out-dir", str(out_dir), "--dry-run"])
             self.assertEqual(rc, 0)
-            self.assertIn("sing-box-1.14.11", buf.getvalue())
+            self.assertIn(f"sing-box-{SR.SING_BOX_VERSION}", buf.getvalue())
 
             # --check fails when empty
             self.assertEqual(

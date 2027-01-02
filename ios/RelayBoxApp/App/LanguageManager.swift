@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
 
 class LanguageManager: ObservableObject, @unchecked Sendable {
     static let shared = LanguageManager()
@@ -16,6 +19,7 @@ class LanguageManager: ObservableObject, @unchecked Sendable {
     }()
     
     init() {
+        AppGroupStorage.groupDefaults?.set(languageCode, forKey: "selectedLanguage")
         if languageCode == "system" {
             bundle = nil // Use main bundle default behavior? No, main bundle follows system.
         } else {
@@ -25,6 +29,7 @@ class LanguageManager: ObservableObject, @unchecked Sendable {
     
     func setLanguage(_ code: String) {
         languageCode = code
+        AppGroupStorage.groupDefaults?.set(code, forKey: "selectedLanguage")
         if code == "system" {
             bundle = nil
         } else if let path = Bundle.main.path(forResource: code, ofType: "lproj"),
@@ -33,6 +38,9 @@ class LanguageManager: ObservableObject, @unchecked Sendable {
         } else {
             bundle = nil // Fallback
         }
+        #if canImport(WidgetKit)
+        WidgetCenter.shared.reloadAllTimelines()
+        #endif
         updateId = UUID()
     }
     

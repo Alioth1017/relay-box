@@ -6,11 +6,10 @@
 */
 
 // Tabs
-"home_tab" = "Inicio";
+"home_tab" = "Conectar";
 "settings_tab" = "Ajustes";
 
 // Home
-"global_routing" = "Enrutamiento Global";
 "rules" = "Reglas";
 "global" = "Global";
 "direct" = "Directo";
@@ -93,7 +92,7 @@
 "minutes_suffix" = " min";
 "seconds_suffix" = " s";
 "hours_suffix" = " h";
-"auto_refresh_footer" = "Cuando está habilitado, la prueba de latencia se ejecutará automáticamente en segundo plano (si la aplicación está activa) en el intervalo especificado.";
+"auto_refresh_footer" = "Cuando está habilitado, las pruebas de latencia se ejecutan automáticamente en el intervalo especificado mientras la app está abierta en primer plano.";
 
 // Protocol Settings
 "udp_forwarding" = "Reenvío UDP";
@@ -108,9 +107,7 @@
 "allow_lan" = "Permitir Conexión LAN";
 
 // Config
-"config" = "Configuración";
-"config_file" = "Archivo de Configuración";
-"edit_config" = "Editar Configuración";
+"config" = "Reglas personalizadas";
 "no_rules" = "Sin reglas configuradas";
 "add_rule" = "Añadir Regla";
 "policy" = "Política";
@@ -148,7 +145,7 @@
 "lan_running_via_vpn" = "Proxy LAN activo vía VPN (mixed-in) en el puerto %@";
 "lan_proxy_requires_vpn" = "Se inicia vía VPN (sing-box mixed-in) al conectar";
 "fake_ip" = "FakeIP DNS";
-"fake_ip_footer" = "Acelera la resolución de dominios dentro de sing-box TUN devolviendo direcciones FakeIP locales.";
+"fake_ip_footer" = "Devuelve una IP virtual local para que las apps conecten más rápido sin esperar al DNS remoto.";
 "auto_select" = "Auto (URLTest)";
 "auto_select_desc" = "Selecciona automáticamente el nodo más rápido.";
 "close_connection" = "Cerrar conexión";
@@ -176,8 +173,14 @@
 "transport_path" = "Ruta";
 "transport_host" = "Cabecera Host";
 "grpc_service_name" = "Nombre del servicio gRPC";
-"builtin_rule_sets" = "Conjuntos de reglas remotos (.srs)";
-"builtin_rule_sets_footer" = "Opcional: descarga conjuntos binarios geosite/geoip para tráfico directo CN y bloqueo de anuncios.";
+"builtin_rule_sets" = "Conjuntos de reglas GEO (.srs)";
+"builtin_rule_sets_footer" = "Activado por defecto: usa reglas offline .srs integradas con actualización automática para tráfico directo regional y bloqueo de anuncios.";
+"rule_set_source" = "Fuente de reglas";
+"geo_update_now" = "Actualizar GEO";
+"geo_updating" = "Actualizando…";
+"geo_builtin_offline" = "Reglas offline integradas listas";
+"geo_last_updated_format" = "Actualizado: %@";
+"geo_update_failed" = "Error al actualizar; se mantienen reglas offline";
 "import_profile_summary" = "Se importaron %lld servidor(es) y %lld regla(s).";
 "subscription_info" = "Info de suscripción";
 "subscription_traffic" = "Tráfico usado";
@@ -199,7 +202,7 @@
 "detour_proxy" = "Proxy de desvío (Detour)";
 "remote_dns_server" = "Servidor";
 "on_demand_vpn" = "VPN bajo demanda";
-"on_demand_excluded_ssids" = "SSID Wi-Fi excluidos (separados por comas)";
+"on_demand_excluded_ssids" = "Redes Wi-Fi de confianza";
 "on_demand_footer" = "Conecta automáticamente en redes no confiables y desconecta en los Wi-Fi de confianza indicados.";
 "share_server" = "Compartir nodo";
 "copy_share_link" = "Copiar enlace";
@@ -222,7 +225,7 @@
 "nat_filtering" = "Filtrado NAT";
 "stun_requires_vpn" = "Conecta la VPN para ejecutar diagnósticos STUN mediante el núcleo.";
 "stun_testing" = "Probando NAT y dirección externa...";
-"stun_footer" = "Solo se ejecuta cuando pulsas el botón. Consulta el servidor STUN por la salida elegida.";
+"stun_footer" = "Solo al tocar. Comprueba tu IP pública y tipo de NAT (clave para juegos y llamadas de voz).";
 "nat_endpoint_independent" = "Independiente del endpoint (Full Cone)";
 "nat_address_dependent" = "Dependiente de la dirección (Restricted)";
 "nat_address_port_dependent" = "Dependiente de dirección y puerto (Symmetric)";
@@ -237,11 +240,11 @@
 "no_custom_rule_sets" = "Sin conjuntos personalizados";
 "add_rule_set" = "Añadir conjunto";
 "rule_set_presets" = "Preajustes";
-"rule_set_https_only" = "Solo se admiten URL HTTPS .srs (máximo 16).";
+"rule_set_https_only" = "Solo se permiten URLs HTTPS .srs (hasta 24 conjuntos).";
 "network_quality" = "Calidad de red";
 "run_network_quality" = "Ejecutar prueba de calidad";
 "network_quality_testing" = "Midiendo velocidad y respuesta...";
-"network_quality_footer" = "Prueba opcional mediante el punto de prueba de red de Apple por la salida elegida.";
+"network_quality_footer" = "Solo al tocar. Mide velocidad y respuesta RPM (más RPM = navegación más ágil).";
 "responsiveness_rpm" = "Respuesta (RPM)";
 "idle_latency" = "Latencia inactiva";
 "search_connections" = "Buscar conexiones...";
@@ -250,38 +253,31 @@
 "chain" = "Cadena";
 
 // Phase 8 (Hiddify UI Alignment - Phase A)
-"proxies_tab" = "Proxies";
-"config_options_tab" = "Opciones";
-"more_tab" = "Más";
+"proxies_tab" = "Nodos";
+"config_options_tab" = "Enrutamiento";
 "logs_and_monitor" = "Monitor y registros";
 "appearance" = "Apariencia";
 "theme_system" = "Sistema";
 "theme_light" = "Claro";
 "theme_dark" = "Oscuro";
 "theme_true_black" = "Negro puro";
-"quick_settings" = "Ajustes rápidos";
 "connecting_status" = "Conectando...";
 "disconnecting_status" = "Desconectando...";
 "live_traffic" = "Bajada";
 "connections_count" = "Conexiones";
-"profiles" = "Perfiles";
-"all_profiles" = "Todos los perfiles";
 "local_nodes" = "Nodos locales";
-"add_profile" = "Añadir perfil";
+"add_profile" = "Importar nodos";
 "add_from_clipboard" = "Añadir desde portapapeles";
 "clipboard_empty" = "El portapapeles está vacío";
 "nodes_count_format" = "%lld nodo(s)";
 "days_remaining_format" = "%lldd restantes";
 "expired" = "Expirado";
-"profile_switched" = "Perfil cambiado";
 "no_profiles_title" = "Sin perfiles aún";
 "no_profiles_subtitle" = "Importa una suscripción, enlace compartido o archivo local para comenzar.";
 
 // Phase 9 (Full Hiddify Redesign)
 "route_path_title" = "Ruta · Toca para cambiar nodo";
 "this_device" = "Dispositivo";
-"ads_short" = "Ads";
-"fragment_short" = "Frag";
 "pin_node" = "Fijar";
 "unpin_node" = "Desfijar";
 "pinned_node" = "Fijado";
@@ -305,7 +301,7 @@
 "warp_mode_proxy_over_warp" = "Proxy sobre WARP (Ocultar IP)";
 "warp_mode_warp_over_proxy" = "WARP sobre Proxy (Evadir entrada)";
 "warp_mode_standalone" = "WARP independiente";
-"warp_security_footer" = "Las claves se guardan solo en el App Group local protegido y nunca se registran.";
+"warp_security_footer" = "Las claves privadas se guardan en el Llavero del dispositivo y las instantáneas del túnel en el contenedor App Group protegido. Nunca se registran ni se envían por XPC.";
 "endpoint" = "Endpoint";
 "tls_and_mux_title" = "TLS Tricks y Mux";
 "global_tls_fragment" = "TLS Fragment global";
@@ -405,3 +401,156 @@
 "remote_remember_keychain" = "Guardar contraseña en Llavero";
 "remote_doctor_title" = "Chequeo de 7 pasos";
 "deep_link_pair_node_msg" = "¿Vincular la pasarela remota %@ (SPKI: %@)?";
+
+// Batch 1 UX Optimizations
+"auto_select_enabled" = "Selección automática activada";
+"connect_this_node" = "Conectar este nodo";
+"selected_node_format" = "Seleccionado: %@";
+"switched_to_node_format" = "Cambiado a %@";
+"deleted_node_format" = "Eliminado: %@";
+"undo" = "Deshacer";
+"restored_node" = "Nodo restaurado";
+"testing_latency_short" = "Probando…";
+"ping_complete_format" = "Latencia: %lld/%lld disponibles";
+"importing_subscription" = "Obteniendo suscripción…";
+"scan_qr_from_photos" = "Elegir QR de Fotos";
+"qr_not_found_in_image" = "No se encontró código QR en la imagen";
+"routing_mode_switched_format" = "Modo: %@";
+
+// Batch 2 UX Optimizations
+"done" = "Listo";
+"edit_rule" = "Editar regla";
+"edit_rule_set" = "Editar conjunto de reglas";
+"search_rules" = "Buscar reglas...";
+"no_matching_rules" = "Sin reglas coincidentes";
+"reorder_rules" = "Reordenar";
+"move_to_top" = "Mover al inicio";
+"move_up" = "Subir";
+"move_down" = "Bajar";
+"default_short" = "Predet.";
+"expanded_state" = "Expandido";
+"collapsed_state" = "Contraído";
+"reset_network_defaults" = "Restablecer valores de red";
+"reset_network_defaults_desc" = "Restaura las opciones de enrutamiento, DNS, TUN y TLS/Mux a los valores recomendados. Tus nodos, suscripciones, reglas personalizadas y claves WARP no se eliminarán.";
+"reset_confirm_action" = "Restablecer";
+"network_defaults_restored" = "Valores de red restablecidos";
+
+// Deduplication & Consolidation
+"bulk_text_rules" = "Texto masivo";
+"enabled_by_global_setting" = "Activo por ajuste global";
+"manage_custom_rules" = "Gestionar reglas y .srs";
+
+// UI/UX 8-Feature Upgrade
+"quick_rule_from_conn" = "Crear regla de enrutamiento";
+"rule_match_suffix" = "Dominio raíz";
+"rule_match_exact" = "Host exacto";
+"rule_created_toast_format" = "Regla añadida: %@ → %@";
+"all_regions" = "Todas las regiones";
+"quick_switch_node" = "Cambio rápido";
+"view_all_nodes" = "Todos los nodos";
+"pinned_nodes_section" = "Fijados";
+"recommended_nodes_section" = "Recomendados";
+"auto_check_exit_ip" = "Comprobar IP de salida";
+"auto_check_exit_ip_desc" = "Verifica silenciosamente el país al conectar o cambiar de nodo";
+"routing_scenarios_title" = "Escenarios en un toque";
+"scenario_pack_ai" = "Asistentes IA";
+"scenario_pack_streaming" = "Streaming";
+"scenario_pack_telegram" = "Telegram";
+"scenario_pack_github" = "GitHub";
+"scenario_pack_apple_direct" = "Apple CN";
+"backup_and_restore" = "Copia y restauración";
+"backup_summary_format" = "%lld suscripciones · %lld nodos · %lld reglas";
+"backup_passphrase" = "Frase de contraseña";
+"backup_passphrase_confirm" = "Confirmar frase";
+"backup_passphrase_mismatch" = "Las frases no coinciden.";
+"backup_passphrase_too_short" = "La frase debe tener al menos 8 caracteres.";
+"backup_security_hint" = "Cifrado localmente con AES-256-GCM. No se puede recuperar la frase.";
+"export_encrypted_backup" = "Exportar copia cifrada";
+"backup_exported_success" = "Copia cifrada exportada";
+"restore_section_title" = "Restaurar desde archivo";
+"select_backup_file" = "Seleccionar archivo";
+"restore_backup_now" = "Descifrar y restaurar";
+"backup_restored_format" = "Se restauraron %lld nodos y ajustes";
+"deep_link_sync_subs_msg" = "¿Importar %lld suscripciones activas desde RelayBox?";
+"on_demand_mode_always" = "Siempre";
+"on_demand_mode_cellular" = "Solo móvil";
+"on_demand_mode_untrusted_wifi" = "Wi-Fi no confiable";
+"ssid_placeholder" = "Nombre de Wi-Fi (SSID)";
+"add_ssid" = "Añadir";
+"no_trusted_ssids_hint" = "Añade redes Wi-Fi de confianza para desconectar automáticamente.";
+"error_hint_unreachable" = "Conexión al nodo interrumpida o agotada";
+"error_hint_subscription" = "Se detectó un problema con la suscripción";
+"error_hint_core" = "Error de configuración del núcleo o túnel";
+"error_hint_no_servers" = "No hay nodos disponibles";
+"error_action_ping_switch" = "Probar y cambiar";
+"error_action_refresh_sub" = "Actualizar sub";
+"error_action_open_logs" = "Ver registros";
+
+// Plain-Language Technical Term Labels & Explanations
+"tun_stack_label" = "Pila de red (TUN)";
+"tun_stack_gvisor" = "Espacio usuario (gVisor)";
+"tun_stack_system" = "Sistema";
+"tun_stack_mixed" = "Mixto";
+"tun_stack_gvisor_desc" = "gVisor: mayor estabilidad y aislamiento en iOS (predeterminado recomendado).";
+"tun_stack_system_desc" = "Sistema: menor consumo, aunque puede variar según la red.";
+"tun_stack_mixed_desc" = "Mixto: TCP del sistema para velocidad y UDP gVisor para estabilidad.";
+"tun_mtu_label" = "Tamaño de paquete (MTU)";
+"tun_mtu_recommended" = "1500 (Recomendado)";
+"tun_mtu_desc" = "Tamaño máximo de paquete en bytes. Usa 1500 para compatibilidad; 4064/9000 en Wi-Fi rápido.";
+"strict_route_desc" = "Fuerza todo el tráfico por el túnel VPN para evitar fugas de IP/DNS.";
+"ipv6_support_desc" = "Permite tráfico IPv6; mantenlo desactivado si tu servidor no lo soporta.";
+"udp_forwarding_desc" = "Activa UDP para juegos, llamadas de voz y HTTP/3.";
+"remote_dns_type_label" = "Protocolo DNS remoto";
+"dns_type_doh" = "DoH (HTTPS)";
+"dns_type_dot" = "DoT (TLS)";
+"dns_type_doq" = "DoQ (QUIC)";
+"dns_type_udp" = "UDP (Sin cifrar)";
+"dns_type_doh_desc" = "Cifra DNS por HTTPS (puerto 443); máxima compatibilidad (recomendado).";
+"dns_type_dot_desc" = "Cifra DNS por TLS (puerto 853); baja latencia.";
+"dns_type_doq_desc" = "Cifra DNS por QUIC/UDP; más rápido en redes móviles inestables.";
+"dns_type_udp_desc" = "DNS tradicional sin cifrar; rápido pero fácil de bloquear o alterar.";
+"direct_dns_local_value" = "DNS local del sistema";
+"independent_dns_cache_desc" = "Separa la caché DNS por servidor para evitar interferencias.";
+"dns_strategy_prefer_ipv4" = "Preferir IPv4 (Recomendado)";
+"dns_strategy_ipv4_only" = "Solo IPv4";
+"dns_strategy_prefer_ipv6" = "Preferir IPv6";
+"allow_lan_desc" = "Comparte este puerto proxy con otros dispositivos en el mismo Wi-Fi.";
+"background_refresh_desc" = "Permite actualizaciones periódicas en segundo plano.";
+"rule_set_source_desc" = "Elige la fuente de reglas (SagerNet oficial o MetaCubeX).";
+"badge_tls_fragment" = "Fragmento";
+"badge_mux" = "Multiplex";
+"tls_record_fragment_desc" = "Divide registros TLS a nivel inferior para redes estrictas.";
+"mux_protocol_label" = "Protocolo multiplex (Mux)";
+"mux_protocol_desc" = "Se recomienda h2mux; smux y yamux son alternativas de compatibilidad.";
+"multiplex_padding_desc" = "Añade relleno aleatorio para ocultar el tamaño de los paquetes.";
+"rule_type_domain" = "Dominio exacto";
+"rule_type_domain_suffix" = "Sufijo de dominio";
+"rule_type_domain_keyword" = "Palabra clave";
+"rule_type_ip_cidr" = "Rango IPv4";
+"rule_type_ip_cidr6" = "Rango IPv6";
+"rule_type_geoip" = "País (GeoIP)";
+"rule_type_user_agent" = "User-Agent";
+"rule_type_match" = "Resto del tráfico";
+"core_ipc_connected" = "Núcleo conectado";
+"log_level_info" = "Info";
+"log_level_warn" = "Aviso";
+"log_level_error" = "Error";
+
+/* Localized Error Messages */
+"sub_err_invalid_url" = "URL de suscripción no válida.";
+"sub_err_network_format" = "Error de red: %@";
+"sub_err_empty_data" = "Respuesta vacía del servidor.";
+"sub_err_decoding_failed" = "No se pudo decodificar el contenido de la suscripción.";
+"sub_err_no_valid_servers" = "No se encontraron nodos proxy válidos en la suscripción.";
+"backup_err_weak_passphrase" = "La frase de contraseña debe tener al menos %d caracteres.";
+"backup_err_file_too_large" = "El archivo de respaldo supera el tamaño máximo permitido.";
+"backup_err_invalid_envelope" = "Formato de archivo de respaldo RelayBox no válido.";
+"backup_err_unsupported_version" = "Versión de formato de respaldo no compatible.";
+"backup_err_decryption_failed" = "Contraseña incorrecta o datos de respaldo dañados.";
+"backup_err_key_derivation" = "No se pudo derivar la clave de cifrado.";
+"auto_short" = "Auto";
+"log_level_debug" = "Depurar";
+"core_log_level" = "Nivel de registro";
+"export_diagnostics" = "Exportar diagnóstico";
+"debug_log_active_hint" = "El registro de depuración está activo; vuelve a Info tras diagnosticar para ahorrar memoria.";
+"url_test_probe_url" = "URL de prueba de latencia";

@@ -1,8 +1,6 @@
 import SwiftUI
 
 struct HiddifyProxiesView: View {
-    var embedded = false
-
     @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var vpnManager: VPNManager
     @EnvironmentObject private var configManager: ConfigManager
@@ -12,37 +10,65 @@ struct HiddifyProxiesView: View {
     @State private var searchText = ""
     @State private var sortOrder: ServerSortOrder = .latency
     @State private var filterMode: ProxyFilterMode = .all
+    @State private var selectedRegionFlag: String? = nil
     @State private var hasInitializedFilter = false
     @State private var activeSheet: ActiveSheet?
     @State private var pendingSheetAction: (() -> Void)?
     @State private var showingImporter = false
-    @State private var isTestingAll = false
+    @State private var userTriggeredBatchPing = false
+    @State private var deletedNodeUndo: DeletedNodeSnapshot?
     @State private var alertMessage: AppAlertMessage?
     @State private var showToast = false
     @State private var toastMessage = ""
     @State private var toastType: ToastView.ToastType = .success
 
-    enum ProxyFilterMode: Equatable, Hashable {
+    private struct DeletedNodeSnapshot: Equatable {
+        let server: ProxyServer
+        let index: Int?
+        let wasSelected: Bool
+        let wasPinned: Bool
+        let token: UUID
+    }
+
+    private var isBatchPinging: Bool {
+        configManager.isTestingLatencies || tunnelCommandService.isRunningURLTest
+    }
+
+    private var isEffectiveAutoSelected: Bool {
+        configManager.autoSelectOutbound
+    }
+
+    private var activeServerForIndicator: ProxyServer? {
+        if isEffectiveAutoSelected,
+           let resolvedID = tunnelCommandService.activeResolvedServerID,
+           let resolved = configManager.proxies.first(where: { $0.id == resolvedID }) {
+            return resolved
+        }
+        guard let selectedId = configManager.selectedServerId else { return nil }
+        return configManager.proxies.first(where: { $0.id == selectedId })
+    }
+
+    enum ProxyFilterMode: Equatable, Hashable, Sendable {
         case all
         case subscription(UUID)
         case local
     }
 
-    static func sourceGroupCount(
+    nonisolated static func sourceGroupCount(
         subscriptions: [ServerSubscription],
         manualProxies: [ProxyServer]
     ) -> Int {
         subscriptions.count + (manualProxies.isEmpty ? 0 : 1)
     }
 
-    static func shouldShowFilterStrip(
+    nonisolated static func shouldShowFilterStrip(
         subscriptions: [ServerSubscription],
         manualProxies: [ProxyServer]
     ) -> Bool {
         sourceGroupCount(subscriptions: subscriptions, manualProxies: manualProxies) >= 2
     }
 
-    static func resolvedFilter(
+    nonisolated static func resolvedFilter(
         selected: ProxyFilterMode,
         subscriptions: [ServerSubscription],
         manualProxies: [ProxyServer]
@@ -60,7 +86,7 @@ struct HiddifyProxiesView: View {
         }
     }
 
-    static func initialFilter(
+    nonisolated static func initialFilter(
         activeProfileId: UUID?,
         subscriptions: [ServerSubscription],
         manualProxies: [ProxyServer]
@@ -81,6 +107,8 @@ struct HiddifyProxiesView: View {
 
     enum ActiveSheet: Identifiable {
         case addProfile
+        case manageSubscriptions
+        case editSubscription(ServerSubscription)
         case qrScanner
         case manualInput
         case editServer(ProxyServer)
@@ -89,12 +117,24 @@ struct HiddifyProxiesView: View {
         var id: String {
             switch self {
             case .addProfile: return "addProfile"
+            case .manageSubscriptions: return "manageSubscriptions"
+            case .editSubscription(let sub): return "editSub_\(sub.id)"
             case .qrScanner: return "qrScanner"
             case .manualInput: return "manualInput"
             case .editServer(let server): return "editServer_\(server.id)"
             case .shareServer(let server): return "shareServer_\(server.id)"
             }
         }
+    }
+
+    private var focusedSubscription: ServerSubscription? {
+        if case .subscription(let id) = effectiveFilterMode {
+            return configManager.subscriptions.first(where: { $0.id == id })
+        }
+        if configManager.subscriptions.count == 1 && configManager.manualProxies.isEmpty {
+            return configManager.subscriptions.first
+        }
+        return nil
     }
 
     private var shouldShowFilterStrip: Bool {
@@ -112,23 +152,66 @@ struct HiddifyProxiesView: View {
         )
     }
 
-    private var displayedProxies: [ProxyServer] {
-        let base: [ProxyServer]
+    struct RegionChipItem: Equatable, Identifiable, Sendable {
+        let flag: String
+        let count: Int
+        var id: String { flag }
+    }
+
+    nonisolated static func regionChips(for servers: [ProxyServer]) -> [RegionChipItem] {
+        var counts: [String: Int] = [:]
+        for server in servers {
+            let flag = HiddifyFlagHelper.flag(for: server.name)
+            counts[flag, default: 0] += 1
+        }
+        guard counts.count >= 2 else { return [] }
+        return counts
+            .map { RegionChipItem(flag: $0.key, count: $0.value) }
+            .sorted { lhs, rhs in
+                if lhs.flag == "🌐" { return false }
+                if rhs.flag == "🌐" { return true }
+                if lhs.count != rhs.count { return lhs.count > rhs.count }
+                return lhs.flag < rhs.flag
+            }
+    }
+
+    private var baseFilteredProxies: [ProxyServer] {
         switch effectiveFilterMode {
         case .all:
-            base = configManager.proxies
+            return configManager.proxies
         case .subscription(let subscriptionId):
-            base = configManager.proxies(for: subscriptionId)
+            return configManager.proxies(for: subscriptionId)
         case .local:
-            base = configManager.manualProxies
+            return configManager.manualProxies
+        }
+    }
+
+    private var availableRegionChips: [RegionChipItem] {
+        Self.regionChips(for: baseFilteredProxies)
+    }
+
+    private var activeRegionFlag: String? {
+        guard let selectedRegionFlag,
+              availableRegionChips.contains(where: { $0.flag == selectedRegionFlag }) else {
+            return nil
+        }
+        return selectedRegionFlag
+    }
+
+    private var displayedProxies: [ProxyServer] {
+        let regionScoped: [ProxyServer]
+        if let flag = activeRegionFlag {
+            regionScoped = baseFilteredProxies.filter { HiddifyFlagHelper.flag(for: $0.name) == flag }
+        } else {
+            regionScoped = baseFilteredProxies
         }
 
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let filtered: [ProxyServer]
         if query.isEmpty {
-            filtered = base
+            filtered = regionScoped
         } else {
-            filtered = base.filter { server in
+            filtered = regionScoped.filter { server in
                 server.name.lowercased().contains(query)
                     || server.type.rawValue.lowercased().contains(query)
                     || ProtocolTagHelper.summary(for: server).lowercased().contains(query)
@@ -177,13 +260,57 @@ struct HiddifyProxiesView: View {
 
             VStack(spacing: 10) {
                 HiddifyPageHeader(title: L("proxies_tab"), leading: .none) {
-                    HiddifyPillButton(
-                        title: L(sortOrder.rawValue),
-                        tint: HiddifyPalette.brandIndigo
-                    ) {
-                        let all = ServerSortOrder.allCases
-                        if let idx = all.firstIndex(of: sortOrder) {
-                            sortOrder = all[(idx + 1) % all.count]
+                    Menu {
+                        ForEach(ServerSortOrder.allCases, id: \.self) { order in
+                            Button {
+                                sortOrder = order
+                                HiddifyHaptics.impact(.light)
+                            } label: {
+                                Label(
+                                    L(order.rawValue),
+                                    systemImage: sortOrder == order ? "checkmark" : ""
+                                )
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.up.arrow.down")
+                                .font(.caption2.weight(.bold))
+                            Text(L(sortOrder.rawValue))
+                                .font(.caption2.weight(.bold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(HiddifyPalette.brandIndigo)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(
+                            Capsule().fill(
+                                HiddifyPalette.pillBackground(
+                                    HiddifyPalette.brandIndigo,
+                                    scheme: colorScheme,
+                                    trueBlack: themeManager.isTrueBlack
+                                )
+                            )
+                        )
+                        .overlay(
+                            Capsule().stroke(
+                                HiddifyPalette.pillBorder(
+                                    HiddifyPalette.brandIndigo,
+                                    scheme: colorScheme,
+                                    trueBlack: themeManager.isTrueBlack
+                                ),
+                                lineWidth: 1
+                            )
+                        )
+                    }
+                    .accessibilityLabel(L(sortOrder.rawValue))
+
+                    if !configManager.subscriptions.isEmpty {
+                        HiddifyCircleIconButton(
+                            systemName: "link",
+                            accessibilityLabel: L("subscriptions")
+                        ) {
+                            activeSheet = .manageSubscriptions
                         }
                     }
 
@@ -207,6 +334,15 @@ struct HiddifyProxiesView: View {
 
                 if shouldShowFilterStrip {
                     filterPillStrip
+                }
+
+                if !availableRegionChips.isEmpty {
+                    regionChipStrip
+                }
+
+                if let focusedSub = focusedSubscription {
+                    inlineSubscriptionBanner(focusedSub)
+                        .padding(.horizontal, 16)
                 }
 
                 searchBar
@@ -243,10 +379,26 @@ struct HiddifyProxiesView: View {
                 }
             }
 
-            // Floating Ping-All Action Button
-            pingAllFAB
-                .padding(.trailing, 16)
-                .padding(.bottom, 16)
+            // Bottom Undo Banner + Floating Ping-All Action Button
+            HStack(alignment: .bottom, spacing: 10) {
+                if let undo = deletedNodeUndo {
+                    undoDeleteBanner(undo)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .task(id: undo.token) {
+                            try? await Task.sleep(for: .seconds(4.5))
+                            guard !Task.isCancelled else { return }
+                            withAnimation(.snappy(duration: 0.25)) {
+                                if deletedNodeUndo?.token == undo.token {
+                                    deletedNodeUndo = nil
+                                }
+                            }
+                        }
+                }
+                Spacer(minLength: 0)
+                pingAllFAB
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 16)
         }
         .toolbar(.hidden, for: .navigationBar)
         .sheet(item: $activeSheet, onDismiss: {
@@ -273,11 +425,34 @@ struct HiddifyProxiesView: View {
                         pendingSheetAction = { showingImporter = true }
                         activeSheet = nil
                     },
-                    onSubscriptionSubmitted: { urlString, name in
+                    onSubscriptionSubmitted: { urlString, name, intervalHours in
                         activeSheet = nil
-                        handleSubscriptionImport(urlString: urlString, name: name)
+                        handleSubscriptionImport(urlString: urlString, name: name, updateIntervalHours: intervalHours)
                     }
                 )
+                .hiddifySheetBackground()
+            case .manageSubscriptions:
+                HiddifyProfilesSheetView(
+                    onSelectSubscription: { subID in
+                        filterMode = Self.resolvedFilter(
+                            selected: .subscription(subID),
+                            subscriptions: configManager.subscriptions,
+                            manualProxies: configManager.manualProxies
+                        )
+                    },
+                    onSelectLocalNodes: {
+                        filterMode = Self.resolvedFilter(
+                            selected: .local,
+                            subscriptions: configManager.subscriptions,
+                            manualProxies: configManager.manualProxies
+                        )
+                    }
+                )
+                .hiddifySheetBackground()
+            case .editSubscription(let sub):
+                NavigationStack {
+                    SubscriptionEditView(mode: .edit(sub), isModalRoot: true)
+                }
                 .hiddifySheetBackground()
             case .qrScanner:
                 QRScannerView { code in
@@ -334,6 +509,27 @@ struct HiddifyProxiesView: View {
             } else {
                 filterMode = effectiveFilterMode
             }
+            consumePendingNavigationIntents()
+        }
+        .onChange(of: configManager.pendingProxySubscriptionId) { _, _ in
+            consumePendingNavigationIntents()
+        }
+        .onChange(of: configManager.pendingOpenAddProfile) { _, _ in
+            consumePendingNavigationIntents()
+        }
+        .onChange(of: isBatchPinging) { wasPinging, nowPinging in
+            if wasPinging && !nowPinging && userTriggeredBatchPing {
+                userTriggeredBatchPing = false
+                let reachable = displayedProxies.filter { (configManager.serverLatencies[$0.id] ?? -1) > 0 }.count
+                presentToast(
+                    String(format: L("ping_complete_format"), Int64(reachable), Int64(displayedProxies.count)),
+                    type: reachable > 0 ? .success : .info
+                )
+                HiddifyHaptics.notify(reachable > 0 ? .success : .warning)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .dismissModalSheetsForDeepLink)) { _ in
+            activeSheet = nil
         }
         .onChange(of: configManager.activeProfileId) { _, newProfileId in
             if let newProfileId {
@@ -351,36 +547,38 @@ struct HiddifyProxiesView: View {
     // MARK: - Subviews
 
     private var filterPillStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let activeSubID = activeServerForIndicator?.subscriptionId
+        let hasActiveNode = activeServerForIndicator != nil
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 filterPill(
                     title: "\(L("all")) (\(configManager.proxies.count))",
-                    isSelected: effectiveFilterMode == .all
+                    isSelected: effectiveFilterMode == .all,
+                    hasActiveDot: false
                 ) {
+                    configManager.activeProfileId = nil
                     filterMode = .all
-                    if configManager.activeProfileId != nil {
-                        configManager.selectProfile(nil)
-                    }
                 }
 
                 ForEach(configManager.subscriptions) { sub in
                     let count = configManager.proxies(for: sub.id).count
                     filterPill(
                         title: "\(sub.name) (\(count))",
-                        isSelected: effectiveFilterMode == .subscription(sub.id)
+                        isSelected: effectiveFilterMode == .subscription(sub.id),
+                        hasActiveDot: hasActiveNode && activeSubID == sub.id
                     ) {
+                        configManager.activeProfileId = sub.id
                         filterMode = .subscription(sub.id)
-                        if configManager.activeProfileId != sub.id {
-                            configManager.selectProfile(sub.id)
-                        }
                     }
                 }
 
                 if !configManager.manualProxies.isEmpty {
                     filterPill(
                         title: "\(L("local_nodes")) (\(configManager.manualProxies.count))",
-                        isSelected: effectiveFilterMode == .local
+                        isSelected: effectiveFilterMode == .local,
+                        hasActiveDot: hasActiveNode && activeSubID == nil
                     ) {
+                        configManager.activeProfileId = nil
                         filterMode = .local
                     }
                 }
@@ -389,27 +587,228 @@ struct HiddifyProxiesView: View {
         }
     }
 
-    private func filterPill(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+    private func filterPill(
+        title: String,
+        isSelected: Bool,
+        hasActiveDot: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
         Button {
             action()
             HiddifyHaptics.impact(.light)
         } label: {
+            HStack(spacing: 5) {
+                if hasActiveDot {
+                    Circle()
+                        .fill(isSelected ? Color.white : HiddifyPalette.connectedEmerald)
+                        .frame(width: 6, height: 6)
+                }
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(
+                Capsule()
+                    .fill(isSelected ? HiddifyPalette.solidIndigo : HiddifyPalette.controlSurface(colorScheme, trueBlack: themeManager.isTrueBlack))
+            )
+            .overlay(
+                Capsule()
+                    .stroke(isSelected ? .clear : HiddifyPalette.controlBorder(colorScheme, trueBlack: themeManager.isTrueBlack), lineWidth: 1)
+            )
+            .foregroundStyle(isSelected ? Color.white : HiddifyPalette.unselectedLabel(colorScheme))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func inlineSubscriptionBanner(_ sub: ServerSubscription) -> some View {
+        let isRefreshing = configManager.refreshingSubscriptionIDs.contains(sub.id)
+        return HiddifyCard(cornerRadius: 14, padding: 11) {
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: "link.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(HiddifyPalette.brandViolet)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(sub.name)
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            if let expireAt = sub.expireAt {
+                                let days = Calendar.current.dateComponents([.day], from: Date(), to: expireAt).day ?? 0
+                                HiddifyBadge(
+                                    text: days < 0 ? L("expired") : String(format: L("days_remaining_format"), days),
+                                    tint: days < 0 ? HiddifyPalette.errorRose : (days <= 7 ? HiddifyPalette.connectingAmber : HiddifyPalette.connectedEmerald)
+                                )
+                            }
+                        }
+                        if let total = sub.totalBytes, total > 0 {
+                            let used = max(0, (sub.uploadBytes ?? 0) + (sub.downloadBytes ?? 0))
+                            Text("\(ConnectionMonitor.formatBytes(Double(used))) / \(ConnectionMonitor.formatBytes(Double(total)))")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("\(L("updated_prefix"))\(sub.lastUpdated?.formatted(date: .numeric, time: .shortened) ?? L("never"))")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if let webURL = sub.webPageURL {
+                        Link(destination: webURL) {
+                            Image(systemName: "safari")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(HiddifyPalette.brandIndigo)
+                                .frame(width: 28, height: 28)
+                                .background(Circle().fill(HiddifyPalette.controlSurface(colorScheme, trueBlack: themeManager.isTrueBlack)))
+                                .overlay(Circle().stroke(HiddifyPalette.controlBorder(colorScheme, trueBlack: themeManager.isTrueBlack), lineWidth: 1))
+                        }
+                        .accessibilityLabel(L("subscription_website"))
+                    }
+
+                    if let supportURL = sub.supportURL {
+                        Link(destination: supportURL) {
+                            Image(systemName: "questionmark.circle")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(HiddifyPalette.connectedTeal)
+                                .frame(width: 28, height: 28)
+                                .background(Circle().fill(HiddifyPalette.controlSurface(colorScheme, trueBlack: themeManager.isTrueBlack)))
+                                .overlay(Circle().stroke(HiddifyPalette.controlBorder(colorScheme, trueBlack: themeManager.isTrueBlack), lineWidth: 1))
+                        }
+                        .accessibilityLabel(L("subscription_support"))
+                    }
+
+                    Button {
+                        guard !isRefreshing else { return }
+                        HiddifyHaptics.impact(.light)
+                        configManager.refreshSubscription(sub.id) { result in
+                            DispatchQueue.main.async {
+                                switch result {
+                                case .success(let count):
+                                    presentToast(String(format: L("subscription_updated_nodes_format"), count), type: .success)
+                                    HiddifyHaptics.notify(.success)
+                                case .failure(let error):
+                                    presentToast(error.localizedDescription, type: .error)
+                                    HiddifyHaptics.notify(.error)
+                                }
+                            }
+                        }
+                    } label: {
+                        Group {
+                            if isRefreshing {
+                                ProgressView()
+                                    .scaleEffect(0.68)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(HiddifyPalette.brandIndigo)
+                            }
+                        }
+                        .frame(width: 28, height: 28)
+                        .background(Circle().fill(HiddifyPalette.pillBackground(HiddifyPalette.brandIndigo, scheme: colorScheme, trueBlack: themeManager.isTrueBlack)))
+                        .overlay(Circle().stroke(HiddifyPalette.pillBorder(HiddifyPalette.brandIndigo, scheme: colorScheme, trueBlack: themeManager.isTrueBlack), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isRefreshing)
+                    .accessibilityLabel(L("update_now"))
+
+                    Button {
+                        activeSheet = .editSubscription(sub)
+                        HiddifyHaptics.impact(.light)
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(HiddifyPalette.unselectedLabel(colorScheme))
+                            .frame(width: 28, height: 28)
+                            .background(Circle().fill(HiddifyPalette.controlSurface(colorScheme, trueBlack: themeManager.isTrueBlack)))
+                            .overlay(Circle().stroke(HiddifyPalette.controlBorder(colorScheme, trueBlack: themeManager.isTrueBlack), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L("edit_subscription"))
+                }
+
+                if let total = sub.totalBytes, total > 0 {
+                    let used = max(0, (sub.uploadBytes ?? 0) + (sub.downloadBytes ?? 0))
+                    let progress = min(1.0, Double(used) / Double(total))
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(HiddifyPalette.surfaceElevated(colorScheme, trueBlack: themeManager.isTrueBlack))
+                            Capsule()
+                                .fill(
+                                    LinearGradient(
+                                        colors: progress > 0.9
+                                            ? [HiddifyPalette.connectingAmber, HiddifyPalette.errorRose]
+                                            : [HiddifyPalette.brandIndigo, HiddifyPalette.connectedTeal],
+                                        startPoint: .leading,
+                                        endPoint: .trailing
+                                    )
+                                )
+                                .frame(width: max(6, geo.size.width * CGFloat(progress)))
+                        }
+                    }
+                    .frame(height: 4)
+                }
+            }
+        }
+    }
+
+    private var regionChipStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                regionChip(title: L("all_regions"), isSelected: activeRegionFlag == nil) {
+                    selectedRegionFlag = nil
+                }
+                ForEach(availableRegionChips) { chip in
+                    regionChip(title: "\(chip.flag) \(chip.count)", isSelected: activeRegionFlag == chip.flag) {
+                        selectedRegionFlag = (activeRegionFlag == chip.flag) ? nil : chip.flag
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private func regionChip(
+        title: String,
+        isSelected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            withAnimation(.snappy(duration: 0.2)) {
+                action()
+            }
+            HiddifyHaptics.impact(.light)
+        } label: {
             Text(title)
-                .font(.caption.weight(.semibold))
+                .font(.caption2.weight(.bold))
                 .lineLimit(1)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
                 .background(
                     Capsule()
-                        .fill(isSelected ? HiddifyPalette.solidIndigo : HiddifyPalette.controlSurface(colorScheme, trueBlack: themeManager.isTrueBlack))
+                        .fill(
+                            isSelected
+                                ? HiddifyPalette.solidTeal
+                                : HiddifyPalette.surfaceElevated(colorScheme, trueBlack: themeManager.isTrueBlack)
+                        )
                 )
                 .overlay(
                     Capsule()
-                        .stroke(isSelected ? .clear : HiddifyPalette.controlBorder(colorScheme, trueBlack: themeManager.isTrueBlack), lineWidth: 1)
+                        .stroke(
+                            isSelected ? Color.clear : HiddifyPalette.border(colorScheme, trueBlack: themeManager.isTrueBlack),
+                            lineWidth: 1
+                        )
                 )
                 .foregroundStyle(isSelected ? Color.white : HiddifyPalette.unselectedLabel(colorScheme))
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var searchBar: some View {
@@ -417,20 +816,13 @@ struct HiddifyProxiesView: View {
     }
 
     private var autoSelectHeroCard: some View {
-        let isAutoSelected = tunnelCommandService.isAutoGroupSelected
+        let isAutoSelected = isEffectiveAutoSelected
         let resolved = autoResolvedServer
         let resolvedLatency = resolved.flatMap { configManager.serverLatencies[$0.id] }
 
         return Button {
-            if vpnManager.status == .connected && tunnelCommandService.isAutoGroupAvailable {
-                tunnelCommandService.selectAutoOutbound()
-                toastMessage = L("auto_select")
-                showToast = true
-            } else if let best = resolved {
-                configManager.selectServer(id: best.id)
-                toastMessage = best.name
-                showToast = true
-            }
+            configManager.enableAutoSelect(preferredPool: displayedProxies)
+            presentToast(L("auto_select_enabled"), type: .success)
             HiddifyHaptics.impact(.light)
         } label: {
             HiddifyCard(
@@ -483,8 +875,10 @@ struct HiddifyProxiesView: View {
 
     private func nodeGridCard(_ server: ProxyServer) -> some View {
         let isPinned = configManager.isServerPinned(server.id)
-        let isSelected = !tunnelCommandService.isAutoGroupSelected && configManager.selectedServerId == server.id
-        let isAutoActive = tunnelCommandService.isAutoGroupSelected && tunnelCommandService.activeResolvedServerID == server.id
+        let isAutoSelected = isEffectiveAutoSelected
+        let isSelected = !isAutoSelected && configManager.selectedServerId == server.id
+        let isAutoActive = isAutoSelected && autoResolvedServer?.id == server.id
+        let isTestingThis = configManager.testingServerIDs.contains(server.id)
         let latency = configManager.serverLatencies[server.id]
 
         return HiddifyCard(
@@ -506,7 +900,8 @@ struct HiddifyProxiesView: View {
                         Image(systemName: isPinned ? "pin.fill" : "pin")
                             .font(.caption)
                             .foregroundStyle(isPinned ? HiddifyPalette.connectingAmber : Color.secondary.opacity(0.6))
-                            .padding(4)
+                            .padding(8)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(isPinned ? L("unpin_node") : L("pin_node"))
@@ -522,7 +917,10 @@ struct HiddifyProxiesView: View {
                 HStack {
                     HiddifySignalBars(latencyMs: latency)
                     Spacer()
-                    if let latency {
+                    if isTestingThis {
+                        ProgressView()
+                            .scaleEffect(0.7)
+                    } else if let latency {
                         Text(latency < 0 ? L("timeout") : "\(latency)ms")
                             .font(.caption2.weight(.bold).monospacedDigit())
                             .foregroundStyle(HiddifyPalette.latencyColor(for: latency))
@@ -542,8 +940,10 @@ struct HiddifyProxiesView: View {
 
     private func nodeListRow(_ server: ProxyServer) -> some View {
         let isPinned = configManager.isServerPinned(server.id)
-        let isSelected = !tunnelCommandService.isAutoGroupSelected && configManager.selectedServerId == server.id
-        let isAutoActive = tunnelCommandService.isAutoGroupSelected && tunnelCommandService.activeResolvedServerID == server.id
+        let isAutoSelected = isEffectiveAutoSelected
+        let isSelected = !isAutoSelected && configManager.selectedServerId == server.id
+        let isAutoActive = isAutoSelected && autoResolvedServer?.id == server.id
+        let isTestingThis = configManager.testingServerIDs.contains(server.id)
         let latency = configManager.serverLatencies[server.id]
 
         return HiddifyCard(
@@ -573,11 +973,16 @@ struct HiddifyProxiesView: View {
                 Spacer()
 
                 HiddifySignalBars(latencyMs: latency)
-                if let latency {
+                if isTestingThis {
+                    ProgressView()
+                        .scaleEffect(0.7)
+                        .frame(width: 46, alignment: .trailing)
+                } else if let latency {
                     Text(latency < 0 ? L("timeout") : "\(latency)ms")
                         .font(.caption2.weight(.bold).monospacedDigit())
                         .foregroundStyle(HiddifyPalette.latencyColor(for: latency))
-                        .frame(width: 46, alignment: .trailing)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
             .contentShape(Rectangle())
@@ -588,10 +993,22 @@ struct HiddifyProxiesView: View {
 
     @ViewBuilder
     private func nodeContextMenu(_ server: ProxyServer, isPinned: Bool) -> some View {
+        if !vpnManager.isConnected {
+            Button {
+                connectToNode(server)
+            } label: {
+                Label(L("connect_this_node"), systemImage: "power")
+            }
+        }
         Button {
             selectNode(server)
         } label: {
             Label(L("select"), systemImage: "checkmark.circle")
+        }
+        Button {
+            testSingleNodeLatency(server)
+        } label: {
+            Label(L("latency_test"), systemImage: "bolt.horizontal")
         }
         Button {
             configManager.togglePinServer(id: server.id)
@@ -611,8 +1028,7 @@ struct HiddifyProxiesView: View {
             }
         }
         Button(role: .destructive) {
-            configManager.deleteServer(id: server.id)
-            HiddifyHaptics.impact(.heavy)
+            deleteNodeWithUndo(server, isPinned: isPinned)
         } label: {
             Label(L("delete"), systemImage: "trash")
         }
@@ -631,10 +1047,49 @@ struct HiddifyProxiesView: View {
         }
     }
 
+    private func undoDeleteBanner(_ undo: DeletedNodeSnapshot) -> some View {
+        HStack(spacing: 10) {
+            Text(String(format: L("deleted_node_format"), undo.server.name))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Button {
+                configManager.restoreServer(
+                    undo.server,
+                    at: undo.index,
+                    wasSelected: undo.wasSelected,
+                    wasPinned: undo.wasPinned
+                )
+                withAnimation(.snappy(duration: 0.22)) {
+                    deletedNodeUndo = nil
+                }
+                presentToast(L("restored_node"), type: .success)
+                HiddifyHaptics.notify(.success)
+            } label: {
+                Text(L("undo"))
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(HiddifyPalette.brandIndigo)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            Capsule()
+                .fill(HiddifyPalette.surface(colorScheme, trueBlack: themeManager.isTrueBlack))
+        )
+        .overlay(
+            Capsule()
+                .stroke(HiddifyPalette.border(colorScheme, trueBlack: themeManager.isTrueBlack), lineWidth: 1)
+        )
+        .shadow(color: HiddifyPalette.shadowColor(colorScheme), radius: 10, x: 0, y: 4)
+    }
+
     private var pingAllFAB: some View {
-        Button {
-            guard !isTestingAll else { return }
-            isTestingAll = true
+        let isPinging = isBatchPinging
+        return Button {
+            guard !isPinging else { return }
+            userTriggeredBatchPing = true
             HiddifyHaptics.impact(.medium)
             if vpnManager.status == .connected && tunnelCommandService.isConnectedToCore {
                 tunnelCommandService.runURLTest()
@@ -643,37 +1098,92 @@ struct HiddifyProxiesView: View {
             }
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: isTestingAll ? "arrow.triangle.2.circlepath" : "bolt.fill")
-                    .font(.subheadline.weight(.bold))
-                    .rotationEffect(.degrees(isTestingAll ? 360 : 0))
-                    .animation(isTestingAll ? .linear(duration: 0.8).repeatForever(autoreverses: false) : .default, value: isTestingAll)
-                Text(L("ping_all"))
+                if isPinging {
+                    ProgressView()
+                        .tint(.white)
+                        .scaleEffect(0.75)
+                } else {
+                    Image(systemName: "bolt.fill")
+                        .font(.subheadline.weight(.bold))
+                }
+                Text(isPinging ? L("testing_latency_short") : L("ping_all"))
                     .font(.caption.weight(.bold))
             }
             .foregroundStyle(.white)
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
             .background(Capsule().fill(HiddifyPalette.brandGradient))
+            .opacity(isPinging ? 0.85 : 1.0)
             .shadow(color: HiddifyPalette.solidIndigo.opacity(colorScheme == .light ? 0.35 : 0.45), radius: 12, x: 0, y: 6)
         }
         .buttonStyle(.plain)
-        .task(id: isTestingAll) {
-            guard isTestingAll else { return }
-            try? await Task.sleep(for: .seconds(1.2))
-            guard !Task.isCancelled else { return }
-            isTestingAll = false
-        }
+        .disabled(isPinging)
     }
 
     // MARK: - Actions
 
-    private func selectNode(_ server: ProxyServer) {
-        let wasSame = (configManager.selectedServerId == server.id)
+    private func consumePendingNavigationIntents() {
+        if let subID = configManager.pendingProxySubscriptionId {
+            configManager.pendingProxySubscriptionId = nil
+            filterMode = Self.resolvedFilter(
+                selected: .subscription(subID),
+                subscriptions: configManager.subscriptions,
+                manualProxies: configManager.manualProxies
+            )
+        }
+        if configManager.pendingOpenAddProfile {
+            configManager.pendingOpenAddProfile = false
+            activeSheet = .addProfile
+        }
+    }
+
+    private func selectNode(_ server: ProxyServer, silentToast: Bool = false) {
         configManager.selectServer(id: server.id)
-        if wasSame && vpnManager.status == .connected && tunnelCommandService.isAutoGroupSelected {
-            tunnelCommandService.selectOutbound(serverID: server.id)
+        if effectiveFilterMode != .all,
+           configManager.activeProfileId != nil && configManager.activeProfileId != server.subscriptionId {
+            configManager.activeProfileId = server.subscriptionId
+        }
+        if !silentToast {
+            let msg = vpnManager.status == .connected
+                ? String(format: L("switched_to_node_format"), server.name)
+                : String(format: L("selected_node_format"), server.name)
+            presentToast(msg, type: .success)
         }
         HiddifyHaptics.impact(.light)
+    }
+
+    private func connectToNode(_ server: ProxyServer) {
+        selectNode(server, silentToast: true)
+        vpnManager.connect(with: server)
+        HiddifyHaptics.impact(.medium)
+    }
+
+    private func testSingleNodeLatency(_ server: ProxyServer) {
+        HiddifyHaptics.impact(.light)
+        if vpnManager.status == .connected
+            && tunnelCommandService.isConnectedToCore
+            && tunnelCommandService.canSwitchOutboundSeamlessly(to: server.id) {
+            configManager.testingServerIDs.insert(server.id)
+            tunnelCommandService.runURLTest()
+        } else {
+            configManager.testLatency(for: server)
+        }
+    }
+
+    private func deleteNodeWithUndo(_ server: ProxyServer, isPinned: Bool) {
+        let originalIndex = configManager.proxies.firstIndex(where: { $0.id == server.id })
+        let wasSelected = configManager.selectedServerId == server.id
+        configManager.deleteServer(id: server.id)
+        withAnimation(.snappy(duration: 0.22)) {
+            deletedNodeUndo = DeletedNodeSnapshot(
+                server: server,
+                index: originalIndex,
+                wasSelected: wasSelected,
+                wasPinned: isPinned,
+                token: UUID()
+            )
+        }
+        HiddifyHaptics.impact(.heavy)
     }
 
     private func presentToast(_ message: String, type: ToastView.ToastType) {
@@ -690,10 +1200,11 @@ struct HiddifyProxiesView: View {
         )
     }
 
-    private func handleSubscriptionImport(urlString: String, name: String) {
+    private func handleSubscriptionImport(urlString: String, name: String, updateIntervalHours: Int? = nil) {
         ProfileImportCoordinator.importSubscription(
             urlString: urlString,
             name: name,
+            updateIntervalHours: updateIntervalHours,
             configManager: configManager,
             onToast: { presentToast($0, type: $1) },
             onAlert: { alertMessage = $0 }

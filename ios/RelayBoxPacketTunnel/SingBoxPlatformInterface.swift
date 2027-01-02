@@ -210,6 +210,18 @@ final class SingBoxPlatformInterface: NSObject, LibboxPlatformInterfaceProtocol,
                 ipv6Settings.includedRoutes = ipv6Routes
                 ipv6Settings.excludedRoutes = ipv6Excluded
                 settings.ipv6Settings = ipv6Settings
+            } else if options.getStrictRoute() {
+                // Capture direct IPv6 literals into utun on dual-stack networks so they cannot leak outside VPN.
+                let sinkholeSettings = NEIPv6Settings(
+                    addresses: ["fdfe:dcba:9876::1"],
+                    networkPrefixLengths: [126]
+                )
+                sinkholeSettings.includedRoutes = [NEIPv6Route.default()]
+                let ipv6Excluded = collectRoutePrefixes(options.getInet6RouteExcludeAddress()).map {
+                    NEIPv6Route(destinationAddress: $0.address(), networkPrefixLength: NSNumber(value: $0.prefix()))
+                }
+                sinkholeSettings.excludedRoutes = ipv6Excluded
+                settings.ipv6Settings = sinkholeSettings
             }
         } else {
             if !ipv4Prefixes.isEmpty {
@@ -535,7 +547,18 @@ final class SingBoxPlatformInterface: NSObject, LibboxPlatformInterfaceProtocol,
         tunnel.reasserting = true
         defer { tunnel.reasserting = false }
         try? setTunnelNetworkSettingsSync(nil, on: tunnel)
-        try? setTunnelNetworkSettingsSync(settings, on: tunnel)
+        do {
+            try setTunnelNetworkSettingsSync(settings, on: tunnel)
+        } catch {
+            RBLogger.tunnel.warning("clearDNSCache restore failed once, retrying: \(error.localizedDescription)")
+            do {
+                try setTunnelNetworkSettingsSync(settings, on: tunnel)
+            } catch let retryError {
+                RBLogger.tunnel.error("clearDNSCache failed closed: \(retryError.localizedDescription)")
+                onStop()
+                tunnel.cancelTunnelWithError(retryError)
+            }
+        }
     }
 
     func localDNSTransport() -> (any LibboxLocalDNSTransportProtocol)? {

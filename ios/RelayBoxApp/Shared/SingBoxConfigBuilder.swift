@@ -94,7 +94,29 @@ public enum SingBoxConfigBuilder {
         return UUID(uuidString: rawUUID)
     }
 
+    public static func extractDefaultProxySelection(from configJSON: String) -> (groupTag: String, defaultTag: String)? {
+        guard let data = configJSON.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let outbounds = root["outbounds"] as? [[String: Any]] else {
+            return nil
+        }
+        for outbound in outbounds {
+            guard (outbound["type"] as? String) == "selector",
+                  let tag = outbound["tag"] as? String,
+                  tag == proxyGroupTag,
+                  let defaultTag = outbound["default"] as? String,
+                  !defaultTag.isEmpty,
+                  let members = outbound["outbounds"] as? [String],
+                  members.contains(defaultTag) else {
+                continue
+            }
+            return (tag, defaultTag)
+        }
+        return nil
+    }
+
     private static let geositeAdsTag = "geosite-category-ads-all"
+    private static let geositeNonCNTag = "geosite-geolocation-not-cn"
     private static let geositeCNTag = "geosite-cn"
     private static let geoipCNTag = "geoip-cn"
     private static let geositeIRTag = "geosite-ir"
@@ -114,6 +136,7 @@ public enum SingBoxConfigBuilder {
         let compiled = compileNodes(from: input)
         let selectedTag = outboundTag(for: input.selectedServer.id)
         let nodeTags = compiled.allTags
+        let autoTags = compiled.autoTags
 
         var outbounds: [SingBoxOutbound] = []
         var selectorMembers: [String] = []
@@ -123,14 +146,20 @@ public enum SingBoxConfigBuilder {
             selectorMembers.append(warpTag)
             defaultSelectorTag = warpTag
         }
-        if nodeTags.count >= 2 {
+        if autoTags.count >= 2 {
             selectorMembers.append(autoGroupTag)
+            if compiled.selectableWARPTag == nil && input.options.preferAutoOutbound {
+                defaultSelectorTag = autoGroupTag
+            }
+        } else if autoTags.count == 1,
+                  compiled.selectableWARPTag == nil && input.options.preferAutoOutbound {
+            defaultSelectorTag = autoTags[0]
         }
         selectorMembers.append(contentsOf: nodeTags)
 
         outbounds.append(makeSelectorOutbound(members: selectorMembers, defaultTag: defaultSelectorTag))
-        if nodeTags.count >= 2 {
-            outbounds.append(makeURLTestOutbound(members: nodeTags))
+        if autoTags.count >= 2 {
+            outbounds.append(makeURLTestOutbound(members: autoTags, url: input.options.urlTestURL))
         }
         outbounds.append(contentsOf: compiled.outbounds)
         outbounds.append(makeDirectOutbound())
@@ -222,10 +251,19 @@ public enum SingBoxConfigBuilder {
         var result: [CustomRuleSet] = []
         for ruleSet in input.customRuleSets {
             guard result.count < CustomRuleSet.maxAllowedCount else { break }
-            guard ruleSet.enabled, CustomRuleSet.isValidHTTPSURL(ruleSet.url) else { continue }
+            let normalizedURL = CustomRuleSet.normalizedURL(ruleSet.url)
+            guard ruleSet.enabled, CustomRuleSet.isValidHTTPSURL(normalizedURL) else { continue }
+            if input.options.blockAds && input.options.enableBuiltinRuleSets && ruleSet.policy == .reject {
+                let lowerURL = normalizedURL.lowercased()
+                if lowerURL.hasSuffix("/geosite-category-ads-all.srs") || lowerURL.hasSuffix("/category-ads-all.srs") {
+                    continue
+                }
+            }
             let trimmedTag = ruleSet.tag.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedTag.isEmpty, seenTags.insert(trimmedTag).inserted else { continue }
-            result.append(ruleSet)
+            var normalizedRuleSet = ruleSet
+            normalizedRuleSet.url = normalizedURL
+            result.append(normalizedRuleSet)
         }
         return result
     }
@@ -362,6 +400,35 @@ public enum SingBoxConfigBuilder {
 
         var dnsRules: [SingBoxDNSRule] = []
         if input.runningMode == .config {
+            // Emit user domain rules BEFORE geosite-cn so user PROXY/REJECT rules never leak to domestic DNS.
+            var sawDNSFinal = false
+            for rule in input.rules {
+                if sawDNSFinal { break }
+                switch rule.type {
+                case .match, .final:
+                    sawDNSFinal = true
+                case .domain, .domainSuffix, .domainKeyword:
+                    let value = rule.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    guard !value.isEmpty else { continue }
+                    let dom = rule.type == .domain ? [value] : nil
+                    let suf = rule.type == .domainSuffix ? [value] : nil
+                    let kw = rule.type == .domainKeyword ? [value] : nil
+                    switch rule.policy {
+                    case .reject:
+                        dnsRules.append(SingBoxDNSRule(queryType: nil, ruleSet: nil, domain: dom, domainSuffix: suf, domainKeyword: kw, server: nil, action: "reject"))
+                    case .direct:
+                        dnsRules.append(SingBoxDNSRule(queryType: nil, ruleSet: nil, domain: dom, domainSuffix: suf, domainKeyword: kw, server: directDNSTag))
+                    case .proxy:
+                        if useFakeIP {
+                            dnsRules.append(SingBoxDNSRule(queryType: ["A", "AAAA"], ruleSet: nil, domain: dom, domainSuffix: suf, domainKeyword: kw, server: fakeIPDNSTag))
+                        }
+                        dnsRules.append(SingBoxDNSRule(queryType: nil, ruleSet: nil, domain: dom, domainSuffix: suf, domainKeyword: kw, server: remoteDNSTag))
+                    }
+                default:
+                    continue
+                }
+            }
+
             if input.options.enableBuiltinRuleSets, let regionSiteTag = regionGeositeTag(for: input.options.regionPreset) {
                 dnsRules.append(
                     SingBoxDNSRule(
@@ -373,19 +440,6 @@ public enum SingBoxConfigBuilder {
                         server: directDNSTag
                     )
                 )
-            }
-
-            let directDomains = collectDomainValues(from: input.rules, type: .domain, policy: .direct)
-            if !directDomains.isEmpty {
-                dnsRules.append(SingBoxDNSRule(queryType: nil, ruleSet: nil, domain: directDomains, domainSuffix: nil, domainKeyword: nil, server: directDNSTag))
-            }
-            let directSuffixes = collectDomainValues(from: input.rules, type: .domainSuffix, policy: .direct)
-            if !directSuffixes.isEmpty {
-                dnsRules.append(SingBoxDNSRule(queryType: nil, ruleSet: nil, domain: nil, domainSuffix: directSuffixes, domainKeyword: nil, server: directDNSTag))
-            }
-            let directKeywords = collectDomainValues(from: input.rules, type: .domainKeyword, policy: .direct)
-            if !directKeywords.isEmpty {
-                dnsRules.append(SingBoxDNSRule(queryType: nil, ruleSet: nil, domain: nil, domainSuffix: nil, domainKeyword: directKeywords, server: directDNSTag))
             }
 
             let directCustomRuleSetTags = activeCustomRuleSets(from: input)
@@ -465,10 +519,148 @@ public enum SingBoxConfigBuilder {
                 routeRules.append(makePrivateDirectRule())
             }
 
+            var mergedRuleSets: [SingBoxRuleSet] = []
+            var seenRuleSetTags = Set<String>()
+            func appendRuleSetIfNeeded(_ ruleSet: SingBoxRuleSet) {
+                guard seenRuleSetTags.insert(ruleSet.tag).inserted else { return }
+                mergedRuleSets.append(ruleSet)
+            }
+
+            // Split user rules at the first IP/GeoIP rule so leading user domain rules override
+            // built-in ad-block/customSets without triggering premature DNS resolution for IP rules.
+            enum PendingPredicateBatch {
+                case domain(policy: RulePolicy, domains: [String], suffixes: [String], keywords: [String])
+                case ipCIDR(policy: RulePolicy, cidrs: [String])
+                case ruleSet(policy: RulePolicy, tags: [String])
+            }
+            var leadingUserDomainRules: [SingBoxRouteRule] = []
+            var remainingUserRules: [SingBoxRouteRule] = []
+            var seenIPOrGeoIPRule = false
+            var pendingBatch: PendingPredicateBatch? = nil
+            func appendUserRule(_ rule: SingBoxRouteRule) {
+                if seenIPOrGeoIPRule {
+                    remainingUserRules.append(rule)
+                } else {
+                    leadingUserDomainRules.append(rule)
+                }
+            }
+            func flushPendingBatch() {
+                guard let batch = pendingBatch else { return }
+                pendingBatch = nil
+                switch batch {
+                case .domain(let policy, let domains, let suffixes, let keywords):
+                    appendUserRule(makeRouteRule(
+                        domain: domains.isEmpty ? nil : domains,
+                        domainSuffix: suffixes.isEmpty ? nil : suffixes,
+                        domainKeyword: keywords.isEmpty ? nil : keywords,
+                        policy: policy
+                    ))
+                case .ipCIDR(let policy, let cidrs):
+                    appendUserRule(makeRouteRule(ipCIDR: cidrs, policy: policy))
+                case .ruleSet(let policy, let tags):
+                    appendUserRule(makeRuleSetRule(tags: tags, policy: policy))
+                }
+            }
+
+            var sawFinalRule = false
+            var pendingFinalReject = false
+            for rule in input.rules {
+                if sawFinalRule { break }
+
+                switch rule.type {
+                case .match, .final:
+                    flushPendingBatch()
+                    switch rule.policy {
+                    case .direct:
+                        routeFinal = directOutboundTag
+                    case .proxy:
+                        routeFinal = proxyGroupTag
+                    case .reject:
+                        pendingFinalReject = true
+                        routeFinal = directOutboundTag
+                    }
+                    sawFinalRule = true
+                case .domain:
+                    let value = rule.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    guard !value.isEmpty else { continue }
+                    if case .domain(let p, var d, let s, let k) = pendingBatch, p == rule.policy {
+                        d.append(value)
+                        pendingBatch = .domain(policy: p, domains: d, suffixes: s, keywords: k)
+                    } else {
+                        flushPendingBatch()
+                        pendingBatch = .domain(policy: rule.policy, domains: [value], suffixes: [], keywords: [])
+                    }
+                case .domainSuffix:
+                    let value = rule.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    guard !value.isEmpty else { continue }
+                    if case .domain(let p, let d, var s, let k) = pendingBatch, p == rule.policy {
+                        s.append(value)
+                        pendingBatch = .domain(policy: p, domains: d, suffixes: s, keywords: k)
+                    } else {
+                        flushPendingBatch()
+                        pendingBatch = .domain(policy: rule.policy, domains: [], suffixes: [value], keywords: [])
+                    }
+                case .domainKeyword:
+                    let value = rule.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    guard !value.isEmpty else { continue }
+                    if case .domain(let p, let d, let s, var k) = pendingBatch, p == rule.policy {
+                        k.append(value)
+                        pendingBatch = .domain(policy: p, domains: d, suffixes: s, keywords: k)
+                    } else {
+                        flushPendingBatch()
+                        pendingBatch = .domain(policy: rule.policy, domains: [], suffixes: [], keywords: [value])
+                    }
+                case .ipCIDR, .ipCIDR6:
+                    let value = rule.value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !value.isEmpty else { continue }
+                    if !seenIPOrGeoIPRule {
+                        flushPendingBatch()
+                        seenIPOrGeoIPRule = true
+                    }
+                    if case .ipCIDR(let p, var cidrs) = pendingBatch, p == rule.policy {
+                        cidrs.append(value)
+                        pendingBatch = .ipCIDR(policy: p, cidrs: cidrs)
+                    } else {
+                        flushPendingBatch()
+                        pendingBatch = .ipCIDR(policy: rule.policy, cidrs: [value])
+                    }
+                case .geoIP:
+                    guard input.options.enableBuiltinRuleSets else { continue }
+                    let cc = rule.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    guard Self.isValidISO2CountryCode(cc) else { continue }
+                    if !seenIPOrGeoIPRule {
+                        flushPendingBatch()
+                        seenIPOrGeoIPRule = true
+                    }
+                    let geoTag = "geoip-\(cc)"
+                    appendRuleSetIfNeeded(makeBuiltinOrDynamicRuleSet(
+                        tag: geoTag,
+                        remoteURL: input.options.ruleSetSource.geoipURL(code: cc),
+                        options: input.options
+                    ))
+                    if case .ruleSet(let p, var tags) = pendingBatch, p == rule.policy {
+                        if !tags.contains(geoTag) { tags.append(geoTag) }
+                        pendingBatch = .ruleSet(policy: p, tags: tags)
+                    } else {
+                        flushPendingBatch()
+                        pendingBatch = .ruleSet(policy: rule.policy, tags: [geoTag])
+                    }
+                case .userAgent:
+                    // sing-box route rules do not match HTTP User-Agent directly.
+                    continue
+                }
+            }
+            flushPendingBatch()
+            routeRules.append(contentsOf: leadingUserDomainRules)
+
             if input.options.enableBuiltinRuleSets {
-                let built = builtinRuleSets(region: input.options.regionPreset, includeAds: input.options.blockAds)
-                if !built.isEmpty {
-                    ruleSets = built
+                let built = builtinRuleSets(
+                    region: input.options.regionPreset,
+                    includeAds: input.options.blockAds,
+                    options: input.options
+                )
+                for rs in built {
+                    appendRuleSetIfNeeded(rs)
                 }
                 if input.options.blockAds {
                     routeRules.append(makeRuleSetRule(tags: [geositeAdsTag], policy: .reject))
@@ -479,74 +671,39 @@ public enum SingBoxConfigBuilder {
 
             let customSets = activeCustomRuleSets(from: input)
             if !customSets.isEmpty {
-                var mergedSets = ruleSets ?? []
                 for custom in customSets {
-                    mergedSets.append(SingBoxRuleSet(
+                    appendRuleSetIfNeeded(.remote(
                         tag: custom.tag,
-                        type: "remote",
-                        format: "binary",
                         url: custom.url.trimmingCharacters(in: .whitespacesAndNewlines),
                         downloadDetour: proxyGroupTag
                     ))
                     routeRules.append(makeRuleSetRule(tags: [custom.tag], policy: custom.policy))
                 }
-                ruleSets = mergedSets
             }
+
+            routeRules.append(contentsOf: remainingUserRules)
 
             let activeRegionGeoIPTag = regionGeoIPTag(for: input.options.regionPreset)
             let activeRegionGeositeTag = regionGeositeTag(for: input.options.regionPreset)
 
-            var sawFinalRule = false
-            for rule in input.rules {
-                if sawFinalRule { break }
-
-                switch rule.type {
-                case .match, .final:
-                    switch rule.policy {
-                    case .direct:
-                        routeFinal = directOutboundTag
-                    case .proxy:
-                        routeFinal = proxyGroupTag
-                    case .reject:
-                        routeRules.append(makeActionRule(action: "reject"))
-                        routeFinal = directOutboundTag
-                    }
-                    sawFinalRule = true
-                case .domain:
-                    let value = rule.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    guard !value.isEmpty else { continue }
-                    routeRules.append(makeRouteRule(domain: [value], policy: rule.policy))
-                case .domainSuffix:
-                    let value = rule.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    guard !value.isEmpty else { continue }
-                    routeRules.append(makeRouteRule(domainSuffix: [value], policy: rule.policy))
-                case .domainKeyword:
-                    let value = rule.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    guard !value.isEmpty else { continue }
-                    routeRules.append(makeRouteRule(domainKeyword: [value], policy: rule.policy))
-                case .ipCIDR, .ipCIDR6:
-                    let value = rule.value.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !value.isEmpty else { continue }
-                    routeRules.append(makeRouteRule(ipCIDR: [value], policy: rule.policy))
-                case .geoIP:
-                    if input.options.enableBuiltinRuleSets,
-                       let geoTag = activeRegionGeoIPTag,
-                       rule.value.uppercased() == input.options.regionPreset.rawValue.uppercased() {
-                        routeRules.append(makeRuleSetRule(tags: [geoTag], policy: rule.policy))
-                    }
-                case .userAgent:
-                    // sing-box route rules do not match HTTP User-Agent directly.
-                    continue
-                }
-            }
-
             if input.options.enableBuiltinRuleSets {
+                if input.options.regionPreset == .cn {
+                    routeRules.append(makeRuleSetRule(tags: [geositeNonCNTag], policy: .proxy))
+                }
                 var regionTags: [String] = []
                 if let site = activeRegionGeositeTag { regionTags.append(site) }
                 if let ip = activeRegionGeoIPTag { regionTags.append(ip) }
                 if !regionTags.isEmpty {
                     routeRules.append(makeRuleSetRule(tags: regionTags, policy: .direct))
                 }
+            }
+
+            if pendingFinalReject {
+                routeRules.append(makeActionRule(action: "reject"))
+            }
+
+            if !mergedRuleSets.isEmpty {
+                ruleSets = mergedRuleSets
             }
         }
 
@@ -557,6 +714,21 @@ public enum SingBoxConfigBuilder {
             rules: routeRules,
             final: routeFinal
         )
+    }
+
+    private static func isValidISO2CountryCode(_ code: String) -> Bool {
+        code.count == 2 && code.unicodeScalars.allSatisfy { $0.isASCII && $0.value >= 97 && $0.value <= 122 }
+    }
+
+    private static func makeBuiltinOrDynamicRuleSet(
+        tag: String,
+        remoteURL: String,
+        options: SingBoxCompileOptions
+    ) -> SingBoxRuleSet {
+        if let localPath = GeoAssetManager.localSRSPathIfAvailable(tag: tag, directoryPath: options.localGeoAssetsDir) {
+            return .local(tag: tag, path: localPath)
+        }
+        return .remote(tag: tag, url: remoteURL, downloadDetour: proxyGroupTag)
     }
 
     private static func regionGeositeTag(for region: RegionPreset) -> String? {
@@ -577,62 +749,58 @@ public enum SingBoxConfigBuilder {
         }
     }
 
-    private static func builtinRuleSets(region: RegionPreset, includeAds: Bool) -> [SingBoxRuleSet] {
+    private static func builtinRuleSets(
+        region: RegionPreset,
+        includeAds: Bool,
+        options: SingBoxCompileOptions
+    ) -> [SingBoxRuleSet] {
+        let source = options.ruleSetSource
         var sets: [SingBoxRuleSet] = []
         if includeAds {
-            sets.append(SingBoxRuleSet(
+            sets.append(makeBuiltinOrDynamicRuleSet(
                 tag: geositeAdsTag,
-                type: "remote",
-                format: "binary",
-                url: "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs",
-                downloadDetour: proxyGroupTag
+                remoteURL: source.geositeURL(name: "category-ads-all"),
+                options: options
             ))
         }
         switch region {
         case .cn:
-            sets.append(SingBoxRuleSet(
-                tag: geositeCNTag,
-                type: "remote",
-                format: "binary",
-                url: "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs",
-                downloadDetour: proxyGroupTag
+            sets.append(makeBuiltinOrDynamicRuleSet(
+                tag: geositeNonCNTag,
+                remoteURL: source.geositeURL(name: "geolocation-!cn"),
+                options: options
             ))
-            sets.append(SingBoxRuleSet(
+            sets.append(makeBuiltinOrDynamicRuleSet(
+                tag: geositeCNTag,
+                remoteURL: source.geositeURL(name: "cn"),
+                options: options
+            ))
+            sets.append(makeBuiltinOrDynamicRuleSet(
                 tag: geoipCNTag,
-                type: "remote",
-                format: "binary",
-                url: "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs",
-                downloadDetour: proxyGroupTag
+                remoteURL: source.geoipURL(code: "cn"),
+                options: options
             ))
         case .ir:
-            sets.append(SingBoxRuleSet(
+            sets.append(makeBuiltinOrDynamicRuleSet(
                 tag: geositeIRTag,
-                type: "remote",
-                format: "binary",
-                url: "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-ir.srs",
-                downloadDetour: proxyGroupTag
+                remoteURL: source.geositeURL(name: "ir"),
+                options: options
             ))
-            sets.append(SingBoxRuleSet(
+            sets.append(makeBuiltinOrDynamicRuleSet(
                 tag: geoipIRTag,
-                type: "remote",
-                format: "binary",
-                url: "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ir.srs",
-                downloadDetour: proxyGroupTag
+                remoteURL: source.geoipURL(code: "ir"),
+                options: options
             ))
         case .ru:
-            sets.append(SingBoxRuleSet(
+            sets.append(makeBuiltinOrDynamicRuleSet(
                 tag: geositeRUTag,
-                type: "remote",
-                format: "binary",
-                url: "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ru.srs",
-                downloadDetour: proxyGroupTag
+                remoteURL: source.geositeURL(name: "category-ru"),
+                options: options
             ))
-            sets.append(SingBoxRuleSet(
+            sets.append(makeBuiltinOrDynamicRuleSet(
                 tag: geoipRUTag,
-                type: "remote",
-                format: "binary",
-                url: "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ru.srs",
-                downloadDetour: proxyGroupTag
+                remoteURL: source.geoipURL(code: "ru"),
+                options: options
             ))
         case .other:
             break
@@ -724,17 +892,5 @@ public enum SingBoxConfigBuilder {
         case .proxy: return proxyGroupTag
         case .reject: return directOutboundTag
         }
-    }
-
-    private static func collectDomainValues(from rules: [Rule], type: RuleType, policy: RulePolicy) -> [String] {
-        var seen = Set<String>()
-        var result: [String] = []
-        for rule in rules where rule.type == type && rule.policy == policy {
-            let value = rule.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if !value.isEmpty && seen.insert(value).inserted {
-                result.append(value)
-            }
-        }
-        return result
     }
 }

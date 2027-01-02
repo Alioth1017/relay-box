@@ -8,6 +8,7 @@ on:
       - "app/sub_exporter.py"
       - "app/sub_server.py"
       - "app/parsers/**"
+      - "sing-box.lock.json"
       - ".github/workflows/ios-ci.yml"
   pull_request:
     paths:
@@ -15,7 +16,15 @@ on:
       - "app/sub_exporter.py"
       - "app/sub_server.py"
       - "app/parsers/**"
+      - "sing-box.lock.json"
       - ".github/workflows/ios-ci.yml"
+  workflow_call:
+    inputs:
+      ref:
+        description: "Optional git ref to check out when invoked by sync-singbox"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -30,6 +39,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.ref || '' }}
 
       - name: Set up Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
@@ -49,7 +60,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ios/Frameworks/Libbox.xcframework
-          key: libbox-${{ runner.os }}-v1.14.11-${{ hashFiles('ios/scripts/build-libbox.sh') }}
+          key: libbox-${{ runner.os }}-${{ hashFiles('sing-box.lock.json', 'ios/scripts/build-libbox.sh', '.github/workflows/ios-ci.yml') }}
 
       - name: Build Libbox.xcframework on cache miss
         if: steps.libbox-cache.outputs.cache-hit != 'true'

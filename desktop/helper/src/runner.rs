@@ -25,7 +25,7 @@ const STAGED_DIRNAME: &str = "staged";
 const CACHE_DB_FILENAME: &str = "cache.db";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 const STOP_GRACEFUL_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_STDERR_LINES: usize = 50;
+const MAX_STDERR_LINES: usize = 200;
 static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Optional compile-time pinned SHA-256 digest for the `sing-box` binary.
@@ -298,14 +298,21 @@ impl HelperRunner {
                             running: false,
                             pid: None,
                             last_error: Some(msg),
+                            recent_logs: Vec::new(),
                         };
                     }
                     Ok(None) => {
+                        let recent_logs = active
+                            .recent_stderr
+                            .lock()
+                            .map(|buf| buf.iter().cloned().collect())
+                            .unwrap_or_default();
                         return CoreStatus {
                             mode: CoreMode::HelperTun,
                             running: true,
                             pid: Some(active.pid),
                             last_error: st.last_error.clone(),
+                            recent_logs,
                         };
                     }
                     Err(err) => {
@@ -321,15 +328,22 @@ impl HelperRunner {
                             running: false,
                             pid: None,
                             last_error: Some(msg),
+                            recent_logs: Vec::new(),
                         };
                     }
                 }
             } else {
+                let recent_logs = active
+                    .recent_stderr
+                    .lock()
+                    .map(|buf| buf.iter().cloned().collect())
+                    .unwrap_or_default();
                 return CoreStatus {
                     mode: CoreMode::HelperTun,
                     running: true,
                     pid: Some(active.pid),
                     last_error: st.last_error.clone(),
+                    recent_logs,
                 };
             }
         }
@@ -338,6 +352,7 @@ impl HelperRunner {
             running: false,
             pid: None,
             last_error: st.last_error.clone(),
+            recent_logs: Vec::new(),
         }
     }
 
@@ -486,6 +501,7 @@ impl HelperRunner {
             running: true,
             pid: if pid > 0 { Some(pid) } else { None },
             last_error: None,
+            recent_logs: Vec::new(),
         })
     }
 
@@ -562,6 +578,7 @@ impl HelperRunner {
             running: false,
             pid: None,
             last_error: None,
+            recent_logs: Vec::new(),
         })
     }
 }
@@ -995,7 +1012,13 @@ mod tests {
         assert!(msg_empty.starts_with("sing-box exited unexpectedly:"));
 
         let msg_tail = format_unexpected_exit_error(status, &guard);
-        assert!(msg_tail.contains("line 52 | line 53 | line 54"));
+        let expected_tail = format!(
+            "line {} | line {} | line {}",
+            MAX_STDERR_LINES + 2,
+            MAX_STDERR_LINES + 3,
+            MAX_STDERR_LINES + 4
+        );
+        assert!(msg_tail.contains(&expected_tail));
     }
 
     #[cfg(unix)]

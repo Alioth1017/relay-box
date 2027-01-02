@@ -1,7 +1,6 @@
 import SwiftUI
 
 struct HiddifyHomeView: View {
-    var embedded = false
     var onOpenProxies: () -> Void
     var onOpenMonitor: () -> Void
 
@@ -9,56 +8,52 @@ struct HiddifyHomeView: View {
     @EnvironmentObject private var vpnManager: VPNManager
     @EnvironmentObject var configManager: ConfigManager
     @EnvironmentObject var tunnelCommandService: TunnelCommandService
-    @EnvironmentObject private var runtimeCoordinator: RuntimeCoordinator
     @EnvironmentObject var themeManager: ThemeManager
-    @EnvironmentObject private var remoteNodeStore: RelayBoxRemoteNodeStore
 
     @StateObject var exitIPService = ExitIPCheckService()
     @State var revealFullExitIP = false
-    @State private var isRefreshingSubscription = false
-    @State var activeSheet: ActiveSheet?
-    @State private var pendingSheetAction: (() -> Void)?
-    @State private var showingImporter = false
+    @State var showingQuickSwitcher = false
+    @State private var diagnosticExportItem: MonitorView.DiagnosticExportFileItem?
+    @State private var exportErrorMessage: String?
+    @State private var autoExitIPTask: Task<Void, Never>?
     @State private var alertMessage: AppAlertMessage?
     @State private var showToast = false
     @State private var toastMessage = ""
     @State private var toastType: ToastView.ToastType = .success
 
     init(
-        embedded: Bool = false,
         onOpenProxies: @escaping () -> Void,
         onOpenMonitor: @escaping () -> Void
     ) {
-        self.embedded = embedded
         self.onOpenProxies = onOpenProxies
         self.onOpenMonitor = onOpenMonitor
     }
 
-    enum ActiveSheet: Identifiable {
-        case quickSettings
-        case profiles
-        case addProfile
-        case qrScanner
-        case manualInput
-        case warpSettings
-
-        var id: String {
-            switch self {
-            case .quickSettings: return "quickSettings"
-            case .profiles: return "profiles"
-            case .addProfile: return "addProfile"
-            case .qrScanner: return "qrScanner"
-            case .manualInput: return "manualInput"
-            case .warpSettings: return "warpSettings"
-            }
-        }
+    var isEffectiveAutoMode: Bool {
+        configManager.autoSelectOutbound
     }
 
     var activeServer: ProxyServer? {
-        if tunnelCommandService.isAutoGroupSelected,
-           let resolvedID = tunnelCommandService.activeResolvedServerID,
-           let resolved = configManager.proxies.first(where: { $0.id == resolvedID }) {
-            return resolved
+        if isEffectiveAutoMode {
+            if let resolvedID = tunnelCommandService.activeResolvedServerID,
+               let resolved = configManager.proxies.first(where: { $0.id == resolvedID }) {
+                return resolved
+            }
+            let pool = configManager.proxies(for: configManager.activeProfileId)
+            let candidates = pool.isEmpty ? configManager.proxies : pool
+            if let best = candidates
+                .compactMap({ s -> (ProxyServer, Int)? in
+                    guard let ms = configManager.serverLatencies[s.id], ms > 0 else { return nil }
+                    return (s, ms)
+                })
+                .min(by: { $0.1 < $1.1 })?.0 {
+                return best
+            }
+            if let selectedId = configManager.selectedServerId,
+               let selected = configManager.proxies.first(where: { $0.id == selectedId }) {
+                return selected
+            }
+            return candidates.first
         }
         guard let selectedId = configManager.selectedServerId else {
             return configManager.proxies(for: configManager.activeProfileId).first ?? configManager.proxies.first
@@ -69,6 +64,14 @@ struct HiddifyHomeView: View {
     var activeServerLatency: Int? {
         guard let server = activeServer else { return nil }
         return configManager.serverLatencies[server.id]
+    }
+
+    private var primaryQuotaSubscription: ServerSubscription? {
+        if let subId = activeServer?.subscriptionId,
+           let matched = configManager.subscriptions.first(where: { $0.id == subId }) {
+            return matched
+        }
+        return configManager.activeSubscription ?? configManager.subscriptions.first
     }
 
     private var statusDotColor: Color {
@@ -95,6 +98,23 @@ struct HiddifyHomeView: View {
         }
     }
 
+    private var routingModeBinding: Binding<ConfigManager.RunningMode> {
+        Binding(
+            get: { configManager.runningMode },
+            set: { newMode in
+                guard newMode != configManager.runningMode else { return }
+                configManager.setRunningMode(newMode)
+                let label: String
+                switch newMode {
+                case .config: label = L("rules")
+                case .proxy: label = L("global")
+                case .direct: label = L("direct")
+                }
+                presentToast(String(format: L("routing_mode_switched_format"), label), type: .info)
+            }
+        )
+    }
+
     var body: some View {
         ZStack {
             HiddifyPalette.canvas(colorScheme, trueBlack: themeManager.isTrueBlack)
@@ -110,13 +130,6 @@ struct HiddifyHomeView: View {
                     VStack(spacing: 14) {
                         if configManager.proxies.isEmpty && configManager.subscriptions.isEmpty {
                             emptyOnboardingCard
-                        } else if let activeSub = configManager.activeSubscription,
-                                  let total = activeSub.totalBytes, total > 0 {
-                            quotaStrip(for: activeSub, total: total)
-                        }
-
-                        if !remoteNodeStore.nodes.isEmpty {
-                            remoteGatewayQuickCard
                         }
 
                         if let error = vpnManager.connectionError, !error.isEmpty {
@@ -129,7 +142,7 @@ struct HiddifyHomeView: View {
                             hasError: vpnManager.connectionError?.isEmpty == false,
                             onTap: toggleVPNAction
                         )
-                        .padding(.vertical, 14)
+                        .padding(.vertical, 12)
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(vpnManager.isConnected ? L("tap_to_disconnect") : L("tap_to_connect"))
                         .accessibilityValue(connectionAccessibilityValue)
@@ -137,6 +150,17 @@ struct HiddifyHomeView: View {
                         .accessibilityAction {
                             toggleVPNAction()
                         }
+
+                        // Primary 3-mode routing bar directly under power button
+                        HiddifySegmentedBar(
+                            options: [
+                                (ConfigManager.RunningMode.config, L("rules")),
+                                (ConfigManager.RunningMode.proxy, L("global")),
+                                (ConfigManager.RunningMode.direct, L("direct"))
+                            ],
+                            selection: routingModeBinding,
+                            activeTint: HiddifyPalette.solidEmerald
+                        )
 
                         if activeServer != nil || vpnManager.isConnected {
                             routePathCard
@@ -151,80 +175,6 @@ struct HiddifyHomeView: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
-        .sheet(item: $activeSheet, onDismiss: {
-            let next = pendingSheetAction
-            pendingSheetAction = nil
-            next?()
-        }) { sheet in
-            switch sheet {
-            case .quickSettings:
-                HiddifyQuickSettingsSheet()
-                    .hiddifySheetBackground()
-            case .profiles:
-                HiddifyProfilesSheetView(
-                    onAddProfile: {
-                        pendingSheetAction = { activeSheet = .addProfile }
-                        activeSheet = nil
-                    },
-                    onProfileSelected: {
-                        presentToast(L("profile_switched"), type: .success)
-                    }
-                )
-                .hiddifySheetBackground()
-            case .addProfile:
-                HiddifyAddProfileSheet(
-                    onPasteImport: {
-                        activeSheet = nil
-                        importFromClipboard()
-                    },
-                    onScanQR: {
-                        pendingSheetAction = { activeSheet = .qrScanner }
-                        activeSheet = nil
-                    },
-                    onManualNode: {
-                        pendingSheetAction = { activeSheet = .manualInput }
-                        activeSheet = nil
-                    },
-                    onImportFile: {
-                        pendingSheetAction = { showingImporter = true }
-                        activeSheet = nil
-                    },
-                    onSubscriptionSubmitted: { urlString, name in
-                        activeSheet = nil
-                        handleSubscriptionImport(urlString: urlString, name: name)
-                    }
-                )
-                .hiddifySheetBackground()
-            case .qrScanner:
-                QRScannerView { code in
-                    handleImportedPayload(code)
-                }
-            case .manualInput:
-                ServerEditView { server in
-                    configManager.addServer(server)
-                    presentToast(L("added_server_success"), type: .success)
-                }
-                .hiddifySheetBackground()
-            case .warpSettings:
-                WARPSettingsSheetView(configManager: configManager)
-                    .hiddifySheetBackground()
-            }
-        }
-        .fileImporter(
-            isPresented: $showingImporter,
-            allowedContentTypes: ProfileImportCoordinator.allowedImportContentTypes,
-            allowsMultipleSelection: false
-        ) { result in
-            ProfileImportCoordinator.importFileResult(
-                result,
-                configManager: configManager,
-                onToast: { presentToast($0, type: $1) },
-                onAlert: { alertMessage = $0 }
-            )
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .macMenuImportConfig)) { _ in
-            showingImporter = true
-        }
         .alert(
             alertMessage?.title ?? L("error"),
             isPresented: Binding(
@@ -237,38 +187,31 @@ struct HiddifyHomeView: View {
         } message: { item in
             Text(item.message)
         }
+        .sheet(isPresented: $showingQuickSwitcher) {
+            HiddifyQuickNodeSwitcherSheet(onOpenAllNodes: onOpenProxies)
+                .hiddifySheetBackground()
+        }
+        .sheet(item: $diagnosticExportItem) { item in
+            DiagnosticShareSheet(url: item.url)
+        }
         .alert(
-            L("deep_link_import_title"),
+            L("export_diagnostics"),
             isPresented: Binding(
-                get: { runtimeCoordinator.pendingDeepLinkAction != nil },
-                set: { if !$0 { runtimeCoordinator.pendingDeepLinkAction = nil } }
-            ),
-            presenting: runtimeCoordinator.pendingDeepLinkAction
-        ) { action in
-            Button(L("cancel"), role: .cancel) {
-                runtimeCoordinator.pendingDeepLinkAction = nil
-            }
-            Button(L("import")) {
-                confirmDeepLinkAction(action)
-                runtimeCoordinator.pendingDeepLinkAction = nil
-            }
-        } message: { action in
-            switch action {
-            case .importServer(let server):
-                Text(String(format: L("deep_link_import_server_msg"), server.name, server.type.rawValue))
-            case .importSubscription(let url):
-                Text(String(format: L("deep_link_import_sub_msg"), AppGroupStorage.redactedHost(for: url)))
-            case .pairRemoteNode(let payload):
-                Text(String(
-                    format: L("deep_link_pair_node_msg"),
-                    AppGroupStorage.redactedHost(for: payload.url),
-                    payload.spkiSHA256.map { String($0.prefix(16)) + "…" } ?? L("none")
-                ))
-            }
+                get: { exportErrorMessage != nil },
+                set: { if !$0 { exportErrorMessage = nil } }
+            )
+        ) {
+            Button(L("ok"), role: .cancel) { exportErrorMessage = nil }
+        } message: {
+            Text(exportErrorMessage ?? "")
         }
         .toast(isPresented: $showToast, message: toastMessage, type: toastType)
         .onChange(of: vpnManager.status) { _, newStatus in
-            if newStatus == .disconnected || newStatus == .invalid {
+            if newStatus == .connected {
+                scheduleAutoExitIPCheck(delaySeconds: 1.6)
+            } else if newStatus == .disconnected || newStatus == .invalid {
+                autoExitIPTask?.cancel()
+                autoExitIPTask = nil
                 exitIPService.clear()
                 revealFullExitIP = false
             }
@@ -276,6 +219,34 @@ struct HiddifyHomeView: View {
         .onChange(of: configManager.selectedServerId) { _, _ in
             exitIPService.clear()
             revealFullExitIP = false
+            if vpnManager.status == .connected {
+                scheduleAutoExitIPCheck(delaySeconds: 1.6)
+            }
+        }
+        .onChange(of: tunnelCommandService.activeResolvedServerID) { _, newID in
+            guard newID != nil, vpnManager.status == .connected else { return }
+            exitIPService.clear()
+            revealFullExitIP = false
+            scheduleAutoExitIPCheck(delaySeconds: 1.8)
+        }
+        .onDisappear {
+            autoExitIPTask?.cancel()
+            autoExitIPTask = nil
+        }
+    }
+
+    private func scheduleAutoExitIPCheck(delaySeconds: Double) {
+        autoExitIPTask?.cancel()
+        guard configManager.autoCheckExitIP, configManager.runningMode != .direct else { return }
+        autoExitIPTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(delaySeconds))
+            guard !Task.isCancelled,
+                  vpnManager.status == .connected,
+                  configManager.autoCheckExitIP,
+                  configManager.runningMode != .direct else {
+                return
+            }
+            exitIPService.checkNow()
         }
     }
 
@@ -285,138 +256,71 @@ struct HiddifyHomeView: View {
         let controlSurface = HiddifyPalette.controlSurface(colorScheme, trueBlack: themeManager.isTrueBlack)
         let controlBorder = HiddifyPalette.controlBorder(colorScheme, trueBlack: themeManager.isTrueBlack)
         let controlShadow = colorScheme == .light ? HiddifyPalette.shadowColor(colorScheme) : .clear
-        let activeSub = configManager.activeSubscription
-        let nodeCount = configManager.proxies(for: configManager.activeProfileId).count
 
         return HStack(spacing: 8) {
-            Button {
-                activeSheet = .profiles
-                HiddifyHaptics.impact(.light)
-            } label: {
-                HStack(spacing: 7) {
-                    Circle()
-                        .fill(statusDotColor)
-                        .frame(width: 8, height: 8)
-                    Text(activeSub?.name ?? L("all_profiles"))
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Text("· \(nodeCount)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    Image(systemName: "chevron.down")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(Capsule().fill(controlSurface))
-                .overlay(Capsule().stroke(controlBorder, lineWidth: 1))
-                .shadow(color: controlShadow, radius: 4, x: 0, y: 2)
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(statusDotColor)
+                    .frame(width: 9, height: 9)
+                Text(L("app_name"))
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(.primary)
             }
-            .buttonStyle(.plain)
 
             Spacer()
 
-            if let activeSub {
-                Button {
-                    guard !isRefreshingSubscription else { return }
-                    isRefreshingSubscription = true
-                    HiddifyHaptics.impact(.light)
-                    configManager.refreshSubscription(activeSub.id) { result in
-                        DispatchQueue.main.async {
-                            isRefreshingSubscription = false
-                            switch result {
-                            case .success(let count):
-                                toastMessage = String(format: L("subscription_updated_nodes_format"), count)
-                                showToast = true
-                                HiddifyHaptics.notify(.success)
-                            case .failure(let error):
-                                toastMessage = error.localizedDescription
-                                showToast = true
-                                HiddifyHaptics.notify(.error)
-                            }
-                        }
-                    }
-                } label: {
-                    Group {
-                        if isRefreshingSubscription {
-                            ProgressView()
-                                .scaleEffect(0.72)
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(.primary)
-                        }
-                    }
-                    .frame(width: 36, height: 36)
+            if !configManager.refreshingSubscriptionIDs.isEmpty {
+                ProgressView()
+                    .scaleEffect(0.72)
+                    .frame(width: 32, height: 32)
                     .background(Circle().fill(controlSurface))
                     .overlay(Circle().stroke(controlBorder, lineWidth: 1))
                     .shadow(color: controlShadow, radius: 4, x: 0, y: 2)
+            }
+
+            if let sub = primaryQuotaSubscription {
+                Button {
+                    configManager.pendingProxySubscriptionId = sub.id
+                    HiddifyHaptics.impact(.light)
+                    onOpenProxies()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "link.circle.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(HiddifyPalette.brandViolet)
+                        if let total = sub.totalBytes, total > 0 {
+                            let used = max(0, (sub.uploadBytes ?? 0) + (sub.downloadBytes ?? 0))
+                            let remaining = max(0, total - used)
+                            Text(ConnectionMonitor.formatBytes(Double(remaining)))
+                                .font(.caption2.weight(.bold).monospacedDigit())
+                                .foregroundStyle(.primary)
+                        } else {
+                            Text(sub.name)
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                        }
+                        if let expireAt = sub.expireAt {
+                            let days = Calendar.current.dateComponents([.day], from: Date(), to: expireAt).day ?? 0
+                            Text("· \(days < 0 ? L("expired") : String(format: L("days_remaining_format"), days))")
+                                .font(.caption2.weight(.semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .foregroundStyle(days < 0 ? HiddifyPalette.errorRose : (days <= 7 ? HiddifyPalette.connectingAmber : HiddifyPalette.connectedEmerald))
+                        }
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(controlSurface))
+                    .overlay(Capsule().stroke(controlBorder, lineWidth: 1))
+                    .shadow(color: controlShadow, radius: 4, x: 0, y: 2)
                 }
                 .buttonStyle(.plain)
-                .disabled(isRefreshingSubscription)
-                .accessibilityLabel(L("update_now"))
-            }
-
-            HiddifyCircleIconButton(
-                systemName: "slider.horizontal.3",
-                accessibilityLabel: L("quick_settings")
-            ) {
-                activeSheet = .quickSettings
-            }
-
-            HiddifyCircleIconButton(
-                systemName: "plus",
-                isPrimaryGradient: true,
-                accessibilityLabel: L("add_profile")
-            ) {
-                activeSheet = .addProfile
             }
         }
     }
 
-    // MARK: - Quota & Onboarding Cards
-
-    private func quotaStrip(for sub: ServerSubscription, total: Int64) -> some View {
-        let used = max(0, (sub.uploadBytes ?? 0) + (sub.downloadBytes ?? 0))
-        let progress = min(1.0, Double(used) / Double(total))
-
-        return HiddifyCard(cornerRadius: 16, padding: 12) {
-            VStack(spacing: 7) {
-                HStack {
-                    Text("\(ConnectionMonitor.formatBytes(Double(used))) / \(ConnectionMonitor.formatBytes(Double(total)))")
-                        .font(.caption2.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    if let expireAt = sub.expireAt {
-                        let days = Calendar.current.dateComponents([.day], from: Date(), to: expireAt).day ?? 0
-                        Text(days < 0 ? L("expired") : String(format: L("days_remaining_format"), days))
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(days < 0 ? HiddifyPalette.errorRose : (days <= 7 ? HiddifyPalette.connectingAmber : HiddifyPalette.connectedEmerald))
-                    }
-                }
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(HiddifyPalette.surfaceElevated(colorScheme, trueBlack: themeManager.isTrueBlack))
-                        Capsule()
-                            .fill(
-                                LinearGradient(
-                                    colors: progress > 0.9
-                                        ? [HiddifyPalette.connectingAmber, HiddifyPalette.errorRose]
-                                        : [HiddifyPalette.brandIndigo, HiddifyPalette.connectedTeal],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
-                            .frame(width: max(6, geo.size.width * CGFloat(progress)))
-                    }
-                }
-                .frame(height: 5)
-            }
-        }
-    }
+    // MARK: - Onboarding & Error Banners
 
     private var emptyOnboardingCard: some View {
         HiddifyCard(cornerRadius: 20, padding: 18) {
@@ -445,7 +349,9 @@ struct HiddifyHomeView: View {
                     .buttonStyle(.plain)
 
                     Button {
-                        activeSheet = .addProfile
+                        configManager.pendingOpenAddProfile = true
+                        HiddifyHaptics.impact(.light)
+                        onOpenProxies()
                     } label: {
                         Label(L("add_profile"), systemImage: "plus")
                             .font(.caption.weight(.bold))
@@ -469,31 +375,129 @@ struct HiddifyHomeView: View {
     }
 
     private func errorBanner(_ message: String) -> some View {
-        HiddifyCard(cornerRadius: 16, padding: 12, borderColor: HiddifyPalette.errorRose.opacity(0.45)) {
-            HStack(spacing: 10) {
-                Circle()
-                    .fill(HiddifyPalette.errorRose)
-                    .frame(width: 8, height: 8)
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
+        let advice = VPNErrorAdvisor.advise(
+            errorMessage: message,
+            serverCount: configManager.proxies.count,
+            subscriptionCount: configManager.subscriptions.count
+        )
+        return HiddifyCard(cornerRadius: 16, padding: 12, borderColor: HiddifyPalette.errorRose.opacity(0.45)) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 10) {
+                    Circle()
+                        .fill(HiddifyPalette.errorRose)
+                        .frame(width: 8, height: 8)
+                        .padding(.top, 4)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(errorHintText(for: advice.hintKind))
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.primary)
+                        Text(message)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button {
-                    vpnManager.connectionError = nil
-                } label: {
-                    Text(L("ok"))
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(HiddifyPalette.errorRose)
+                    Button {
+                        vpnManager.connectionError = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.secondary)
+                            .padding(8)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L("close"))
                 }
-                .buttonStyle(.plain)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        errorActionButton(advice.primaryAction, isPrimary: true)
+                        if let secondary = advice.secondaryAction {
+                            errorActionButton(secondary, isPrimary: false)
+                        }
+                        HiddifyPillButton(
+                            title: L("export_diagnostics"),
+                            systemImage: "square.and.arrow.up",
+                            tint: HiddifyPalette.unselectedLabel(colorScheme)
+                        ) {
+                            do {
+                                let url = try DiagnosticBundleExporter.writeTemporaryExportFile(
+                                    config: configManager,
+                                    vpn: vpnManager,
+                                    command: tunnelCommandService
+                                )
+                                diagnosticExportItem = MonitorView.DiagnosticExportFileItem(url: url)
+                                HiddifyHaptics.notify(.success)
+                            } catch {
+                                exportErrorMessage = error.localizedDescription
+                                HiddifyHaptics.notify(.error)
+                            }
+                        }
+                    }
+                }
             }
+        }
+    }
+
+    private func errorHintText(for kind: VPNErrorAdvice.HintKind) -> String {
+        switch kind {
+        case .unreachableNode: return L("error_hint_unreachable")
+        case .subscriptionIssue: return L("error_hint_subscription")
+        case .coreConfigIssue: return L("error_hint_core")
+        case .noServers: return L("error_hint_no_servers")
+        }
+    }
+
+    private func errorActionButton(_ action: VPNErrorRecoveryAction, isPrimary: Bool) -> some View {
+        let title: String
+        let icon: String
+        let tint: Color = isPrimary ? HiddifyPalette.brandIndigo : HiddifyPalette.unselectedLabel(colorScheme)
+        switch action {
+        case .testAndSwitchNode:
+            title = L("error_action_ping_switch")
+            icon = "bolt.horizontal.fill"
+        case .refreshSubscriptions:
+            title = L("error_action_refresh_sub")
+            icon = "arrow.clockwise"
+        case .openLogs:
+            title = L("error_action_open_logs")
+            icon = "doc.text.magnifyingglass"
+        case .addProfile:
+            title = L("add_profile")
+            icon = "plus.circle.fill"
+        }
+        return HiddifyPillButton(title: title, systemImage: icon, tint: tint) {
+            performRecoveryAction(action)
+        }
+    }
+
+    private func performRecoveryAction(_ action: VPNErrorRecoveryAction) {
+        switch action {
+        case .testAndSwitchNode:
+            configManager.testAllLatencies()
+            showingQuickSwitcher = true
+        case .refreshSubscriptions:
+            guard !configManager.subscriptions.isEmpty else {
+                configManager.pendingOpenAddProfile = true
+                onOpenProxies()
+                return
+            }
+            for sub in configManager.subscriptions {
+                configManager.refreshSubscription(sub.id)
+            }
+            presentToast(L("importing_subscription"), type: .info)
+        case .openLogs:
+            onOpenMonitor()
+        case .addProfile:
+            configManager.pendingOpenAddProfile = true
+            onOpenProxies()
         }
     }
 
     // MARK: - Actions
 
-    private func presentToast(_ message: String, type: ToastView.ToastType) {
+    func presentToast(_ message: String, type: ToastView.ToastType) {
         toastMessage = message
         toastType = type
         showToast = true
@@ -509,7 +513,7 @@ struct HiddifyHomeView: View {
             alertMessage = AppAlertMessage(title: L("error"), message: L("no_servers_tip"))
             return
         }
-        if configManager.selectedServerId != server.id {
+        if !configManager.autoSelectOutbound && configManager.selectedServerId != server.id {
             configManager.selectServer(id: server.id)
         }
         vpnManager.connect(with: server)
@@ -521,75 +525,5 @@ struct HiddifyHomeView: View {
             onToast: { presentToast($0, type: $1) },
             onAlert: { alertMessage = $0 }
         )
-    }
-
-    private func handleSubscriptionImport(urlString: String, name: String) {
-        ProfileImportCoordinator.importSubscription(
-            urlString: urlString,
-            name: name,
-            configManager: configManager,
-            onToast: { presentToast($0, type: $1) },
-            onAlert: { alertMessage = $0 }
-        )
-    }
-
-    private func handleImportedPayload(_ payload: String) {
-        ProfileImportCoordinator.importPayload(
-            payload,
-            configManager: configManager,
-            onToast: { presentToast($0, type: $1) },
-            onAlert: { alertMessage = $0 }
-        )
-    }
-
-    private var remoteGatewayQuickCard: some View {
-        let count = remoteNodeStore.nodes.count
-        let onlineCount = remoteNodeStore.nodes.filter { $0.lastStatus?.running == true }.count
-        return NavigationLink(destination: RelayBoxNodesView()) {
-            HiddifyCard(cornerRadius: 16, padding: 12) {
-                HStack(spacing: 10) {
-                    Circle()
-                        .fill(onlineCount > 0 ? HiddifyPalette.connectedEmerald : HiddifyPalette.idleSlate)
-                        .frame(width: 8, height: 8)
-                    Text(L("remote_nodes_tab"))
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.primary)
-                    Spacer()
-                    Text("\(onlineCount)/\(count)")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    Image(systemName: "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func confirmDeepLinkAction(_ action: DeepLinkAction) {
-        switch action {
-        case .importServer(let server):
-            configManager.addServer(server)
-            presentToast(L("added_server_success"), type: .success)
-            HiddifyHaptics.notify(.success)
-        case .importSubscription(let url):
-            ProfileImportCoordinator.importSubscription(
-                urlString: url.absoluteString,
-                name: "",
-                configManager: configManager,
-                onToast: { presentToast($0, type: $1) },
-                onAlert: { alertMessage = $0 }
-            )
-        case .pairRemoteNode(let payload):
-            let node = RelayBoxRemoteNode(
-                name: payload.name ?? (payload.url.host ?? "relay-box"),
-                baseURL: payload.url,
-                pinnedSPKISHA256: payload.spkiSHA256
-            )
-            remoteNodeStore.upsert(node)
-            presentToast(L("remote_node_saved"), type: .success)
-            HiddifyHaptics.notify(.success)
-        }
     }
 }

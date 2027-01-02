@@ -10,9 +10,9 @@ extension HiddifyHomeView {
     var routePathCard: some View {
         HiddifyCard(cornerRadius: 18, padding: 0) {
             VStack(spacing: 0) {
-                Button(action: onOpenProxies) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
+                VStack(alignment: .leading, spacing: 10) {
+                    Button(action: onOpenProxies) {
+                        HStack(spacing: 6) {
                             Text(L("route_path_title"))
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.secondary)
@@ -22,58 +22,34 @@ extension HiddifyHomeView {
                                     .font(.caption2.weight(.bold).monospacedDigit())
                                     .foregroundStyle(HiddifyPalette.latencyColor(for: latency))
                             }
-                        }
-
-                        HStack(spacing: 6) {
-                            Text("📱 \(L("this_device"))")
+                            Text(L("view_all_nodes"))
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .fill(HiddifyPalette.surfaceElevated(colorScheme, trueBlack: themeManager.isTrueBlack))
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .stroke(HiddifyPalette.border(colorScheme, trueBlack: themeManager.isTrueBlack), lineWidth: 1)
-                                )
-                                .lineLimit(1)
-                                .fixedSize()
-
-                            if isWARPActive {
-                                switch configManager.warpChainMode {
-                                case .proxyOverWarp:
-                                    if let server = activeServer {
-                                        routeArrow
-                                        serverBadgePill(server)
-                                    }
-                                    routeArrow
-                                    warpBadgePill
-                                case .warpOverProxy:
-                                    routeArrow
-                                    warpBadgePill
-                                    if let server = activeServer {
-                                        routeArrow
-                                        serverBadgePill(server)
-                                    }
-                                case .standalone:
-                                    routeArrow
-                                    warpBadgePill
-                                }
-                            } else if let server = activeServer {
-                                routeArrow
-                                serverBadgePill(server)
-                            }
-
-                            Spacer(minLength: 4)
-                            HiddifySignalBars(latencyMs: activeServerLatency)
+                                .foregroundStyle(HiddifyPalette.brandIndigo)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
                         }
+                        .contentShape(Rectangle())
                     }
-                    .padding(14)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+
+                    Button {
+                        HiddifyHaptics.impact(.light)
+                        if configManager.proxies.count >= 2 {
+                            showingQuickSwitcher = true
+                        } else {
+                            onOpenProxies()
+                        }
+                    } label: {
+                        ViewThatFits(in: .horizontal) {
+                            routePathRow(compactDevice: false)
+                            routePathRow(compactDevice: true)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
+                .padding(14)
 
                 Divider()
                     .padding(.horizontal, 14)
@@ -164,13 +140,29 @@ extension HiddifyHomeView {
         }
     }
 
-    // MARK: - Telemetry Dock + Quick Status Pills
+    // MARK: - Telemetry Dock
 
     var telemetryDockCard: some View {
         let st = tunnelCommandService.status
         return HiddifyCard(cornerRadius: 18, padding: 0) {
-            VStack(spacing: 0) {
-                Button(action: onOpenMonitor) {
+            Button(action: onOpenMonitor) {
+                VStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Text(L("logs_and_monitor"))
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if st.downlinkTotal > 0 || st.uplinkTotal > 0 {
+                            Text("↓ \(WidgetTrafficFormatter.formatBytes(st.downlinkTotal)) · ↑ \(WidgetTrafficFormatter.formatBytes(st.uplinkTotal))")
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 8)
+
                     HStack(spacing: 0) {
                         telemetryMetric(
                             title: "↓ \(L("live_traffic"))",
@@ -190,64 +182,12 @@ extension HiddifyHomeView {
                             tint: .primary
                         )
                     }
-                    .padding(.vertical, 12)
-                    .padding(.horizontal, 6)
                 }
-                .buttonStyle(.plain)
-
-                Divider()
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 7) {
-                        quickPill(
-                            text: HiddifyFlagHelper.badge(for: configManager.regionPreset),
-                            active: true,
-                            tint: HiddifyPalette.brandIndigo
-                        ) {
-                            let all = RegionPreset.allCases
-                            if let idx = all.firstIndex(of: configManager.regionPreset) {
-                                configManager.regionPreset = all[(idx + 1) % all.count]
-                                HiddifyHaptics.impact(.light)
-                            }
-                        }
-
-                        quickPill(
-                            text: "\(L("ads_short")) \(configManager.blockAds ? "ON" : "OFF")",
-                            active: configManager.blockAds,
-                            tint: HiddifyPalette.connectedEmerald
-                        ) {
-                            configManager.blockAds.toggle()
-                            HiddifyHaptics.impact(.light)
-                        }
-
-                        quickPill(
-                            text: "WARP \(isWARPActive ? "ON" : "OFF")",
-                            active: isWARPActive,
-                            tint: HiddifyPalette.connectingAmber
-                        ) {
-                            if isWARPActive || configManager.warpEnabled {
-                                configManager.warpEnabled = false
-                            } else if configManager.activeWARPConfig.isConfigured {
-                                configManager.warpEnabled = true
-                            } else {
-                                activeSheet = .warpSettings
-                            }
-                            HiddifyHaptics.impact(.light)
-                        }
-
-                        quickPill(
-                            text: "\(L("fragment_short")) \(configManager.globalTLSFragment ? "ON" : "OFF")",
-                            active: configManager.globalTLSFragment,
-                            tint: HiddifyPalette.brandIndigo
-                        ) {
-                            configManager.globalTLSFragment.toggle()
-                            HiddifyHaptics.impact(.light)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                }
+                .padding(.vertical, 12)
+                .padding(.horizontal, 6)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
         }
     }
 
@@ -278,8 +218,56 @@ extension HiddifyHomeView {
         .fixedSize()
     }
 
+    private func routePathRow(compactDevice: Bool) -> some View {
+        HStack(spacing: 6) {
+            Text(compactDevice ? "📱" : "📱 \(L("this_device"))")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, compactDevice ? 7 : 8)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(HiddifyPalette.surfaceElevated(colorScheme, trueBlack: themeManager.isTrueBlack))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(HiddifyPalette.border(colorScheme, trueBlack: themeManager.isTrueBlack), lineWidth: 1)
+                )
+                .lineLimit(1)
+                .fixedSize()
+
+            if isWARPActive {
+                switch configManager.warpChainMode {
+                case .proxyOverWarp:
+                    if let server = activeServer {
+                        routeArrow
+                        serverBadgePill(server)
+                    }
+                    routeArrow
+                    warpBadgePill
+                case .warpOverProxy:
+                    routeArrow
+                    warpBadgePill
+                    if let server = activeServer {
+                        routeArrow
+                        serverBadgePill(server)
+                    }
+                case .standalone:
+                    routeArrow
+                    warpBadgePill
+                }
+            } else if let server = activeServer {
+                routeArrow
+                serverBadgePill(server)
+            }
+
+            Spacer(minLength: 4)
+            HiddifySignalBars(latencyMs: activeServerLatency)
+        }
+    }
+
     private func serverBadgePill(_ server: ProxyServer) -> some View {
-        let labelPrefix = tunnelCommandService.isAutoGroupSelected ? "Auto · " : ""
+        let labelPrefix = isEffectiveAutoMode ? "\(L("auto_short")) · " : ""
         return HStack(spacing: 5) {
             Text(HiddifyFlagHelper.flag(for: server.name))
                 .font(.caption)
@@ -313,33 +301,5 @@ extension HiddifyHomeView {
                 .minimumScaleFactor(0.75)
         }
         .frame(maxWidth: .infinity)
-    }
-
-    private func quickPill(text: String, active: Bool, tint: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(text)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(active ? tint : HiddifyPalette.unselectedLabel(colorScheme))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(
-                    Capsule()
-                        .fill(
-                            active
-                                ? HiddifyPalette.pillBackground(tint, scheme: colorScheme, trueBlack: themeManager.isTrueBlack)
-                                : HiddifyPalette.surfaceElevated(colorScheme, trueBlack: themeManager.isTrueBlack)
-                        )
-                )
-                .overlay(
-                    Capsule()
-                        .stroke(
-                            active
-                                ? HiddifyPalette.pillBorder(tint, scheme: colorScheme, trueBlack: themeManager.isTrueBlack)
-                                : HiddifyPalette.border(colorScheme, trueBlack: themeManager.isTrueBlack),
-                            lineWidth: 1
-                        )
-                )
-        }
-        .buttonStyle(.plain)
     }
 }

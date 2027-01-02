@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ServerEditView: View {
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var configManager: ConfigManager
 
     @State private var name: String = ""
     @State private var type: ProxyType = .shadowsocks
@@ -186,8 +187,7 @@ struct ServerEditView: View {
     var body: some View {
         HiddifyPageScaffold(
             title: serverId == nil ? L("add_server") : L("edit_server"),
-            leading: .close,
-            dismissKeyboardInteractively: true
+            leading: .close
         ) {
             HiddifyPillButton(
                 title: L("save"),
@@ -208,15 +208,6 @@ struct ServerEditView: View {
             }
 
             antiCensorshipAndChainingSection
-
-            HiddifyPrimaryButton(
-                title: L("save"),
-                systemImage: "checkmark.circle.fill",
-                isDisabled: !isBasicInputValid
-            ) {
-                saveServer()
-            }
-            .padding(.top, 4)
         }
         .alert(L("invalid_input"), isPresented: $showAlert) {
             Button(L("ok"), role: .cancel) {}
@@ -407,12 +398,24 @@ struct ServerEditView: View {
     private var antiCensorshipAndChainingSection: some View {
         HiddifySectionCard(title: L("advanced_transport")) {
             if supportsTLSFragment {
-                HiddifyToggleRow(L("tls_fragment"), isOn: $tlsFragment)
-                HiddifyToggleRow(L("tls_record_fragment"), isOn: $tlsRecordFragment)
+                HiddifyToggleRow(
+                    L("tls_fragment"),
+                    subtitle: configManager.globalTLSFragment ? L("enabled_by_global_setting") : nil,
+                    isOn: $tlsFragment
+                )
+                HiddifyToggleRow(
+                    L("tls_record_fragment"),
+                    subtitle: configManager.globalTLSRecordFragment ? L("enabled_by_global_setting") : nil,
+                    isOn: $tlsRecordFragment
+                )
             }
 
             if supportsMultiplex {
-                HiddifyToggleRow(L("enable_multiplex"), isOn: $enableMultiplex)
+                HiddifyToggleRow(
+                    L("enable_multiplex"),
+                    subtitle: configManager.globalMuxEnabled ? L("enabled_by_global_setting") : nil,
+                    isOn: $enableMultiplex
+                )
                 if enableMultiplex {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(L("multiplex_protocol"))
@@ -422,8 +425,16 @@ struct ServerEditView: View {
                             options: multiplexProtocols.map { ($0, $0) },
                             selection: $multiplexProtocol
                         )
+                        Text(L("mux_protocol_desc"))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    HiddifyToggleRow(L("multiplex_padding"), isOn: $multiplexPadding)
+                    HiddifyToggleRow(
+                        L("multiplex_padding"),
+                        subtitle: L("multiplex_padding_desc"),
+                        isOn: $multiplexPadding
+                    )
                 }
             }
 

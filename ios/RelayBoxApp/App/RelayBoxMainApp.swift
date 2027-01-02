@@ -12,6 +12,8 @@ struct RelayBoxMainApp: App {
     @StateObject var tunnelCommandService = TunnelCommandService.shared
     @StateObject var themeManager = ThemeManager.shared
     @StateObject var remoteNodeStore = RelayBoxRemoteNodeStore.shared
+    @State private var selectedPhoneTab: ContentView.PhoneTab = .home
+    @State private var selectedSidebarItem: ContentView.SidebarItem = .home
     
     init() {
         setupMacMenu()
@@ -19,7 +21,10 @@ struct RelayBoxMainApp: App {
     
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            ContentView(
+                selectedPhoneTab: $selectedPhoneTab,
+                selectedSidebarItem: $selectedSidebarItem
+            )
                 .tint(HiddifyPalette.brandIndigo)
                 .environmentObject(configManager)
                 .environmentObject(vpnManager)

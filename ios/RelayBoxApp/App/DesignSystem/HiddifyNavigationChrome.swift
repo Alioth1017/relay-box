@@ -233,7 +233,7 @@ struct HiddifyPageScaffold<Trailing: View, Content: View>: View {
     var leading: HiddifyPageHeaderLeading = .none
     var hidesTabBar: Bool = false
     var scrollable: Bool = true
-    var dismissKeyboardInteractively: Bool = false
+    var dismissKeyboardInteractively: Bool = true
     @ViewBuilder let trailing: () -> Trailing
     @ViewBuilder let content: () -> Content
 
@@ -242,7 +242,7 @@ struct HiddifyPageScaffold<Trailing: View, Content: View>: View {
         leading: HiddifyPageHeaderLeading = .none,
         hidesTabBar: Bool = false,
         scrollable: Bool = true,
-        dismissKeyboardInteractively: Bool = false,
+        dismissKeyboardInteractively: Bool = true,
         @ViewBuilder trailing: @escaping () -> Trailing,
         @ViewBuilder content: @escaping () -> Content
     ) {
@@ -260,7 +260,7 @@ struct HiddifyPageScaffold<Trailing: View, Content: View>: View {
         leading: HiddifyPageHeaderLeading = .none,
         hidesTabBar: Bool = false,
         scrollable: Bool = true,
-        dismissKeyboardInteractively: Bool = false,
+        dismissKeyboardInteractively: Bool = true,
         @ViewBuilder content: @escaping () -> Content
     ) where Trailing == EmptyView {
         self.title = title
@@ -312,6 +312,21 @@ struct HiddifyPageScaffold<Trailing: View, Content: View>: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(hidesTabBar ? .hidden : .automatic, for: .tabBar)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button(L("done")) {
+                    UIApplication.shared.sendAction(
+                        #selector(UIResponder.resignFirstResponder),
+                        to: nil,
+                        from: nil,
+                        for: nil
+                    )
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(HiddifyPalette.brandIndigo)
+            }
+        }
         .background {
             if leading.isBack || leading.isClose {
                 HiddifyNavigationBridge(proxy: navProxy, enableSwipeBack: leading.isBack)

@@ -203,10 +203,14 @@ class TestM0Settings(unittest.TestCase):
         self.assertEqual(len(validated["rule_sets"]), 2)
         for rs in validated["rule_sets"]:
             self.assertEqual(rs["download_detour"], "auto")
-        self.assertEqual(len(validated["route_rules"]), 1)
-        self.assertEqual(validated["route_rules"][0]["outbound"], "direct")
+        self.assertEqual(len(validated["route_rules"]), 2)
+        self.assertEqual(validated["route_rules"][0]["id"], "non-cn-proxy")
+        self.assertEqual(validated["route_rules"][0]["outbound"], "auto")
+        self.assertEqual(validated["route_rules"][0]["rule_sets"], ["geosite-geolocation-not-cn"])
+        self.assertEqual(validated["route_rules"][1]["id"], "cn-direct")
+        self.assertEqual(validated["route_rules"][1]["outbound"], "direct")
         self.assertEqual(
-            validated["route_rules"][0]["rule_sets"],
+            validated["route_rules"][1]["rule_sets"],
             [rs["id"] for rs in validated["rule_sets"]],
         )
 
@@ -349,10 +353,16 @@ class TestM0BuilderDesktop(unittest.TestCase):
             )
             self.assertLess(rules.index(global_rule), first_user_rule_idx)
 
-            # CN Direct rule_set has download_detour="auto"
-            self.assertEqual(len(cfg["route"]["rule_set"]), 2)
+            # Non-CN (!CN) + CN Direct rule_sets have download_detour="auto"
+            self.assertEqual(len(cfg["route"]["rule_set"]), 3)
+            rs_tags = [rs["tag"] for rs in cfg["route"]["rule_set"]]
+            self.assertEqual(rs_tags, ["geosite-geolocation-not-cn", "cn-geosite", "cn-geoip"])
             for rs in cfg["route"]["rule_set"]:
                 self.assertEqual(rs["download_detour"], "auto")
+            non_cn_rule = next(
+                r for r in rules if r.get("rule_set") == ["geosite-geolocation-not-cn"]
+            )
+            self.assertEqual(non_cn_rule["outbound"], "desktop-out")
 
     def test_desktop_clash_mode_rules_without_tun_and_absent_in_server_mode(self) -> None:
         desktop_cfg = validate_settings_dict(desktop_settings_template())
@@ -443,6 +453,46 @@ class TestM0BuilderDesktop(unittest.TestCase):
         # Server mode keeps final="auto" and catch-all tun_outbound="us"
         self.assertEqual(cfg["route"]["final"], "auto")
         self.assertIn({"inbound": ["in-tun"], "outbound": "us"}, cfg["route"]["rules"])
+        # sing-box 1.14 forbids detour="direct" on DNS servers at runtime
+        for srv in cfg["dns"]["servers"]:
+            self.assertNotEqual(srv.get("detour"), "direct")
+
+    def test_desktop_dns_detour_and_tun_bootstrap_resolver(self) -> None:
+        desktop_cfg = validate_settings_dict(desktop_settings_template())
+        desktop_cfg["dns_mode"] = "custom"
+        desktop_cfg["dns_remote"] = "https://dns.google/dns-query"
+        desktop_cfg["dns_direct"] = "https://dns.alidns.com/dns-query"
+        desktop_cfg["tun_enabled"] = False
+        cfg_user = build_config(
+            [{"username": "relay", "password": "secret"}],
+            {"us": _sample_node()},
+            _sample_public_cfg(),
+            desktop_cfg["regions"],
+            desktop_cfg,
+            ["auto", "us"],
+        )
+        user_dns = {s["tag"]: s for s in cfg_user["dns"]["servers"]}
+        self.assertEqual(user_dns["remote-dns"]["detour"], "desktop-out")
+        self.assertNotEqual(user_dns["direct-dns"].get("detour"), "direct")
+
+        desktop_cfg["tun_enabled"] = True
+        cfg_tun = build_config(
+            [{"username": "relay", "password": "secret"}],
+            {"us": _sample_node()},
+            _sample_public_cfg(),
+            desktop_cfg["regions"],
+            desktop_cfg,
+            ["auto", "us"],
+        )
+        tun_dns = {s["tag"]: s for s in cfg_tun["dns"]["servers"]}
+        self.assertEqual(tun_dns["remote-dns"]["detour"], "desktop-out")
+        self.assertIn("bootstrap-dns", tun_dns)
+        self.assertIsNone(tun_dns["bootstrap-dns"].get("detour"))
+        self.assertEqual(tun_dns["direct-dns"]["domain_resolver"], "bootstrap-dns")
+        self.assertEqual(tun_dns["remote-dns"]["domain_resolver"], "bootstrap-dns")
+        self.assertEqual(cfg_tun["route"]["default_domain_resolver"], "bootstrap-dns")
+        for srv in cfg_tun["dns"]["servers"]:
+            self.assertNotEqual(srv.get("detour"), "direct")
 
 
 class TestM0ExternalTunCheck(unittest.TestCase):
@@ -531,6 +581,182 @@ class TestM0ExternalTunCheck(unittest.TestCase):
                 self.assertFalse(env["capable"], f"Should reject {bad_url!r}")
                 self.assertFalse(env["helper_installed"])
                 self.assertTrue(env["reason"])
+
+    def test_selectors_set_interrupt_exist_connections_and_admin_proxies_select_accepts_put_and_post(
+        self,
+    ) -> None:
+        settings = validate_settings_dict(desktop_settings_template())
+        cands = [_sample_node("us#1"), _sample_node("us#2")]
+        cfg = build_config(
+            [{"username": "relay", "password": "secret"}],
+            {"us": cands[0]},
+            _sample_public_cfg(),
+            settings["regions"],
+            settings,
+            ["auto", "us"],
+            candidate_nodes={"us": cands},
+        )
+        outbounds_by_tag = {ob["tag"]: ob for ob in cfg["outbounds"]}
+        self.assertTrue(outbounds_by_tag["desktop-out"]["interrupt_exist_connections"])
+        self.assertTrue(outbounds_by_tag["us"]["interrupt_exist_connections"])
+
+        from app.admin_server import create_server
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            (data_dir / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+            srv = create_server(data_dir, Path("/nonexistent/sing-box"), host="127.0.0.1", port=0)
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                import http.client
+
+                pw = (data_dir / "admin_password.txt").read_text(encoding="utf-8").strip()
+                port = srv.server_address[1]
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                try:
+                    conn.request(
+                        "POST",
+                        "/api/login",
+                        body=json.dumps({"password": pw}),
+                        headers={"Content-Type": "application/json"},
+                    )
+                    login_resp = conn.getresponse()
+                    login_body = json.loads(login_resp.read().decode("utf-8"))
+                    cookie = login_resp.getheader("Set-Cookie", "").split(";", 1)[0]
+                    csrf = login_body["csrf_token"]
+                    self.assertEqual(login_resp.status, 200)
+                finally:
+                    conn.close()
+
+                with mock.patch("app.admin_server.clash_select_proxy") as mock_select:
+                    for method in ("PUT", "POST"):
+                        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                        try:
+                            conn.request(
+                                method,
+                                "/api/proxies/select",
+                                body=json.dumps({"group": "us", "candidate": "us#2"}),
+                                headers={
+                                    "Content-Type": "application/json",
+                                    "Cookie": cookie,
+                                    "X-CSRF-Token": csrf,
+                                },
+                            )
+                            resp = conn.getresponse()
+                            body = json.loads(resp.read().decode("utf-8"))
+                            self.assertEqual(resp.status, 200, f"{method} failed: {body}")
+                            self.assertTrue(body["ok"])
+                        finally:
+                            conn.close()
+                    self.assertEqual(mock_select.call_count, 2)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_log_level_validation_and_builder_propagation(self) -> None:
+        base = desktop_settings_template()
+        self.assertEqual(validate_settings_dict(base)["log_level"], "info")
+        for lvl in ("warn", "info", "debug"):
+            validated = validate_settings_dict({**base, "log_level": lvl})
+            self.assertEqual(validated["log_level"], lvl)
+            cfg = build_config(
+                [{"username": "relay", "password": "secret"}],
+                {"us": _sample_node("us")},
+                _sample_public_cfg(),
+                validated["regions"],
+                validated,
+                ["auto", "us"],
+            )
+            self.assertEqual(cfg["log"]["level"], lvl)
+        with self.assertRaises(ValueError):
+            validate_settings_dict({**base, "log_level": "verbose"})
+
+    def test_desktop_multi_candidate_emits_auto_urltest_and_clash_resolves_now(self) -> None:
+        import copy
+
+        from app.clash_client import extract_region_selectors
+
+        settings = validate_settings_dict(desktop_settings_template())
+        cands = [_sample_node("us#1"), _sample_node("us#2"), _sample_node("us#3")]
+
+        # Unpinned desktop region defaults to us-auto urltest.
+        cfg = build_config(
+            [{"username": "relay", "password": "secret"}],
+            {"us": cands[0]},
+            _sample_public_cfg(),
+            settings["regions"],
+            settings,
+            ["auto", "us"],
+            candidate_nodes={"us": cands},
+        )
+        outbounds_by_tag = {ob["tag"]: ob for ob in cfg["outbounds"]}
+        self.assertIn("us-auto", outbounds_by_tag)
+        auto_ob = outbounds_by_tag["us-auto"]
+        self.assertEqual(auto_ob["type"], "urltest")
+        self.assertEqual(auto_ob["interval"], "3m")
+        self.assertEqual(auto_ob["tolerance"], 50)
+        self.assertEqual(auto_ob["idle_timeout"], "30m")
+        self.assertEqual(auto_ob["outbounds"], ["us#1", "us#2", "us#3"])
+        sel_ob = outbounds_by_tag["us"]
+        self.assertEqual(sel_ob["outbounds"], ["us-auto", "us#1", "us#2", "us#3"])
+        self.assertEqual(sel_ob["default"], "us-auto")
+        self.assertTrue(sel_ob["interrupt_exist_connections"])
+
+        # Pinned desktop region defaults to first pinned candidate (us#1).
+        pinned_settings = copy.deepcopy(settings)
+        pinned_settings["regions"][0]["pinned_nodes"] = ["us#1"]
+        pinned_cfg = build_config(
+            [{"username": "relay", "password": "secret"}],
+            {"us": cands[0]},
+            _sample_public_cfg(),
+            pinned_settings["regions"],
+            pinned_settings,
+            ["auto", "us"],
+            candidate_nodes={"us": cands},
+        )
+        pinned_by_tag = {ob["tag"]: ob for ob in pinned_cfg["outbounds"]}
+        self.assertEqual(pinned_by_tag["us"]["default"], "us#1")
+
+        # Server mode (desktop_client_mode=False) must NOT emit us-auto.
+        server_settings = copy.deepcopy(settings)
+        server_settings["desktop_client_mode"] = False
+        server_cfg = build_config(
+            [{"username": "relay", "password": "secret"}],
+            {"us": cands[0]},
+            _sample_public_cfg(),
+            server_settings["regions"],
+            server_settings,
+            ["auto", "us"],
+            candidate_nodes={"us": cands},
+        )
+        server_by_tag = {ob["tag"]: ob for ob in server_cfg["outbounds"]}
+        self.assertNotIn("us-auto", server_by_tag)
+        self.assertEqual(server_by_tag["us"]["outbounds"], ["us#1", "us#2", "us#3"])
+
+        # clash_client.extract_region_selectors unwraps us-auto -> underlying node & delay.
+        payload = {
+            "proxies": {
+                "us": {
+                    "type": "Selector",
+                    "now": "us-auto",
+                    "all": ["us-auto", "us#1", "us#2"],
+                    "history": [],
+                },
+                "us-auto": {
+                    "type": "URLTest",
+                    "now": "us#2",
+                    "all": ["us#1", "us#2"],
+                    "history": [],
+                },
+                "us#1": {"type": "Shadowsocks", "history": [{"delay": 180}]},
+                "us#2": {"type": "Shadowsocks", "history": [{"delay": 64}]},
+            }
+        }
+        extracted = extract_region_selectors(payload, ["us"])
+        self.assertEqual(extracted["us"]["now"], "us-auto")
+        self.assertEqual(extracted["us"]["resolved_now"], "us#2")
+        self.assertEqual(extracted["us"]["delay_ms"], 64)
 
 
 if __name__ == "__main__":

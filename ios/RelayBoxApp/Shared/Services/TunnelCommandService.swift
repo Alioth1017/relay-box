@@ -16,7 +16,7 @@ public final class TunnelCommandService: ObservableObject, @unchecked Sendable {
 
     public static let maxHistoryPoints = 40
     public static let maxConnectionsCount = 200
-    public static let maxLogsCount = 300
+    public static let maxLogsCount = 600
     private static let maxConnectRetries = 3
     private static let retryDelay: TimeInterval = 0.8
     private static let urlTestSafetyTimeout: TimeInterval = 12.0
@@ -52,6 +52,7 @@ public final class TunnelCommandService: ObservableObject, @unchecked Sendable {
     private var unexpectedReconnectAttempt = 0
     private var retryWorkItem: DispatchWorkItem?
     private var urlTestTimeoutWorkItem: DispatchWorkItem?
+    private var lastPersistedLogSignature: String = ""
 
     private init() {}
 
@@ -108,11 +109,15 @@ public final class TunnelCommandService: ObservableObject, @unchecked Sendable {
         var result: [UUID: Int] = [:]
         for group in groups {
             for item in group.items {
-                guard item.urlTestDelayMs > 0,
-                      let serverID = SingBoxConfigBuilder.serverID(fromOutboundTag: item.tag) else {
+                guard let serverID = SingBoxConfigBuilder.serverID(fromOutboundTag: item.tag) else {
                     continue
                 }
-                result[serverID] = item.urlTestDelayMs
+                if item.urlTestDelayMs > 0 {
+                    result[serverID] = item.urlTestDelayMs
+                } else if item.urlTestTime != nil {
+                    // Tested and failed/timed out (keep untested items where urlTestTime == nil as nil).
+                    result[serverID] = -2
+                }
             }
         }
         return result
@@ -451,6 +456,7 @@ public final class TunnelCommandService: ObservableObject, @unchecked Sendable {
             let timeoutItem = DispatchWorkItem { [weak strongSelf] in
                 guard let strongSelf else { return }
                 strongSelf.isRunningURLTest = false
+                strongSelf.onURLTestLatenciesUpdated?([:])
             }
             strongSelf.urlTestTimeoutWorkItem = timeoutItem
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.urlTestSafetyTimeout, execute: timeoutItem)
@@ -464,6 +470,7 @@ public final class TunnelCommandService: ObservableObject, @unchecked Sendable {
                     strongSelf.urlTestTimeoutWorkItem?.cancel()
                     strongSelf.urlTestTimeoutWorkItem = nil
                     strongSelf.isRunningURLTest = false
+                    strongSelf.onURLTestLatenciesUpdated?([:])
                     completion?(error)
                 }
                 return
@@ -509,6 +516,7 @@ public final class TunnelCommandService: ObservableObject, @unchecked Sendable {
         queue.async { [weak self] in
             try? self?.client?.clearLogs()
         }
+        PersistentDiagnosticLogStore.shared.clearAll()
         DispatchQueue.main.async { [weak self] in
             self?.logs = []
         }
@@ -732,14 +740,47 @@ public final class TunnelCommandService: ObservableObject, @unchecked Sendable {
 
     internal func handleClearLogs(generation: UInt64) {
         guard isActiveGeneration(generation) else { return }
+        stateLock.withLock {
+            lastPersistedLogSignature = ""
+        }
         DispatchQueue.main.async { [weak self] in
             guard let self, self.isActiveGeneration(generation) else { return }
             self.logs = []
         }
     }
 
+    private static func diagnosticLevelLabel(for level: Int32) -> String {
+        if level <= 2 { return "ERROR" }
+        if level == 3 { return "WARN" }
+        if level == 4 { return "INFO" }
+        return "DEBUG"
+    }
+
     internal func handleLogs(generation: UInt64, entries: [TunnelLogItem]) {
         guard isActiveGeneration(generation), !entries.isEmpty else { return }
+        let batchToPersist = Array(entries.suffix(120))
+        let newlyReceived: [TunnelLogItem] = stateLock.withLock {
+            if !lastPersistedLogSignature.isEmpty,
+               let matchIdx = batchToPersist.lastIndex(where: { "\($0.level)|\($0.message)" == lastPersistedLogSignature }) {
+                let nextIdx = batchToPersist.index(after: matchIdx)
+                let slice = Array(batchToPersist[nextIdx...])
+                if let tail = slice.last {
+                    lastPersistedLogSignature = "\(tail.level)|\(tail.message)"
+                }
+                return slice
+            }
+            if let tail = batchToPersist.last {
+                lastPersistedLogSignature = "\(tail.level)|\(tail.message)"
+            }
+            return batchToPersist
+        }
+        for item in newlyReceived {
+            PersistentDiagnosticLogStore.shared.append(
+                level: Self.diagnosticLevelLabel(for: item.level),
+                category: "CORE_IPC",
+                message: item.message
+            )
+        }
         DispatchQueue.main.async { [weak self] in
             guard let self, self.isActiveGeneration(generation) else { return }
             self.logs.append(contentsOf: entries)
@@ -773,12 +814,13 @@ public final class TunnelCommandService: ObservableObject, @unchecked Sendable {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.isActiveGeneration(generation) else { return }
             self.groups = groups
-            if self.isRunningURLTest {
+            let wasRunningTest = self.isRunningURLTest
+            if wasRunningTest {
                 self.urlTestTimeoutWorkItem?.cancel()
                 self.urlTestTimeoutWorkItem = nil
                 self.isRunningURLTest = false
             }
-            if !latencies.isEmpty {
+            if !latencies.isEmpty || wasRunningTest {
                 self.onURLTestLatenciesUpdated?(latencies)
             }
         }
@@ -794,5 +836,279 @@ public final class TunnelCommandService: ObservableObject, @unchecked Sendable {
 
     private func makeError(_ message: String) -> NSError {
         NSError(domain: "TunnelCommandService", code: -1, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+}
+
+// MARK: - 6-Layer Redacted Diagnostic Bundle Exporter
+
+enum DiagnosticBundleExporter {
+    private static func isoNow(_ date: Date = Date()) -> String {
+        let df = ISO8601DateFormatter()
+        df.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return df.string(from: date)
+    }
+
+    private static func redactIPv4(_ raw: String) -> String {
+        let parts = raw.split(separator: ".")
+        guard parts.count == 4,
+              let a = Int(parts[0]),
+              let b = Int(parts[1]) else {
+            return raw
+        }
+        let isPrivate = a == 10 || a == 127 || (a == 172 && (16...31).contains(b)) || (a == 192 && b == 168) || (a == 169 && b == 254)
+        return isPrivate ? raw : "\(a).\(b).*.*"
+    }
+
+    private static func formatServerLabel(
+        forTag tag: String,
+        proxiesByID: [UUID: ProxyServer],
+        subsByID: [UUID: ServerSubscription]
+    ) -> String {
+        guard let sid = SingBoxConfigBuilder.serverID(fromOutboundTag: tag),
+              let server = proxiesByID[sid] else {
+            return tag
+        }
+        let subName = server.subscriptionId.flatMap { subsByID[$0]?.name } ?? "Local"
+        return "[\(subName)] \(server.name) (\(tag))"
+    }
+
+    @MainActor
+    static func buildReport(
+        config: ConfigManager,
+        vpn: VPNManager,
+        command: TunnelCommandService
+    ) -> String {
+        PersistentDiagnosticLogStore.shared.flush()
+        var lines: [String] = []
+        lines.reserveCapacity(512)
+
+        let info = Bundle.main.infoDictionary
+        let appVersion = (info?["CFBundleShortVersionString"] as? String) ?? "unknown"
+        let appBuild = (info?["CFBundleVersion"] as? String) ?? "unknown"
+        let bundleID = Bundle.main.bundleIdentifier ?? "unknown"
+        #if targetEnvironment(macCatalyst)
+        let platformName = "Mac Catalyst"
+        #else
+        let platformName = "iOS"
+        #endif
+
+        let proxiesByID = Dictionary(uniqueKeysWithValues: config.proxies.map { ($0.id, $0) })
+        let subsByID = Dictionary(uniqueKeysWithValues: config.subscriptions.map { ($0.id, $0) })
+
+        lines.append("RelayBox iOS Diagnostic Bundle (Redacted)")
+        lines.append("generated_at: \(isoNow())")
+        lines.append("")
+
+        // [1/6] Environment & Runtime Summary
+        lines.append("=== [1/6] ENVIRONMENT & RUNTIME SUMMARY ===")
+        lines.append("bundle_id: \(bundleID)")
+        lines.append("app_version: \(appVersion) (\(appBuild))")
+        lines.append("sing_box_libbox_version: \(LibboxVersion())")
+        lines.append("platform: \(platformName)")
+        lines.append("os_version: \(ProcessInfo.processInfo.operatingSystemVersionString)")
+        lines.append("vpn_status: \(vpn.status.rawValue) (connected=\(vpn.isConnected))")
+        if let connectedDate = vpn.connectedDate {
+            lines.append("connected_at: \(isoNow(connectedDate))")
+        }
+        if let lastErr = vpn.connectionError, !lastErr.isEmpty {
+            lines.append("vpn_connection_error: \(DiagnosticRedactor.redactLine(lastErr))")
+        }
+        lines.append("core_log_level: \(CoreLogLevel.normalize(config.coreLogLevel))")
+        lines.append("command_ipc_connected: \(command.isConnectedToCore)")
+        lines.append("on_demand_enabled: \(config.enableOnDemand) mode=\(config.onDemandMode.rawValue)")
+        lines.append("memory_bytes: \(command.status.memoryBytes) goroutines: \(command.status.goroutines)")
+        lines.append("connections_in: \(command.status.connectionsIn) connections_out: \(command.status.connectionsOut)")
+        lines.append("traffic_total_up: \(command.status.uplinkTotal) traffic_total_down: \(command.status.downlinkTotal)")
+        let localIPs = NetworkUtils.getAllIPv4Addresses().map { redactIPv4($0) }
+        lines.append("local_ipv4_interfaces: \(localIPs.isEmpty ? "none" : localIPs.joined(separator: ", "))")
+        lines.append("")
+
+        // [2/6] UI Selection vs Kernel Outbound Alignment
+        lines.append("=== [2/6] UI SELECTION VS KERNEL OUTBOUND ALIGNMENT ===")
+        let activeSubName = config.activeProfileId.flatMap { subsByID[$0]?.name } ?? "all"
+        let selectedServer = config.selectedServerId.flatMap { proxiesByID[$0] }
+        let compiledCap = SingBoxCompileOptions().maxCompiledOutbounds
+        lines.append("ui_active_profile: \(activeSubName) (\(config.activeProfileId?.uuidString ?? "nil"))")
+        lines.append("ui_auto_select_outbound: \(config.autoSelectOutbound)")
+        lines.append("ui_selected_server_id: \(config.selectedServerId?.uuidString ?? "nil")")
+        if let server = selectedServer {
+            let subName = server.subscriptionId.flatMap { subsByID[$0]?.name } ?? "Local"
+            lines.append("ui_selected_node: [\(subName)] \(server.name) type=\(server.type.rawValue) port=\(server.port) transport=\(server.transportType ?? "tcp") tls=\(server.enableTLS) reality=\(server.realityPublicKey != nil) mux=\(server.enableMultiplex)")
+        } else {
+            lines.append("ui_selected_node: none")
+        }
+        lines.append("total_subscriptions: \(config.subscriptions.count) total_nodes: \(config.proxies.count) compiled_cap: \(min(config.proxies.count, compiledCap))/\(config.proxies.count)")
+
+        var alignmentStatus = "DISCONNECTED"
+        if vpn.status == .connected, let proxyGroup = command.proxyGroup {
+            let expectedTag: String
+            if config.warpEnabled && config.activeWARPConfig.isConfigured && (config.warpChainMode == .proxyOverWarp || config.warpChainMode == .standalone) {
+                expectedTag = SingBoxConfigBuilder.warpEndpointTag
+            } else if config.autoSelectOutbound && proxyGroup.items.contains(where: { $0.tag == SingBoxConfigBuilder.autoGroupTag }) {
+                expectedTag = SingBoxConfigBuilder.autoGroupTag
+            } else if let sid = config.selectedServerId {
+                expectedTag = SingBoxConfigBuilder.outboundTag(for: sid)
+            } else {
+                expectedTag = ""
+            }
+            alignmentStatus = (!expectedTag.isEmpty && proxyGroup.selected == expectedTag)
+                ? "CONNECTED_ALIGNED (\(proxyGroup.selected))"
+                : "MISMATCH_DETECTED (expected=\(expectedTag), kernel=\(proxyGroup.selected))"
+        } else if vpn.status == .connected {
+            alignmentStatus = "CONNECTED_AWAITING_GROUPS"
+        }
+        lines.append("alignment_check: \(alignmentStatus)")
+
+        for group in command.groups {
+            let selectedDesc = formatServerLabel(forTag: group.selected, proxiesByID: proxiesByID, subsByID: subsByID)
+            lines.append("group[\(group.tag)] type=\(group.type) selectable=\(group.selectable) selected=\(selectedDesc) items=\(group.items.count)")
+            for item in group.items.prefix(40) {
+                let itemDesc = formatServerLabel(forTag: item.tag, proxiesByID: proxiesByID, subsByID: subsByID)
+                lines.append("  - \(itemDesc) type=\(item.type) delay_ms=\(item.urlTestDelayMs)")
+            }
+        }
+        lines.append("")
+
+        // [3/6] Active & Recent Connections
+        lines.append("=== [3/6] ACTIVE & RECENT CONNECTIONS (UP TO 50) ===")
+        let conns = Array(command.connections.prefix(50))
+        if conns.isEmpty {
+            lines.append("(none)")
+        } else {
+            for item in conns {
+                let state = item.isClosed ? "CLOSED" : "ACTIVE"
+                let mappedChain = item.chain.map { formatServerLabel(forTag: $0, proxiesByID: proxiesByID, subsByID: subsByID) }.joined(separator: " -> ")
+                let dest = DiagnosticRedactor.redactLine(item.displayDestination)
+                lines.append("[\(state)] \(item.network) in=\(item.inbound) proto=\(item.protocolName) dest=\(dest) rule=\(item.rule) up=\(item.uplinkTotal) down=\(item.downlinkTotal) chain=[\(mappedChain)]")
+            }
+        }
+        lines.append("")
+
+        // [4/6] Routing, DNS, WARP & Geo Assets
+        lines.append("=== [4/6] ROUTING, DNS, WARP & GEO ASSETS ===")
+        lines.append("running_mode: \(config.runningMode.rawValue) region_preset: \(config.regionPreset.rawValue)")
+        lines.append("block_ads: \(config.blockAds) bypass_lan: \(config.bypassLAN) resolve_destination: \(config.resolveDestination) strict_route: \(config.strictRoute)")
+        lines.append("tun_stack: \(config.tunStack) tun_mtu: \(config.tunMTU) udp_forwarding: \(config.udpForwarding) ipv6_support: \(config.ipv6Support)")
+        lines.append("allow_lan: \(config.allowLAN) local_proxy_port: \(config.localProxyPort)")
+        lines.append("dns_direct: \(config.upstreamDNS) remote_type: \(config.remoteDNSType) remote_server: \(DiagnosticRedactor.redactLine(config.remoteDNSServer))")
+        lines.append("url_test_url: \(URLTestProbePreset.normalize(config.urlTestURL))")
+        lines.append("dns_strategy: \(config.dnsStrategy.isEmpty ? "default" : config.dnsStrategy) fake_ip: \(config.enableFakeIP) independent_cache: \(config.independentDNSCache)")
+        lines.append("warp_enabled: \(config.warpEnabled) mode: \(config.warpChainMode.rawValue) configured: \(config.activeWARPConfig.isConfigured)")
+        lines.append("builtin_rule_sets: \(config.enableBuiltinRuleSets) source: \(config.ruleSetSource.rawValue)")
+        lines.append("user_rules_count: \(config.rules.count)")
+        for rule in config.rules.prefix(80) {
+            lines.append("  rule: \(rule.type.rawValue) \(DiagnosticRedactor.redactLine(rule.value)) -> \(rule.policy.rawValue)")
+        }
+        lines.append("custom_rule_sets_count: \(config.customRuleSets.count)")
+        for rs in config.customRuleSets.prefix(32) {
+            let host = URL(string: rs.url).map { AppGroupStorage.redactedHost(for: $0) } ?? "<invalid>"
+            lines.append("  ruleset: \(rs.name) enabled=\(rs.enabled) policy=\(rs.policy.rawValue) host=\(host)")
+        }
+        let fm = FileManager.default
+        let geoDir = GeoAssetManager.geoAssetsDirectoryURL
+        if let files = try? fm.contentsOfDirectory(at: geoDir, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey], options: [.skipsHiddenFiles]) {
+            let srsFiles = files.filter { $0.pathExtension.lowercased() == "srs" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+            lines.append("local_geo_assets (\(srsFiles.count)):")
+            for file in srsFiles {
+                let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+                let size = values?.fileSize ?? 0
+                let mtime = values?.contentModificationDate.map { isoNow($0) } ?? "unknown"
+                lines.append("  - \(file.lastPathComponent) size=\(size) mtime=\(mtime)")
+            }
+        } else {
+            lines.append("local_geo_assets: unavailable")
+        }
+        lines.append("")
+
+        // [5/6] PacketTunnel Lifecycle & Crash/OOM Markers
+        lines.append("=== [5/6] PACKETTUNNEL LIFECYCLE & CRASH/OOM MARKERS ===")
+        if let record = TunnelDiagnosticsStore().latestRecord() {
+            lines.append("last_event_at: \(isoNow(record.eventAt))")
+            lines.append("last_stage: \(record.stage ?? "none")")
+            lines.append("last_stop_reason: \(record.stopReasonRawValue.map(String.init) ?? "none") (\(record.stopMessage ?? "none"))")
+            lines.append("last_error: \(record.lastError.map { DiagnosticRedactor.redactLine($0) } ?? "none")")
+        } else {
+            lines.append("(no persisted lifecycle marker)")
+        }
+        for folderName in ["singbox-working", "singbox-app-working"] {
+            let dir = AppGroupStorage.containerDir.appendingPathComponent(folderName, isDirectory: true)
+            guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey], options: [.skipsHiddenFiles]) else {
+                continue
+            }
+            for item in items {
+                let lower = item.lastPathComponent.lowercased()
+                if lower.contains("cache.db") { continue }
+                if lower.hasSuffix(".log") || lower.contains("crash") || lower.contains("oom") || lower.contains("panic") {
+                    let values = try? item.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+                    let size = values?.fileSize ?? 0
+                    let mtime = values?.contentModificationDate.map { isoNow($0) } ?? "unknown"
+                    lines.append("marker_file: \(folderName)/\(item.lastPathComponent) size=\(size) mtime=\(mtime)")
+                    if let handle = try? FileHandle(forReadingFrom: item) {
+                        defer { try? handle.close() }
+                        let fsize = (try? handle.seekToEnd()) ?? 0
+                        let start: UInt64 = fsize > 4096 ? fsize - 4096 : 0
+                        try? handle.seek(toOffset: start)
+                        let tail = (try? handle.readToEnd()) ?? Data()
+                        for raw in String(decoding: tail, as: UTF8.self).split(whereSeparator: \.isNewline) {
+                            lines.append("  | \(DiagnosticRedactor.redactLine(String(raw)))")
+                        }
+                    }
+                }
+            }
+        }
+        lines.append("")
+
+        // [6/6] Redacted Effective Config & Dual-Process Persistent Logs
+        lines.append("=== [6/6] REDACTED EFFECTIVE CONFIG & PERSISTENT LOGS ===")
+        let rawConfigJSON: String?
+        if let onDisk = try? TunnelSnapshotStore.loadSingBoxConfig(), !onDisk.isEmpty {
+            rawConfigJSON = onDisk
+        } else if let server = selectedServer,
+                  let (_, compiled) = try? SnapshotCompiler.compile(config: config, server: server) {
+            rawConfigJSON = compiled
+        } else {
+            rawConfigJSON = nil
+        }
+        if let rawConfigJSON {
+            lines.append("--- effective singbox_config.json (redacted) ---")
+            lines.append(SingBoxConfigBuilder.redactSecrets(in: rawConfigJSON))
+        } else {
+            lines.append("--- effective singbox_config.json (unavailable) ---")
+        }
+        lines.append("")
+
+        let persistent = PersistentDiagnosticLogStore.shared.readCombinedTail(maxBytesPerFile: 256 * 1024)
+        lines.append("--- app persistent log (app.log.1 + app.log) ---")
+        lines.append(persistent.appLog.isEmpty ? "(empty)" : persistent.appLog.trimmingCharacters(in: .newlines))
+        lines.append("")
+        lines.append("--- packet tunnel persistent log (tunnel.log.1 + tunnel.log) ---")
+        lines.append(persistent.tunnelLog.isEmpty ? "(empty)" : persistent.tunnelLog.trimmingCharacters(in: .newlines))
+        lines.append("")
+        lines.append("--- live IPC core log buffer (\(command.logs.count) lines) ---")
+        if command.logs.isEmpty {
+            lines.append("(empty)")
+        } else {
+            for entry in command.logs.suffix(300) {
+                lines.append("\(isoNow(entry.timestamp)) [L\(entry.level)] \(DiagnosticRedactor.redactLine(entry.message))")
+            }
+        }
+
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    @MainActor
+    static func writeTemporaryExportFile(
+        config: ConfigManager,
+        vpn: VPNManager,
+        command: TunnelCommandService
+    ) throws -> URL {
+        let report = buildReport(config: config, vpn: vpn, command: command)
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyyMMdd-HHmmss"
+        let filename = "relaybox-ios-diagnostics-\(df.string(from: Date())).log"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        try Data(report.utf8).write(to: url, options: [.atomic])
+        return url
     }
 }

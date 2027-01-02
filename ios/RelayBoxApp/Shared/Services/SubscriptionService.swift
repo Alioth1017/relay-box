@@ -34,6 +34,12 @@ private final class RedirectLoggingDelegate: NSObject, URLSessionTaskDelegate, S
         completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
         let targetHost = request.url.map { AppGroupStorage.redactedHost(for: $0) } ?? "<redacted>"
+        if response.url?.scheme?.lowercased() == "https",
+           request.url?.scheme?.lowercased() != "https" {
+            RBLogger.config.warning("Blocked HTTPS->HTTP subscription redirect to host=\(targetHost)")
+            completionHandler(nil)
+            return
+        }
         RBLogger.config.info("Subscription redirect HTTP \(response.statusCode) -> host=\(targetHost)")
         completionHandler(request)
     }
@@ -75,8 +81,13 @@ public final class SubscriptionService: @unchecked Sendable {
                 return
             }
 
-            let httpResponse = response as? HTTPURLResponse
-            let statusCode = httpResponse?.statusCode ?? 0
+            guard let httpResponse = response as? HTTPURLResponse else {
+                completion(.failure(ConfigManager.SubscriptionError.networkError(
+                    NSError(domain: "HTTP", code: -1, userInfo: [NSLocalizedDescriptionKey: "Non-HTTP subscription response"])
+                )))
+                return
+            }
+            let statusCode = httpResponse.statusCode
 
             guard let data = data else {
                 completion(.failure(ConfigManager.SubscriptionError.emptyData))
@@ -90,7 +101,7 @@ public final class SubscriptionService: @unchecked Sendable {
                 return
             }
 
-            guard (200..<300).contains(statusCode) || statusCode == 0 else {
+            guard (200..<300).contains(statusCode) else {
                 completion(.failure(ConfigManager.SubscriptionError.networkError(
                     NSError(domain: "HTTP", code: statusCode, userInfo: [NSLocalizedDescriptionKey: "Server returned HTTP \(statusCode)"])
                 )))
@@ -124,12 +135,12 @@ public final class SubscriptionService: @unchecked Sendable {
                 }
             }
 
-            let userInfoHeader = httpResponse?.value(forHTTPHeaderField: "Subscription-Userinfo")
+            let userInfoHeader = httpResponse.value(forHTTPHeaderField: "Subscription-Userinfo")
             let userInfo = userInfoHeader.map { ShareLinkParser.parseSubscriptionUserInfo($0) }
-            let intervalHeader = httpResponse?.value(forHTTPHeaderField: "Profile-Update-Interval")
+            let intervalHeader = httpResponse.value(forHTTPHeaderField: "Profile-Update-Interval")
             let intervalHours = intervalHeader.flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-            let webPageURL = Self.parseSafeHTTPURL(httpResponse?.value(forHTTPHeaderField: "Profile-Web-Page-Url"))
-            let supportURL = Self.parseSafeHTTPURL(httpResponse?.value(forHTTPHeaderField: "Support-Url"))
+            let webPageURL = Self.parseSafeHTTPURL(httpResponse.value(forHTTPHeaderField: "Profile-Web-Page-Url"))
+            let supportURL = Self.parseSafeHTTPURL(httpResponse.value(forHTTPHeaderField: "Support-Url"))
 
             RBLogger.config.info("Subscription fetched from host=\(host): parsed \(parsedServers.count) server(s)")
             completion(.success(SubscriptionFetchResult(

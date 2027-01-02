@@ -1003,6 +1003,8 @@ def make_admin_handler(state: AdminState):
                     self._handle_preview()
                 elif path == "/api/sync":
                     self._handle_sync()
+                elif path == "/api/geo/refresh":
+                    self._handle_geo_refresh()
                 elif path == "/api/public-inbound/rotate":
                     self._handle_rotate()
                 elif path == "/api/tls/issue":
@@ -1011,6 +1013,8 @@ def make_admin_handler(state: AdminState):
                     self._handle_test_notifications()
                 elif path == "/api/proxies/delay":
                     self._handle_proxies_delay()
+                elif path == "/api/proxies/select":
+                    self._handle_proxies_select()
                 elif path == "/api/admin/password":
                     self._handle_change_password()
                 elif path == "/api/probe":

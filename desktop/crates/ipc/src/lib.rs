@@ -30,6 +30,8 @@ pub struct CoreStatus {
     pub running: bool,
     pub pid: Option<u32>,
     pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_logs: Vec<String>,
 }
 
 impl Default for CoreStatus {
@@ -39,6 +41,7 @@ impl Default for CoreStatus {
             running: false,
             pid: None,
             last_error: None,
+            recent_logs: Vec::new(),
         }
     }
 }
@@ -116,10 +119,18 @@ mod tests {
             running: true,
             pid: Some(4242),
             last_error: Some("transient warning".to_string()),
+            recent_logs: vec!["line 1".to_string()],
         };
         let encoded = serde_json::to_string(&running).expect("serialize CoreStatus");
         let decoded: CoreStatus = serde_json::from_str(&encoded).expect("deserialize CoreStatus");
         assert_eq!(decoded, running);
+
+        // Backward compatibility: older helpers omit `recent_logs`.
+        let legacy: CoreStatus = serde_json::from_str(
+            r#"{"mode":"stopped","running":false,"pid":null,"last_error":null}"#,
+        )
+        .expect("deserialize legacy CoreStatus");
+        assert!(legacy.recent_logs.is_empty());
     }
 
     #[test]
@@ -170,6 +181,7 @@ mod tests {
                 running: true,
                 pid: Some(1234),
                 last_error: None,
+                recent_logs: Vec::new(),
             }),
             capabilities: Some(TunCapabilities {
                 capable: true,

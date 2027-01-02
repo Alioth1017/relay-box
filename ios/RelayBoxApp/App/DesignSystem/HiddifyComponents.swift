@@ -86,6 +86,66 @@ struct HiddifySectionCard<Content: View>: View {
     }
 }
 
+// MARK: - Collapsible Section Card
+
+struct HiddifyCollapsibleSectionCard<Content: View>: View {
+    let title: String
+    let badge: String?
+    let badgeTint: Color
+    @Binding var isExpanded: Bool
+    @ViewBuilder let content: () -> Content
+
+    init(
+        title: String,
+        badge: String? = nil,
+        badgeTint: Color = HiddifyPalette.brandIndigo,
+        isExpanded: Binding<Bool>,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.title = title
+        self.badge = badge
+        self.badgeTint = badgeTint
+        self._isExpanded = isExpanded
+        self.content = content
+    }
+
+    var body: some View {
+        HiddifyCard(cornerRadius: 18, padding: 14) {
+            VStack(alignment: .leading, spacing: 12) {
+                Button {
+                    withAnimation(.snappy(duration: 0.24)) {
+                        isExpanded.toggle()
+                    }
+                    HiddifyHaptics.impact(.light)
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(title)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        if let badge, !badge.isEmpty {
+                            HiddifyBadge(text: badge, tint: badgeTint)
+                        }
+                        Image(systemName: "chevron.down")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(isExpanded ? 180 : 0))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+                .accessibilityValue(isExpanded ? L("expanded_state") : L("collapsed_state"))
+
+                if isExpanded {
+                    Divider()
+                    content()
+                }
+            }
+        }
+    }
+}
+
 // MARK: - Toggle Row
 
 struct HiddifyToggleRow: View {
@@ -122,6 +182,7 @@ struct HiddifyToggleRow: View {
 struct HiddifyBadge: View {
     @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var themeManager: ThemeManager
+    @ScaledMetric(relativeTo: .caption2) private var badgeFontSize: CGFloat = 10
 
     let text: String
     let tint: Color
@@ -129,7 +190,7 @@ struct HiddifyBadge: View {
     var body: some View {
         let isTrueBlack = themeManager.isTrueBlack
         Text(text)
-            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+            .font(.system(size: min(badgeFontSize, 16), weight: .semibold, design: .monospaced))
             .foregroundStyle(tint)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)

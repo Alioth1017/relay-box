@@ -658,6 +658,7 @@ def build_config(
     clash_api_secret: str = "",
     cert_dir: Path | None = None,
     cache_file_path: Path | None = None,
+    local_geo_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Build a sing-box 1.14 multi-port LAN + VLESS-Reality + optional Hysteria2 relay config."""
     auto_port = int(settings["lan_auto_port"])
@@ -808,14 +809,39 @@ def build_config(
                 outbound.pop("detour", None)
                 outbounds.append(outbound)
                 cand_tags.append(c_tag)
-            outbounds.append(
-                {
-                    "type": "selector",
-                    "tag": hop_tag,
-                    "outbounds": cand_tags,
-                    "default": cand_tags[0],
-                }
-            )
+            if desktop_client_mode:
+                auto_hop_tag = f"{hop_tag}-auto"
+                outbounds.append(
+                    {
+                        "type": "urltest",
+                        "tag": auto_hop_tag,
+                        "outbounds": cand_tags,
+                        "url": "https://www.gstatic.com/generate_204",
+                        "interval": "3m",
+                        "tolerance": 50,
+                        "idle_timeout": "30m",
+                    }
+                )
+                default_tag = cand_tags[0] if bool(region.get("pinned_nodes")) else auto_hop_tag
+                outbounds.append(
+                    {
+                        "type": "selector",
+                        "tag": hop_tag,
+                        "outbounds": [auto_hop_tag, *cand_tags],
+                        "default": default_tag,
+                        "interrupt_exist_connections": True,
+                    }
+                )
+            else:
+                outbounds.append(
+                    {
+                        "type": "selector",
+                        "tag": hop_tag,
+                        "outbounds": cand_tags,
+                        "default": cand_tags[0],
+                        "interrupt_exist_connections": True,
+                    }
+                )
         else:
             outbound = copy.deepcopy(cands[0].outbound)
             outbound["tag"] = hop_tag
@@ -1189,6 +1215,7 @@ def build_config(
                 "tag": "desktop-out",
                 "outbounds": ["auto", *active_region_tags, "direct"],
                 "default": default_sel,
+                "interrupt_exist_connections": True,
             }
         )
 
@@ -1198,10 +1225,15 @@ def build_config(
     enabled_route_rules = [
         r for r in (settings.get("route_rules") or []) if isinstance(r, dict) and r.get("enabled", True)
     ]
+    # Desktop Helper TUN IPC sanitizer requires remote HTTPS rule_set entries.
+    allow_local_geo = (local_geo_dir is not None) and not (desktop_client_mode and tun_enabled)
     sb_rule_sets = build_singbox_rule_sets(
         enabled_route_rules,
         settings.get("rule_sets"),
         active_tags,
+        rule_set_source=str(settings.get("rule_set_source") or "sagernet"),
+        local_geo_dir=local_geo_dir,
+        allow_local_files=allow_local_geo,
     )
     auto_rule_inbounds = (
         [auto_inbound_tag, TUN_INBOUND_TAG]
@@ -1225,7 +1257,12 @@ def build_config(
         target_spec: dict[str, Any] = (
             {"action": "reject"} if r_out == "block" else {"outbound": r_out}
         )
-        route_rules.append({"inbound": list(auto_rule_inbounds), **match_fields, **target_spec})
+        local_target_spec: dict[str, Any] = (
+            {"action": "reject"}
+            if r_out == "block"
+            else {"outbound": "desktop-out" if (desktop_client_mode and r_out == "auto") else r_out}
+        )
+        route_rules.append({"inbound": list(auto_rule_inbounds), **match_fields, **local_target_spec})
 
         # Inverted loop: emit at most 1 smart rule per enabled rule regardless of subscription count.
         # Block rules cover ALL inbound users (<sub_id>:auto + <sub_id>:<region>) to prevent bypass.
@@ -1294,19 +1331,32 @@ def build_config(
             }
         )
 
-    dns_doc = _build_dns_config(settings)
+    dns_doc = _build_dns_config(
+        settings,
+        sb_rule_sets=sb_rule_sets,
+        enabled_route_rules=enabled_route_rules,
+    )
     default_domain_resolver = "local-dns"
     if tun_enabled and str(settings.get("dns_mode") or "local").strip().lower() == "custom":
-        for srv in dns_doc.get("servers") or []:
-            if isinstance(srv, dict) and srv.get("tag") == "direct-dns":
-                srv_host = str(srv.get("server") or "").strip()
-                try:
-                    ipaddress.ip_address(srv_host)
-                except ValueError:
-                    pass
-                else:
-                    default_domain_resolver = "direct-dns"
-                break
+        srv_tags = {
+            str(srv.get("tag"))
+            for srv in (dns_doc.get("servers") or [])
+            if isinstance(srv, dict) and srv.get("tag")
+        }
+        if "direct-dns" in srv_tags:
+            direct_srv = next(
+                (s for s in (dns_doc.get("servers") or []) if isinstance(s, dict) and s.get("tag") == "direct-dns"),
+                None,
+            )
+            srv_host = str((direct_srv or {}).get("server") or "").strip()
+            try:
+                ipaddress.ip_address(srv_host)
+            except ValueError:
+                default_domain_resolver = "bootstrap-dns" if "bootstrap-dns" in srv_tags else "local-dns"
+            else:
+                default_domain_resolver = "direct-dns"
+        elif "bootstrap-dns" in srv_tags:
+            default_domain_resolver = "bootstrap-dns"
 
     route_doc: dict[str, Any] = {
         "default_domain_resolver": default_domain_resolver,
@@ -1318,8 +1368,10 @@ def build_config(
     if sb_rule_sets:
         route_doc["rule_set"] = sb_rule_sets
 
+    raw_log_level = str(settings.get("log_level") or "info").strip().lower()
+    log_level = raw_log_level if raw_log_level in {"error", "warn", "info", "debug", "trace"} else "info"
     cfg_doc: dict[str, Any] = {
-        "log": {"level": "info", "timestamp": True},
+        "log": {"level": log_level, "timestamp": True},
         "dns": dns_doc,
         "inbounds": inbounds,
         "outbounds": outbounds,
@@ -1369,8 +1421,15 @@ def _parse_dns_server_entry(raw_url: str, tag: str) -> dict[str, Any]:
     return entry
 
 
-def _build_dns_config(settings: dict[str, Any]) -> dict[str, Any]:
+def _build_dns_config(
+    settings: dict[str, Any],
+    *,
+    sb_rule_sets: list[dict[str, Any]] | None = None,
+    enabled_route_rules: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Build sing-box 1.14 DNS configuration supporting local or custom split DoH/DoT/UDP."""
+    from app.rulesets import is_geoip_ruleset
+
     dns_mode = str(settings.get("dns_mode") or "local").strip().lower()
     dns_strategy = str(settings.get("dns_strategy") or "").strip().lower()
     if dns_mode != "custom":
@@ -1386,25 +1445,99 @@ def _build_dns_config(settings: dict[str, Any]) -> dict[str, Any]:
     servers: list[dict[str, Any]] = [{"type": "local", "tag": "local-dns"}]
     tun_enabled = bool(settings.get("tun_enabled", False))
     tun_outbound = str(settings.get("tun_outbound") or "auto").strip().lower()
+    desktop_client_mode = bool(settings.get("desktop_client_mode", False))
     raw_remote = str(settings.get("dns_remote") or "").strip()
     raw_direct = str(settings.get("dns_direct") or "").strip()
+    remote_entry: dict[str, Any] | None = None
+    direct_entry: dict[str, Any] | None = None
     if raw_remote:
         remote_entry = _parse_dns_server_entry(raw_remote, "remote-dns")
-        if tun_enabled:
-            remote_entry["detour"] = tun_outbound
+        # Route remote-dns through desktop-out in desktop client mode (both TUN and User mode),
+        # or tun_outbound / auto in server custom split-DNS mode.
+        if desktop_client_mode:
+            remote_entry["detour"] = "desktop-out"
+        else:
+            remote_entry["detour"] = tun_outbound if tun_enabled else "auto"
         servers.append(remote_entry)
     rules: list[dict[str, Any]] = []
     if raw_direct:
         direct_entry = _parse_dns_server_entry(raw_direct, "direct-dns")
-        if tun_enabled:
-            direct_entry["detour"] = "direct"
+        # Do NOT set detour="direct" on DNS servers: sing-box 1.14 rejects detouring to an empty
+        # direct outbound at runtime ("detour to an empty direct outbound makes no sense").
         servers.append(direct_entry)
-        rules.append(
-            {
-                "domain_suffix": [f".{s}" if "." not in s else s for s in _CN_DIRECT_SUFFIXES],
-                "server": "direct-dns",
-            }
-        )
+    if tun_enabled and (remote_entry is not None or direct_entry is not None):
+        import ipaddress
+
+        bootstrap_tag = ""
+        if direct_entry is not None:
+            try:
+                ipaddress.ip_address(str(direct_entry.get("server") or "").strip())
+            except ValueError:
+                bootstrap_tag = ""
+            else:
+                bootstrap_tag = "direct-dns"
+        if not bootstrap_tag:
+            servers.append(
+                {
+                    "type": "udp",
+                    "tag": "bootstrap-dns",
+                    "server": "223.5.5.5",
+                    "server_port": 53,
+                }
+            )
+            bootstrap_tag = "bootstrap-dns"
+        if direct_entry is not None and "domain_resolver" in direct_entry:
+            direct_entry["domain_resolver"] = bootstrap_tag
+        if remote_entry is not None and "domain_resolver" in remote_entry:
+            remote_entry["domain_resolver"] = bootstrap_tag
+    if desktop_client_mode:
+        if raw_direct:
+            rules.append({"clash_mode": "direct", "server": "direct-dns"})
+        if raw_remote:
+            rules.append({"clash_mode": "global", "server": "remote-dns"})
+    if raw_direct:
+        active_rs = {
+            str(rs["tag"]): str(rs.get("url") or rs.get("path") or "")
+            for rs in (sb_rule_sets or [])
+            if isinstance(rs, dict) and rs.get("tag")
+        }
+        direct_rs_tags: list[str] = []
+        seen_rs: set[str] = set()
+        direct_domains: list[str] = []
+        seen_domains: set[str] = set()
+        for rule in enabled_route_rules or []:
+            if not isinstance(rule, dict) or not rule.get("enabled", True):
+                continue
+            if str(rule.get("outbound") or "").strip().lower() != "direct":
+                continue
+            for raw_tag in rule.get("rule_sets") or []:
+                clean_tag = str(raw_tag or "").strip().lower()
+                if not clean_tag or clean_tag in seen_rs or clean_tag not in active_rs:
+                    continue
+                if is_geoip_ruleset(clean_tag, active_rs[clean_tag]):
+                    continue
+                seen_rs.add(clean_tag)
+                direct_rs_tags.append(clean_tag)
+            for raw_dom in rule.get("domains") or []:
+                clean_dom = str(raw_dom or "").strip().lower()
+                if clean_dom and clean_dom not in seen_domains:
+                    seen_domains.add(clean_dom)
+                    direct_domains.append(clean_dom)
+
+        if direct_rs_tags:
+            rules.append({"rule_set": direct_rs_tags, "server": "direct-dns"})
+
+        merged_suffixes: list[str] = []
+        for dom in direct_domains:
+            norm = f".{dom}" if "." not in dom else dom
+            if norm not in merged_suffixes:
+                merged_suffixes.append(norm)
+        for s in _CN_DIRECT_SUFFIXES:
+            norm = f".{s}" if "." not in s else s
+            if norm not in merged_suffixes:
+                merged_suffixes.append(norm)
+        if merged_suffixes:
+            rules.append({"domain_suffix": merged_suffixes, "server": "direct-dns"})
     doc = {
         "servers": servers,
         "final": "remote-dns" if raw_remote else "local-dns",
@@ -1956,6 +2089,10 @@ def sync_once(
         public_cfg = load_or_create_public_inbound(public_path, sing_box_bin, settings, user_order)
         clash_api_port = int(settings.get("clash_api_port", 0) or 0)
         clash_secret = load_or_create_clash_api_secret(data_dir) if clash_api_port > 0 else ""
+        from app.geo_assets import schedule_background_geo_refresh, seed_bundled_geo_assets
+
+        geo_dir = cache_dir / "geo"
+        seed_bundled_geo_assets(geo_dir)
         config = build_config(
             users,
             selected_nodes,
@@ -1967,8 +2104,34 @@ def sync_once(
             clash_api_secret=clash_secret,
             cert_dir=data_dir / "certs",
             cache_file_path=cache_dir / "sing-box-cache.db",
+            local_geo_dir=geo_dir,
         )
         changed = validate_and_write_config(config, config_path, sing_box_bin)
+        bg_proxy = str(settings.get("fetch_proxy") or "").strip()
+        if not bg_proxy and not settings.get("lan_auth_enabled", True):
+            bg_proxy = f"http://127.0.0.1:{int(settings['lan_auto_port'])}"
+
+        def _notify_geo_updated() -> None:
+            try:
+                resolved_data = data_dir.resolve()
+                tmp_roots = {Path(tempfile.gettempdir()).resolve(), Path("/tmp").resolve()}
+                in_temp = any(
+                    resolved_data == root or root in resolved_data.parents for root in tmp_roots
+                )
+                if in_temp and not os.environ.get("RELAY_RUNTIME_DIR", "").strip():
+                    return
+                from app.supervisor_control import notify_supervisor
+
+                notify_supervisor("reload_singbox")
+            except Exception:
+                pass
+
+        schedule_background_geo_refresh(
+            geo_dir,
+            source=str(settings.get("rule_set_source") or "sagernet"),
+            proxy_url=bg_proxy,
+            on_updated=_notify_geo_updated,
+        )
         sub_path, share_links_path, sub_clash_path, sub_singbox_path = write_subscription_bundle(
             data_dir,
             public_cfg,

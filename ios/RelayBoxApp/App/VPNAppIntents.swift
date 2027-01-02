@@ -49,7 +49,7 @@ struct ConnectVPNIntent: AppIntent {
         guard let server else {
             return .result(dialog: "No server is currently selected.")
         }
-        VPNManager.shared.connect(with: server)
+        await VPNManager.shared.setTunnelConnectedFromIntent(true, server: server)
         return .result(dialog: "Connecting VPN.")
     }
 }
@@ -65,7 +65,7 @@ struct DisconnectVPNIntent: AppIntent {
         guard ready else {
             return .result(dialog: "VPN manager is still initializing. Please try again.")
         }
-        VPNManager.shared.disconnect()
+        await VPNManager.shared.setTunnelConnectedFromIntent(false, server: nil)
         return .result(dialog: "Disconnecting VPN.")
     }
 }
@@ -82,7 +82,7 @@ struct ToggleVPNIntent: AppIntent {
             return .result(dialog: "VPN manager is still initializing. Please try again.")
         }
         if VPNManager.shared.isConnected {
-            VPNManager.shared.disconnect()
+            await VPNManager.shared.setTunnelConnectedFromIntent(false, server: nil)
             return .result(dialog: "Disconnecting VPN.")
         }
         let server = ConfigManager.shared.selectedServerId
@@ -91,7 +91,7 @@ struct ToggleVPNIntent: AppIntent {
         guard let server else {
             return .result(dialog: "No server is currently selected.")
         }
-        VPNManager.shared.connect(with: server)
+        await VPNManager.shared.setTunnelConnectedFromIntent(true, server: server)
         return .result(dialog: "Connecting VPN.")
     }
 }
@@ -111,6 +111,81 @@ struct SetRoutingModeIntent: AppIntent {
         ConfigManager.shared.flushPendingPersistence()
         VPNManager.shared.requestTunnelHotReload(reason: "app intent routing mode", immediate: true)
         return .result(dialog: "Routing mode set to \(mode.routingMode.rawValue).")
+    }
+}
+
+struct ProxyNodeAppEntity: AppEntity {
+    static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Proxy Node")
+    static let defaultQuery = ProxyNodeEntityQuery()
+
+    let id: UUID
+    let name: String
+
+    var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(title: "\(name)")
+    }
+}
+
+struct ProxyNodeEntityQuery: EntityQuery {
+    @MainActor
+    func entities(for identifiers: [ProxyNodeAppEntity.ID]) async throws -> [ProxyNodeAppEntity] {
+        let wanted = Set(identifiers)
+        return ConfigManager.shared.proxies
+            .filter { wanted.contains($0.id) }
+            .map { ProxyNodeAppEntity(id: $0.id, name: $0.name) }
+    }
+
+    @MainActor
+    func suggestedEntities() async throws -> [ProxyNodeAppEntity] {
+        let config = ConfigManager.shared
+        let pinned = config.proxies.filter { config.isServerPinned($0.id) }
+        let others = config.proxies.filter { !config.isServerPinned($0.id) }
+        return (pinned + others).prefix(20).map { ProxyNodeAppEntity(id: $0.id, name: $0.name) }
+    }
+}
+
+struct EnableAutoSelectIntent: AppIntent {
+    static let title: LocalizedStringResource = "Enable Auto Select"
+    static let description = IntentDescription("Switches outbound selection to the fastest available node automatically.")
+    static let openAppWhenRun: Bool = false
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        _ = await VPNManager.shared.waitUntilReady()
+        ConfigManager.shared.enableAutoSelect(preferredPool: ConfigManager.shared.proxies)
+        ConfigManager.shared.flushPendingPersistence()
+        if VPNManager.shared.isConnected {
+            VPNManager.shared.requestTunnelHotReload(reason: "app intent auto select", immediate: true)
+        }
+        return .result(dialog: "Auto Select enabled.")
+    }
+}
+
+struct SwitchProxyNodeIntent: AppIntent {
+    static let title: LocalizedStringResource = "Switch Proxy Node"
+    static let description = IntentDescription("Selects a specific node and optionally connects the VPN.")
+    static let openAppWhenRun: Bool = false
+
+    @Parameter(title: "Node")
+    var node: ProxyNodeAppEntity
+
+    @Parameter(title: "Connect VPN", default: true)
+    var connectIfDisconnected: Bool
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        _ = await VPNManager.shared.waitUntilReady()
+        guard let server = ConfigManager.shared.proxies.first(where: { $0.id == node.id }) else {
+            return .result(dialog: "Selected node is no longer available.")
+        }
+        ConfigManager.shared.selectServer(id: server.id)
+        ConfigManager.shared.flushPendingPersistence()
+        if VPNManager.shared.isConnected {
+            VPNManager.shared.requestTunnelHotReload(reason: "app intent switch node", immediate: true)
+        } else if connectIfDisconnected {
+            await VPNManager.shared.setTunnelConnectedFromIntent(true, server: server)
+        }
+        return .result(dialog: "Switched to \(node.name).")
     }
 }
 
@@ -141,6 +216,14 @@ struct RelayBoxShortcutsProvider: AppShortcutsProvider {
             ],
             shortTitle: "Toggle VPN",
             systemImageName: "power"
+        )
+        AppShortcut(
+            intent: EnableAutoSelectIntent(),
+            phrases: [
+                "Auto select node in \(.applicationName)"
+            ],
+            shortTitle: "Auto Select Node",
+            systemImageName: "bolt.fill"
         )
         AppShortcut(
             intent: SetRoutingModeIntent(),

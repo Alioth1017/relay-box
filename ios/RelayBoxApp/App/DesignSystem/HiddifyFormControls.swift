@@ -39,6 +39,7 @@ struct HiddifyThemePickerGrid: View {
                     .foregroundStyle(selected ? Color.white : HiddifyPalette.unselectedLabel(colorScheme))
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
     }
@@ -75,6 +76,7 @@ struct HiddifySegmentedBar<Option: Hashable>: View {
                         .foregroundStyle(selected ? Color.white : HiddifyPalette.unselectedLabel(colorScheme))
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
         .padding(4)

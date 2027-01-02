@@ -6,11 +6,10 @@
 */
 
 // Tabs
-"home_tab" = "首页";
+"home_tab" = "连接";
 "settings_tab" = "设置";
 
 // Home
-"global_routing" = "全局路由";
 "rules" = "规则";
 "global" = "全局";
 "direct" = "直连";
@@ -108,9 +107,7 @@
 "allow_lan" = "允许局域网连接";
 
 // Config
-"config" = "配置";
-"config_file" = "配置文件";
-"edit_config" = "编辑配置";
+"config" = "自定义规则";
 "no_rules" = "暂无规则";
 "add_rule" = "添加规则";
 "policy" = "策略";
@@ -148,7 +145,7 @@
 "lan_running_via_vpn" = "局域网代理正通过 VPN（mixed-in）监听端口 %@";
 "lan_proxy_requires_vpn" = "连接 VPN 后将通过 sing-box（mixed-in）自动启动";
 "fake_ip" = "FakeIP DNS";
-"fake_ip_footer" = "在 sing-box TUN 内返回本地 FakeIP 地址以加速域名解析。";
+"fake_ip_footer" = "在本地先返回一个虚拟 IP，让网页和 App 无需等待远程 DNS 解析即可更快建立连接（推荐开启）。";
 "auto_select" = "自动选择 (URLTest)";
 "auto_select_desc" = "自动选择延迟最低的节点。";
 "close_connection" = "关闭连接";
@@ -178,8 +175,14 @@
 "transport_path" = "路径 (Path)";
 "transport_host" = "Host 请求头";
 "grpc_service_name" = "gRPC Service Name";
-"builtin_rule_sets" = "远程规则集 (.srs)";
-"builtin_rule_sets_footer" = "默认关闭：开启后由 sing-box 拉取 geosite/geoip 二进制规则集，用于国内直连与广告拦截。";
+"builtin_rule_sets" = "GEO 规则集 (.srs)";
+"builtin_rule_sets_footer" = "默认开启：内置离线核心规则集并在后台自动更新，用于区域直连与广告拦截。";
+"rule_set_source" = "规则集源";
+"geo_update_now" = "立即更新 GEO";
+"geo_updating" = "更新中…";
+"geo_builtin_offline" = "已就绪（离线内置规则）";
+"geo_last_updated_format" = "上次更新：%@";
+"geo_update_failed" = "更新失败，已保留离线规则";
 "import_profile_summary" = "已导入 %lld 个节点和 %lld 条规则。";
 "subscription_info" = "订阅信息";
 "subscription_traffic" = "已用流量";
@@ -203,7 +206,7 @@
 "detour_proxy" = "前置代理 (Detour)";
 "remote_dns_server" = "服务器地址";
 "on_demand_vpn" = "按需连接 (On-Demand)";
-"on_demand_excluded_ssids" = "信任的 Wi-Fi 名称（逗号分隔）";
+"on_demand_excluded_ssids" = "信任的 Wi-Fi 名称";
 "on_demand_footer" = "在非信任网络下自动连接 VPN，连接到列出的信任 Wi-Fi 时自动断开。";
 "share_server" = "分享节点";
 "copy_share_link" = "复制分享链接";
@@ -228,7 +231,7 @@
 "nat_filtering" = "NAT 过滤类型";
 "stun_requires_vpn" = "请先连接 VPN 后再通过内核执行 STUN 诊断。";
 "stun_testing" = "正在检测 NAT 与公网地址...";
-"stun_footer" = "仅在您点击按钮时触发，通过所选出口向配置的 STUN 服务器查询公网地址与 NAT 类型。";
+"stun_footer" = "仅点击时触发。检测当前公网出口地址和 NAT 类型（全锥形更利于游戏联机与语音通话）。";
 "nat_endpoint_independent" = "端点无关（全锥形）";
 "nat_address_dependent" = "地址相关（受限锥形）";
 "nat_address_port_dependent" = "地址与端口相关（对称型）";
@@ -243,11 +246,11 @@
 "no_custom_rule_sets" = "暂无自定义规则集";
 "add_rule_set" = "添加规则集";
 "rule_set_presets" = "精选预设";
-"rule_set_https_only" = "仅允许 HTTPS .srs 地址（最多 16 个规则集）。";
+"rule_set_https_only" = "仅允许 HTTPS .srs 地址（最多 24 个规则集）。";
 "network_quality" = "网络质量测速";
 "run_network_quality" = "运行网络质量测速";
 "network_quality_testing" = "正在测量吞吐与响应度...";
-"network_quality_footer" = "仅在点击按钮后触发，经所选出口访问 Apple 网络质量测试端点。";
+"network_quality_footer" = "仅点击时触发。测量带宽与响应度 RPM（RPM 越高，网页打开和日常交互越跟手）。";
 "responsiveness_rpm" = "响应度 (RPM)";
 "idle_latency" = "空载延迟";
 "search_connections" = "搜索连接...";
@@ -257,37 +260,30 @@
 
 // Phase 8 (Hiddify UI Alignment - Phase A)
 "proxies_tab" = "节点";
-"config_options_tab" = "配置选项";
-"more_tab" = "更多";
+"config_options_tab" = "分流";
 "logs_and_monitor" = "监控与日志";
 "appearance" = "外观";
 "theme_system" = "跟随系统";
 "theme_light" = "浅色";
 "theme_dark" = "深色";
 "theme_true_black" = "纯黑 OLED";
-"quick_settings" = "快捷设置";
 "connecting_status" = "正在连接...";
 "disconnecting_status" = "正在断开...";
 "live_traffic" = "下行";
 "connections_count" = "连接数";
-"profiles" = "配置档案";
-"all_profiles" = "全部节点";
 "local_nodes" = "本地节点";
-"add_profile" = "添加配置";
+"add_profile" = "导入节点与订阅";
 "add_from_clipboard" = "从剪贴板导入";
 "clipboard_empty" = "剪贴板为空";
 "nodes_count_format" = "%lld 个节点";
 "days_remaining_format" = "剩余 %lld 天";
 "expired" = "已过期";
-"profile_switched" = "已切换配置";
 "no_profiles_title" = "尚未添加配置";
 "no_profiles_subtitle" = "支持从剪贴板导入订阅链接、节点分享链接或本地配置文件。";
 
 // Phase 9 (Full Hiddify Redesign)
 "route_path_title" = "连接路径 · 点击切换节点";
 "this_device" = "本机";
-"ads_short" = "去广告";
-"fragment_short" = "分片";
 "pin_node" = "置顶";
 "unpin_node" = "取消置顶";
 "pinned_node" = "已置顶节点";
@@ -311,7 +307,7 @@
 "warp_mode_proxy_over_warp" = "代理走 WARP（隐藏真实出口）";
 "warp_mode_warp_over_proxy" = "WARP 走代理（突破入口封锁）";
 "warp_mode_standalone" = "独立 WARP 出口";
-"warp_security_footer" = "密钥仅保存在受保护的本地 App Group 容器中，绝不打印日志或经 XPC 传输。";
+"warp_security_footer" = "私钥保存在设备钥匙串中，隧道快照位于受保护的 App Group 容器内，绝不打印日志或经 XPC 传输。";
 "endpoint" = "端点";
 "tls_and_mux_title" = "TLS 抗封锁与多路复用";
 "global_tls_fragment" = "全局 TLS 分片";
@@ -411,3 +407,156 @@
 "remote_remember_keychain" = "将密码保存至系统钥匙串";
 "remote_doctor_title" = "7 项体检报告";
 "deep_link_pair_node_msg" = "是否绑定远程网关 %@（SPKI 指纹：%@）？";
+
+// Batch 1 UX Optimizations
+"auto_select_enabled" = "已开启自动优选";
+"connect_this_node" = "连接此节点";
+"selected_node_format" = "已选择 %@";
+"switched_to_node_format" = "已切换至 %@";
+"deleted_node_format" = "已删除 %@";
+"undo" = "撤销";
+"restored_node" = "已恢复节点";
+"testing_latency_short" = "测速中…";
+"ping_complete_format" = "测速完成：%lld/%lld 可用";
+"importing_subscription" = "正在拉取订阅…";
+"scan_qr_from_photos" = "从相册识别二维码";
+"qr_not_found_in_image" = "未在图片中识别到二维码";
+"routing_mode_switched_format" = "路由模式：%@";
+
+// Batch 2 UX Optimizations
+"done" = "完成";
+"edit_rule" = "编辑规则";
+"edit_rule_set" = "编辑规则集";
+"search_rules" = "搜索分流规则...";
+"no_matching_rules" = "未找到匹配的规则";
+"reorder_rules" = "调整顺序";
+"move_to_top" = "移至顶部";
+"move_up" = "上移";
+"move_down" = "下移";
+"default_short" = "默认";
+"expanded_state" = "已展开";
+"collapsed_state" = "已收起";
+"reset_network_defaults" = "恢复默认网络与分流参数";
+"reset_network_defaults_desc" = "将分流模式、DNS、TUN 协议栈及 TLS/Mux 参数恢复为推荐默认值，不会删除您的节点、订阅、自定义规则与 WARP 密钥。";
+"reset_confirm_action" = "确认恢复";
+"network_defaults_restored" = "已恢复默认网络参数";
+
+// Deduplication & Consolidation
+"bulk_text_rules" = "批量文本";
+"enabled_by_global_setting" = "已由全局设置启用";
+"manage_custom_rules" = "管理自定义规则与规则集";
+
+// UI/UX 8-Feature Upgrade
+"quick_rule_from_conn" = "一键创建分流规则";
+"rule_match_suffix" = "根域名";
+"rule_match_exact" = "完整域名";
+"rule_created_toast_format" = "已添加规则：%@ → %@";
+"all_regions" = "全部地区";
+"quick_switch_node" = "快速切换节点";
+"view_all_nodes" = "全部节点";
+"pinned_nodes_section" = "置顶节点";
+"recommended_nodes_section" = "推荐节点";
+"auto_check_exit_ip" = "自动核验出口地区";
+"auto_check_exit_ip_desc" = "连接或切换节点后自动刷新落地国家与脱敏 IP";
+"routing_scenarios_title" = "常用场景一键分流";
+"scenario_pack_ai" = "AI 助手";
+"scenario_pack_streaming" = "流媒体";
+"scenario_pack_telegram" = "Telegram";
+"scenario_pack_github" = "GitHub";
+"scenario_pack_apple_direct" = "苹果国内";
+"backup_and_restore" = "加密备份与恢复";
+"backup_summary_format" = "%lld 个订阅 · %lld 个节点 · %lld 条规则";
+"backup_passphrase" = "备份口令";
+"backup_passphrase_confirm" = "确认备份口令";
+"backup_passphrase_mismatch" = "两次输入的口令不一致。";
+"backup_passphrase_too_short" = "口令长度至少需要 8 位字符。";
+"backup_security_hint" = "使用本地 AES-256-GCM 加密导出，口令不会上传或保存，请妥善保管。";
+"export_encrypted_backup" = "导出加密备份";
+"backup_exported_success" = "加密备份已导出";
+"restore_section_title" = "从文件恢复";
+"select_backup_file" = "选择备份文件";
+"restore_backup_now" = "解密并恢复";
+"backup_restored_format" = "已恢复 %lld 个节点与配置";
+"deep_link_sync_subs_msg" = "是否从 RelayBox 导入 %lld 条已启用订阅？";
+"on_demand_mode_always" = "始终保护";
+"on_demand_mode_cellular" = "仅蜂窝网络";
+"on_demand_mode_untrusted_wifi" = "非信任 Wi-Fi";
+"ssid_placeholder" = "输入 Wi-Fi 名称 (SSID)";
+"add_ssid" = "添加";
+"no_trusted_ssids_hint" = "添加信任的 Wi-Fi 名称，连入后自动断开 VPN。";
+"error_hint_unreachable" = "节点连接超时或握手中断";
+"error_hint_subscription" = "订阅异常或已失效";
+"error_hint_core" = "核心或隧道配置异常";
+"error_hint_no_servers" = "暂无可用节点";
+"error_action_ping_switch" = "测速并切换";
+"error_action_refresh_sub" = "刷新订阅";
+"error_action_open_logs" = "查看日志";
+
+// Plain-Language Technical Term Labels & Explanations
+"tun_stack_label" = "虚拟网卡协议栈 (TUN)";
+"tun_stack_gvisor" = "用户态 (gVisor)";
+"tun_stack_system" = "系统原生";
+"tun_stack_mixed" = "混合模式";
+"tun_stack_gvisor_desc" = "用户态 (gVisor)：在 iOS 沙盒内最稳定、隔离性最好（默认推荐）。";
+"tun_stack_system_desc" = "系统原生：直接使用系统网络栈，开销略低但部分网络环境下可能不稳定。";
+"tun_stack_mixed_desc" = "混合模式：TCP 走系统栈提速，UDP 走 gVisor 保持稳定。";
+"tun_mtu_label" = "最大传输单元 (MTU)";
+"tun_mtu_recommended" = "1500（推荐）";
+"tun_mtu_desc" = "单个数据包的最大字节数。日常推荐 1500（兼容性最佳）；高速 Wi-Fi 下可尝试 4064/9000 减少分包开销。";
+"strict_route_desc" = "强制全部流量经过 VPN 隧道，防止绕过或 IP/DNS 泄漏。";
+"ipv6_support_desc" = "允许隧道转发 IPv6 流量；若节点不支持 IPv6 请保持关闭以免打不开网页。";
+"udp_forwarding_desc" = "开启 UDP 转发，用于游戏联机、语音通话与 HTTP/3 视频加载。";
+"remote_dns_type_label" = "远程加密 DNS 协议";
+"dns_type_doh" = "DoH 加密";
+"dns_type_dot" = "DoT 加密";
+"dns_type_doq" = "DoQ 加密";
+"dns_type_udp" = "UDP 明文";
+"dns_type_doh_desc" = "通过 HTTPS (443 端口) 加密查询域名，抗干扰最强（默认推荐）。";
+"dns_type_dot_desc" = "通过 TLS (853 端口) 加密查询域名，延迟较低。";
+"dns_type_doq_desc" = "基于 QUIC/UDP 的加密 DNS，弱网下更快，需 DNS 服务器支持。";
+"dns_type_udp_desc" = "传统明文 DNS，速度最快但不加密，容易被污染或劫持。";
+"direct_dns_local_value" = "系统本地 DNS";
+"independent_dns_cache_desc" = "为直连和代理 DNS 各自维护独立缓存，避免解析结果串扰。";
+"dns_strategy_prefer_ipv4" = "优先 IPv4（推荐）";
+"dns_strategy_ipv4_only" = "仅使用 IPv4";
+"dns_strategy_prefer_ipv6" = "优先 IPv6";
+"allow_lan_desc" = "允许同一 Wi-Fi 下的其他设备通过本机代理端口联网。";
+"background_refresh_desc" = "允许系统在后台按需刷新订阅与节点状态。";
+"rule_set_source_desc" = "选择分流规则库来源（SagerNet 官方源或 MetaCubeX 社区源）。";
+"badge_tls_fragment" = "分片";
+"badge_mux" = "复用";
+"tls_record_fragment_desc" = "在更底层拆分 TLS 记录包以应对严格审查（握手可能略慢）。";
+"mux_protocol_label" = "多路复用协议 (Mux)";
+"mux_protocol_desc" = "推荐使用 h2mux；smux 与 yamux 为兼容特定服务端的备选协议。";
+"multiplex_padding_desc" = "在复用数据流中随机填充长度，弱化流量数据包大小特征。";
+"rule_type_domain" = "完整域名";
+"rule_type_domain_suffix" = "域名后缀";
+"rule_type_domain_keyword" = "关键词";
+"rule_type_ip_cidr" = "IPv4 网段";
+"rule_type_ip_cidr6" = "IPv6 网段";
+"rule_type_geoip" = "国家/地区";
+"rule_type_user_agent" = "客户端标识";
+"rule_type_match" = "兜底匹配";
+"core_ipc_connected" = "内核已连接";
+"log_level_info" = "信息";
+"log_level_warn" = "警告";
+"log_level_error" = "错误";
+
+/* Localized Error Messages */
+"sub_err_invalid_url" = "无效的订阅链接。";
+"sub_err_network_format" = "网络错误：%@";
+"sub_err_empty_data" = "服务器返回了空响应。";
+"sub_err_decoding_failed" = "无法解析订阅内容。";
+"sub_err_no_valid_servers" = "订阅中未找到有效的代理节点。";
+"backup_err_weak_passphrase" = "口令长度至少需要 %d 个字符。";
+"backup_err_file_too_large" = "备份文件超出允许的最大大小。";
+"backup_err_invalid_envelope" = "无效的 RelayBox 备份文件格式。";
+"backup_err_unsupported_version" = "不支持的备份文件版本。";
+"backup_err_decryption_failed" = "口令错误或备份数据已损坏。";
+"backup_err_key_derivation" = "派生加密密钥失败。";
+"auto_short" = "自动";
+"log_level_debug" = "调试";
+"core_log_level" = "内核日志级别";
+"export_diagnostics" = "导出诊断日志";
+"debug_log_active_hint" = "已开启调试级别日志，排查完成后建议切回“信息”以节省内存。";
+"url_test_probe_url" = "测速探测地址";

@@ -16,6 +16,7 @@ import {
 } from "./core.mjs";
 
 const ALLOWED_DEEP_LINK_PREFIXES = [
+  "relaybox://",
   "clash://",
   "sing-box://",
   "shadowrocket://",

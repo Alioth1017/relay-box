@@ -33,10 +33,54 @@ PY
   set +a
 fi
 
+DEFAULT_SING_BOX_VERSION="1.14.11"
+SING_BOX_LOCK_FILE="${REPO_DIR}/sing-box.lock.json"
+
+read_lockfile_singbox_version() {
+  if [[ -f "${SING_BOX_LOCK_FILE}" ]] && command -v python3 >/dev/null 2>&1; then
+    local parsed
+    parsed="$(python3 - "${SING_BOX_LOCK_FILE}" <<'PY' 2>/dev/null || true
+import json, re, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+    ver = data.get("version")
+    if isinstance(ver, str) and re.match(r"^\d+\.\d+\.\d+$", ver):
+        print(ver)
+except Exception:
+    pass
+PY
+)"
+    if [[ -n "${parsed}" ]]; then
+      echo "${parsed}"
+      return 0
+    fi
+  fi
+  echo "${DEFAULT_SING_BOX_VERSION}"
+}
+
+resolve_lockfile_singbox_sha256() {
+  local target_ver="$1"
+  local platform_key="$2"
+  if [[ -f "${SING_BOX_LOCK_FILE}" ]] && command -v python3 >/dev/null 2>&1; then
+    python3 - "${SING_BOX_LOCK_FILE}" "${target_ver}" "${platform_key}" <<'PY' 2>/dev/null || true
+import json, re, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+    if data.get("version") == sys.argv[2]:
+        entry = (data.get("archives") or {}).get(sys.argv[3]) or {}
+        sha = entry.get("sha256", "")
+        if isinstance(sha, str) and re.match(r"^[0-9a-f]{64}$", sha):
+            print(sha)
+except Exception:
+    pass
+PY
+  fi
+}
+
 RELAY_DATA_DIR="${RELAY_DATA_DIR:-${REPO_DIR}/data}"
 RELAY_RUNTIME_DIR="${RELAY_RUNTIME_DIR:-${RELAY_DATA_DIR}/.runtime}"
 SING_BOX_BIN="${SING_BOX_BIN:-${REPO_DIR}/bin/sing-box}"
-SING_BOX_VERSION="${SING_BOX_VERSION:-1.14.11}"
+SING_BOX_VERSION="${SING_BOX_VERSION:-$(read_lockfile_singbox_version)}"
 ACME_SH_VERSION="${ACME_SH_VERSION:-3.1.0}"
 ACME_SH_HOME="${ACME_SH_HOME:-${REPO_DIR}/bin/acme.sh}"
 UPDATE_CHECK_ENABLED="${UPDATE_CHECK_ENABLED:-true}"
@@ -59,6 +103,8 @@ Cross-platform bare-metal deployment manager for relay-box (macOS launchd / Linu
 
 Commands:
   install [--force]    Create .venv, install requirements.txt, download sing-box, init dirs
+  upgrade-singbox [ver] [--force] [--restart]
+                       Verify, test config with, and atomically upgrade sing-box binary
   run                  Run supervisor in the foreground
   install-service      Install and start launchd agents (macOS) or systemd unit (Linux)
   uninstall-service    Stop and remove installed service definition
@@ -125,6 +171,7 @@ verify_sha256_optional() {
   local file_path="$1"
   local expected="${2:-}"
   if [[ -z "${expected}" ]]; then
+    echo "Warning: No SHA-256 digest pinned for $(basename "${file_path}"); skipping integrity check." >&2
     return 0
   fi
   local actual=""
@@ -161,9 +208,13 @@ install_sing_box() {
   _RELAY_TMP_DIR="${tmp_dir}"
   trap 'rm -rf "${_RELAY_TMP_DIR:-}"; unset _RELAY_TMP_DIR' EXIT
 
+  local expected_sha="${SING_BOX_SHA256:-}"
+  if [[ -z "${expected_sha}" ]]; then
+    expected_sha="$(resolve_lockfile_singbox_sha256 "${SING_BOX_VERSION}" "${PLATFORM_OS}-${PLATFORM_ARCH}")"
+  fi
   echo "Downloading ${url} ..."
   curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "${tmp_dir}/${archive}" "${url}"
-  verify_sha256_optional "${tmp_dir}/${archive}" "${SING_BOX_SHA256:-}"
+  verify_sha256_optional "${tmp_dir}/${archive}" "${expected_sha}"
   tar -xzf "${tmp_dir}/${archive}" -C "${tmp_dir}"
   extracted="${tmp_dir}/sing-box-${SING_BOX_VERSION}-${PLATFORM_OS}-${PLATFORM_ARCH}/sing-box"
   if [[ ! -f "${extracted}" ]]; then
@@ -175,16 +226,19 @@ install_sing_box() {
   fi
 
   mkdir -p "$(dirname "${SING_BOX_BIN}")"
-  cp "${extracted}" "${SING_BOX_BIN}"
-  chmod +x "${SING_BOX_BIN}"
+  local staged_bin
+  staged_bin="$(dirname "${SING_BOX_BIN}")/.sing-box.install.$$"
+  cp "${extracted}" "${staged_bin}"
+  chmod 755 "${staged_bin}"
+  if [[ "${PLATFORM_OS}" == "darwin" ]]; then
+    xattr -d com.apple.quarantine "${staged_bin}" 2>/dev/null || true
+  fi
+  "${staged_bin}" version | head -n 2
+  mv -f "${staged_bin}" "${SING_BOX_BIN}"
   rm -rf "${tmp_dir}"
   trap - EXIT
   unset _RELAY_TMP_DIR
-  if [[ "${PLATFORM_OS}" == "darwin" ]]; then
-    xattr -d com.apple.quarantine "${SING_BOX_BIN}" 2>/dev/null || true
-  fi
-  echo "Installed sing-box at ${SING_BOX_BIN}:"
-  "${SING_BOX_BIN}" version | head -n 2
+  echo "Installed sing-box at ${SING_BOX_BIN}"
 }
 
 install_acme_sh() {
@@ -542,6 +596,120 @@ cmd_logs() {
   fi
 }
 
+cmd_upgrade_singbox() {
+  local target_ver=""
+  local force="false"
+  local do_restart="false"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --force) force="true" ;;
+      --restart) do_restart="true" ;;
+      -h|--help|help)
+        echo "Usage: ./scripts/baremetal.sh upgrade-singbox [version] [--force] [--restart]"
+        return 0
+        ;;
+      -*)
+        echo "Error: Unknown option for upgrade-singbox: $1" >&2
+        exit 1
+        ;;
+      *)
+        if [[ -n "${target_ver}" ]]; then
+          echo "Error: Too many positional arguments for upgrade-singbox" >&2
+          exit 1
+        fi
+        target_ver="${1#v}"
+        ;;
+    esac
+    shift
+  done
+
+  if [[ -z "${target_ver}" ]]; then
+    target_ver="$(read_lockfile_singbox_version)"
+  fi
+  if [[ ! "${target_ver}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "Error: Invalid sing-box version '${target_ver}' (expected X.Y.Z)" >&2
+    exit 1
+  fi
+
+  if [[ "${force}" != "true" ]] && [[ -x "${SING_BOX_BIN}" ]]; then
+    local cur_line
+    cur_line="$("${SING_BOX_BIN}" version 2>/dev/null | head -n 1 || true)"
+    if [[ "${cur_line}" == *"${target_ver}"* ]]; then
+      echo "sing-box is already at v${target_ver}: ${cur_line}"
+      return 0
+    fi
+  fi
+
+  detect_platform
+  local archive="sing-box-${target_ver}-${PLATFORM_OS}-${PLATFORM_ARCH}.tar.gz"
+  local url="https://github.com/SagerNet/sing-box/releases/download/v${target_ver}/${archive}"
+  local expected_sha="${SING_BOX_SHA256:-}"
+  if [[ -z "${expected_sha}" ]]; then
+    expected_sha="$(resolve_lockfile_singbox_sha256 "${target_ver}" "${PLATFORM_OS}-${PLATFORM_ARCH}")"
+  fi
+
+  local tmp_dir extracted staged_bin
+  tmp_dir="$(mktemp -d)"
+  staged_bin=""
+  _RELAY_TMP_DIR="${tmp_dir}"
+  trap 'rm -rf "${_RELAY_TMP_DIR:-}"; [[ -n "${_RELAY_STAGED_BIN:-}" ]] && rm -f "${_RELAY_STAGED_BIN}"; unset _RELAY_TMP_DIR _RELAY_STAGED_BIN' EXIT
+
+  echo "Downloading ${url} ..."
+  curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "${tmp_dir}/${archive}" "${url}"
+  if [[ -n "${expected_sha}" ]]; then
+    verify_sha256_optional "${tmp_dir}/${archive}" "${expected_sha}"
+    echo "SHA-256 verified (${PLATFORM_OS}-${PLATFORM_ARCH})."
+  else
+    echo "Warning: No pinned SHA-256 for v${target_ver} (${PLATFORM_OS}-${PLATFORM_ARCH}); proceeding without digest verification." >&2
+  fi
+
+  tar -xzf "${tmp_dir}/${archive}" -C "${tmp_dir}"
+  extracted="${tmp_dir}/sing-box-${target_ver}-${PLATFORM_OS}-${PLATFORM_ARCH}/sing-box"
+  if [[ ! -f "${extracted}" ]]; then
+    extracted="$(find "${tmp_dir}" -type f -name sing-box | head -n 1 || true)"
+  fi
+  if [[ -z "${extracted}" ]] || [[ ! -f "${extracted}" ]]; then
+    echo "Error: Could not find sing-box binary inside ${archive}" >&2
+    exit 1
+  fi
+
+  mkdir -p "$(dirname "${SING_BOX_BIN}")"
+  staged_bin="$(dirname "${SING_BOX_BIN}")/.sing-box.upgrade.$$"
+  _RELAY_STAGED_BIN="${staged_bin}"
+  cp "${extracted}" "${staged_bin}"
+  chmod 755 "${staged_bin}"
+  if [[ "${PLATFORM_OS}" == "darwin" ]]; then
+    xattr -d com.apple.quarantine "${staged_bin}" 2>/dev/null || true
+  fi
+
+  if ! "${staged_bin}" version >/dev/null 2>&1; then
+    echo "Error: Downloaded sing-box binary failed version self-check; keeping existing binary." >&2
+    exit 1
+  fi
+
+  if [[ -f "${RELAY_DATA_DIR}/config.json" ]]; then
+    echo "Validating existing config ${RELAY_DATA_DIR}/config.json with sing-box v${target_ver} ..."
+    if ! "${staged_bin}" check -c "${RELAY_DATA_DIR}/config.json"; then
+      echo "Error: Config check failed with sing-box v${target_ver}; aborted and kept existing binary." >&2
+      exit 1
+    fi
+  fi
+
+  mv -f "${staged_bin}" "${SING_BOX_BIN}"
+  unset _RELAY_STAGED_BIN
+  rm -rf "${tmp_dir}"
+  unset _RELAY_TMP_DIR
+  trap - EXIT
+
+  echo "Upgraded sing-box at ${SING_BOX_BIN}:"
+  "${SING_BOX_BIN}" version | head -n 2
+  if [[ "${do_restart}" == "true" ]]; then
+    cmd_service_action restart
+  else
+    echo "Run './scripts/baremetal.sh restart' to apply the upgraded binary."
+  fi
+}
+
 main() {
   local cmd="${1:-}"
   if [[ -z "${cmd}" ]]; then
@@ -552,6 +720,7 @@ main() {
 
   case "${cmd}" in
     install) cmd_install "$@" ;;
+    upgrade-singbox) cmd_upgrade_singbox "$@" ;;
     run) cmd_run ;;
     install-service) cmd_install_service ;;
     uninstall-service) cmd_uninstall_service ;;

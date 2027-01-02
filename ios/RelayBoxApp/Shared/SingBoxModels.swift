@@ -1,5 +1,36 @@
 import Foundation
 
+public enum RuleSetSource: String, Codable, CaseIterable, Identifiable, Sendable {
+    case sagernet
+    case metacubex
+
+    public var id: String { rawValue }
+
+    public func geositeURL(name: String) -> String {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch self {
+        case .sagernet:
+            return "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-\(clean).srs"
+        case .metacubex:
+            // MetaCubeX does not publish geosite/ir.srs — fall back to SagerNet.
+            if clean == "ir" {
+                return "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-ir.srs"
+            }
+            return "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/\(clean).srs"
+        }
+    }
+
+    public func geoipURL(code: String) -> String {
+        let clean = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch self {
+        case .sagernet:
+            return "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-\(clean).srs"
+        case .metacubex:
+            return "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/\(clean).srs"
+        }
+    }
+}
+
 public enum RegionPreset: String, Codable, CaseIterable, Identifiable, Sendable {
     case cn
     case ir
@@ -59,6 +90,8 @@ public struct WARPConfig: Codable, Equatable, Sendable {
 public struct SingBoxCompileOptions: Codable, Equatable, Sendable {
     public var enableFakeIP: Bool
     public var enableBuiltinRuleSets: Bool
+    public var ruleSetSource: RuleSetSource
+    public var localGeoAssetsDir: String?
     public var includeMixedInbound: Bool
     public var allowLAN: Bool
     public var localProxyPort: UInt16
@@ -84,17 +117,22 @@ public struct SingBoxCompileOptions: Codable, Equatable, Sendable {
     public var globalMuxProtocol: String
     public var globalMuxPadding: Bool
     public var warp: WARPConfig?
+    public var preferAutoOutbound: Bool
+    public var autoScopeSubscriptionId: UUID?
+    public var urlTestURL: String
 
     public init(
         enableFakeIP: Bool = true,
-        enableBuiltinRuleSets: Bool = false,
+        enableBuiltinRuleSets: Bool = true,
+        ruleSetSource: RuleSetSource = .sagernet,
+        localGeoAssetsDir: String? = nil,
         includeMixedInbound: Bool = false,
         allowLAN: Bool = false,
         localProxyPort: UInt16 = 7890,
         tunStack: String = "gvisor",
         mtu: Int = AppConfig.vpnMtu,
         maxCompiledOutbounds: Int = 32,
-        logLevel: String = "warn",
+        logLevel: String = "info",
         directDNSServer: String = AppConfig.defaultDirectDNSServer,
         remoteDNSType: String = "https",
         remoteDNSServer: String = AppConfig.defaultRemoteDNSServer,
@@ -110,10 +148,15 @@ public struct SingBoxCompileOptions: Codable, Equatable, Sendable {
         globalMuxEnabled: Bool = false,
         globalMuxProtocol: String = "h2mux",
         globalMuxPadding: Bool = true,
-        warp: WARPConfig? = nil
+        warp: WARPConfig? = nil,
+        preferAutoOutbound: Bool = false,
+        autoScopeSubscriptionId: UUID? = nil,
+        urlTestURL: String = URLTestProbePreset.gstatic.rawValue
     ) {
         self.enableFakeIP = enableFakeIP
         self.enableBuiltinRuleSets = enableBuiltinRuleSets
+        self.ruleSetSource = ruleSetSource
+        self.localGeoAssetsDir = localGeoAssetsDir
         self.includeMixedInbound = includeMixedInbound
         self.allowLAN = allowLAN
         self.localProxyPort = localProxyPort
@@ -137,6 +180,9 @@ public struct SingBoxCompileOptions: Codable, Equatable, Sendable {
         self.globalMuxProtocol = globalMuxProtocol
         self.globalMuxPadding = globalMuxPadding
         self.warp = warp
+        self.preferAutoOutbound = preferAutoOutbound
+        self.autoScopeSubscriptionId = autoScopeSubscriptionId
+        self.urlTestURL = URLTestProbePreset.normalize(urlTestURL)
     }
 }
 
@@ -299,10 +345,29 @@ public struct SingBoxDNSRule: Codable, Equatable, Sendable {
     public let domain: [String]?
     public let domainSuffix: [String]?
     public let domainKeyword: [String]?
-    public let server: String
+    public let action: String?
+    public let server: String?
+
+    public init(
+        queryType: [String]?,
+        ruleSet: [String]?,
+        domain: [String]?,
+        domainSuffix: [String]?,
+        domainKeyword: [String]?,
+        server: String?,
+        action: String? = nil
+    ) {
+        self.queryType = queryType
+        self.ruleSet = ruleSet
+        self.domain = domain
+        self.domainSuffix = domainSuffix
+        self.domainKeyword = domainKeyword
+        self.action = action
+        self.server = server
+    }
 
     enum CodingKeys: String, CodingKey {
-        case domain, server
+        case domain, action, server
         case queryType = "query_type"
         case ruleSet = "rule_set"
         case domainSuffix = "domain_suffix"
@@ -395,6 +460,8 @@ public struct SingBoxOutbound: Codable, Equatable, Sendable {
     public let url: String?
     public let interval: String?
     public let tolerance: Int?
+    public let idleTimeout: String?
+    public let interruptExistConnections: Bool?
 
     // Server common
     public let server: String?
@@ -434,6 +501,8 @@ public struct SingBoxOutbound: Codable, Equatable, Sendable {
         url: String? = nil,
         interval: String? = nil,
         tolerance: Int? = nil,
+        idleTimeout: String? = nil,
+        interruptExistConnections: Bool? = nil,
         server: String? = nil,
         serverPort: Int? = nil,
         serverPorts: [String]? = nil,
@@ -466,6 +535,8 @@ public struct SingBoxOutbound: Codable, Equatable, Sendable {
         self.url = url
         self.interval = interval
         self.tolerance = tolerance
+        self.idleTimeout = idleTimeout
+        self.interruptExistConnections = interruptExistConnections
         self.server = server
         self.serverPort = serverPort
         self.serverPorts = serverPorts
@@ -494,6 +565,8 @@ public struct SingBoxOutbound: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case type, tag, outbounds, `default`, url, interval, tolerance
+        case idleTimeout = "idle_timeout"
+        case interruptExistConnections = "interrupt_exist_connections"
         case server, network, method, password, username, uuid, flow, security
         case plugin, obfs, tls, transport, multiplex, detour
         case serverPort = "server_port"
@@ -528,12 +601,41 @@ public struct SingBoxRuleSet: Codable, Equatable, Sendable {
     public let tag: String
     public let type: String
     public let format: String
-    public let url: String
-    public let downloadDetour: String
+    public let url: String?
+    public let path: String?
+    public let downloadDetour: String?
+    public let updateInterval: String?
+
+    public init(
+        tag: String,
+        type: String,
+        format: String,
+        url: String? = nil,
+        path: String? = nil,
+        downloadDetour: String? = nil,
+        updateInterval: String? = nil
+    ) {
+        self.tag = tag
+        self.type = type
+        self.format = format
+        self.url = url
+        self.path = path
+        self.downloadDetour = downloadDetour
+        self.updateInterval = updateInterval
+    }
+
+    public static func local(tag: String, path: String) -> SingBoxRuleSet {
+        SingBoxRuleSet(tag: tag, type: "local", format: "binary", url: nil, path: path, downloadDetour: nil, updateInterval: nil)
+    }
+
+    public static func remote(tag: String, url: String, downloadDetour: String, updateInterval: String = "24h") -> SingBoxRuleSet {
+        SingBoxRuleSet(tag: tag, type: "remote", format: "binary", url: url, path: nil, downloadDetour: downloadDetour, updateInterval: updateInterval)
+    }
 
     enum CodingKeys: String, CodingKey {
-        case tag, type, format, url
+        case tag, type, format, url, path
         case downloadDetour = "download_detour"
+        case updateInterval = "update_interval"
     }
 }
 

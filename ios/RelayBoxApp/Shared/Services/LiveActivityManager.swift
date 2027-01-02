@@ -14,19 +14,38 @@ public final class LiveActivityManager: @unchecked Sendable {
 
     private let stateLock = NSLock()
     private var lastSyncedState: WidgetVPNState?
+    private var lastPublishedActivityState: WidgetVPNState?
+    private var lastPublishedActivityAt: Date?
 
     private init() {}
 
     public func sync(state: WidgetVPNState, enableLiveActivity: Bool) {
-        stateLock.lock()
-        let stateChanged = lastSyncedState != state
-        lastSyncedState = state
-        stateLock.unlock()
+        let now = Date()
+        let (structureChanged, shouldPublishTraffic) = stateLock.withLock { () -> (Bool, Bool) in
+            let structural = !state.hasSameStructure(as: lastSyncedState)
+            let publish = structural || WidgetTrafficFormatter.shouldPublishTrafficUpdate(
+                previous: lastPublishedActivityState,
+                previousTimestamp: lastPublishedActivityAt,
+                current: state,
+                now: now,
+                minInterval: 3.0,
+                minDeltaBytes: 8 * 1024,
+                maxQuietInterval: 30.0
+            )
+            lastSyncedState = state
+            if publish {
+                lastPublishedActivityState = state
+                lastPublishedActivityAt = now
+            }
+            return (structural, publish)
+        }
 
-        WidgetStateStore.save(state)
+        if structureChanged || shouldPublishTraffic {
+            WidgetStateStore.save(state)
+        }
 
         #if canImport(WidgetKit)
-        if stateChanged {
+        if structureChanged {
             WidgetCenter.shared.reloadAllTimelines()
             #if os(iOS) && !targetEnvironment(macCatalyst)
             if #available(iOS 18.0, *) {
@@ -37,13 +56,19 @@ public final class LiveActivityManager: @unchecked Sendable {
         #endif
 
         #if canImport(ActivityKit) && !targetEnvironment(macCatalyst)
-        syncActivity(state: state, enabled: enableLiveActivity)
+        if structureChanged || shouldPublishTraffic || !enableLiveActivity {
+            syncActivity(state: state, enabled: enableLiveActivity)
+        }
         #endif
     }
 
     #if canImport(ActivityKit) && !targetEnvironment(macCatalyst)
     private func syncActivity(state: WidgetVPNState, enabled: Bool) {
         guard enabled, ActivityAuthorizationInfo().areActivitiesEnabled else {
+            stateLock.withLock {
+                lastPublishedActivityState = nil
+                lastPublishedActivityAt = nil
+            }
             endAllActivities()
             return
         }
@@ -54,7 +79,11 @@ public final class LiveActivityManager: @unchecked Sendable {
             nodeName: state.nodeName.isEmpty ? "VPN" : state.nodeName,
             modeName: state.modeName,
             warpActive: state.warpActive,
-            connectedDate: state.connectedDate
+            connectedDate: state.connectedDate,
+            uplinkTotal: state.uplinkTotal,
+            downlinkTotal: state.downlinkTotal,
+            uplinkSpeed: state.uplinkSpeed,
+            downlinkSpeed: state.downlinkSpeed
         )
 
         let shouldBeActive = state.statusKey == "connected" || state.statusKey == "connecting"

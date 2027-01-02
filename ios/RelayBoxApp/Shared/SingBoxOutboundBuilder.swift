@@ -6,6 +6,7 @@ extension SingBoxConfigBuilder {
 
     struct CompiledNodes {
         let allTags: [String]
+        let autoTags: [String]
         let outbounds: [SingBoxOutbound]
         let endpoints: [SingBoxEndpoint]
         let selectableWARPTag: String?
@@ -56,8 +57,10 @@ extension SingBoxConfigBuilder {
         }
 
         var allTags: [String] = []
+        var scopedTags: [String] = []
         var outbounds: [SingBoxOutbound] = []
         var endpoints: [SingBoxEndpoint] = []
+        let autoScopeSubId = input.options.autoScopeSubscriptionId
 
         for server in ordered {
             let tag = outboundTag(for: server.id)
@@ -66,16 +69,23 @@ extension SingBoxConfigBuilder {
                 if let endpoint = makeWireGuardEndpoint(server: server, tag: tag, detour: detourTag) {
                     endpoints.append(endpoint)
                     allTags.append(tag)
+                    if let autoScopeSubId, server.subscriptionId == autoScopeSubId {
+                        scopedTags.append(tag)
+                    }
                 }
             } else if let outbound = makeNodeOutbound(
                 server: server,
                 tag: tag,
-                udpForwarding: input.udpForwarding,
+                // WireGuard outer transport uses UDP; keep UDP enabled on the selected carrier outbound.
+                udpForwarding: input.udpForwarding || (activeWARP?.mode == .proxyOverWarp && server.id == input.selectedServer.id),
                 detour: detourTag,
                 options: input.options
             ) {
                 outbounds.append(outbound)
                 allTags.append(tag)
+                if let autoScopeSubId, server.subscriptionId == autoScopeSubId {
+                    scopedTags.append(tag)
+                }
             }
         }
 
@@ -107,8 +117,10 @@ extension SingBoxConfigBuilder {
             }
         }
 
+        let autoTags = (autoScopeSubId != nil && !scopedTags.isEmpty) ? scopedTags : allTags
         return CompiledNodes(
             allTags: allTags,
+            autoTags: autoTags,
             outbounds: outbounds,
             endpoints: endpoints,
             selectableWARPTag: selectableWARPTag
@@ -154,6 +166,7 @@ extension SingBoxConfigBuilder {
             url: nil,
             interval: nil,
             tolerance: nil,
+            interruptExistConnections: true,
             server: nil,
             serverPort: nil,
             network: nil,
@@ -176,15 +189,16 @@ extension SingBoxConfigBuilder {
         )
     }
 
-    static func makeURLTestOutbound(members: [String]) -> SingBoxOutbound {
+    static func makeURLTestOutbound(members: [String], url: String = URLTestProbePreset.gstatic.rawValue) -> SingBoxOutbound {
         SingBoxOutbound(
             type: "urltest",
             tag: autoGroupTag,
             outbounds: members,
             default: nil,
-            url: "https://www.gstatic.com/generate_204",
+            url: URLTestProbePreset.normalize(url),
             interval: "5m",
             tolerance: 50,
+            idleTimeout: "30m",
             server: nil,
             serverPort: nil,
             network: nil,

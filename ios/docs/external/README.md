@@ -1,6 +1,6 @@
 # External Materials
 
-Canonical English-first product and public-facing web pages for RelayBox iOS (`v3.1.0`).
+Canonical English-first product and public-facing web pages for RelayBox iOS (`v3.2.2`).
 
 - [app-store-description.md](./app-store-description.md) — App Store Connect listing copy, character-budgeted metadata, App Privacy answers, Export Compliance, and Guideline 5.4 Review Notes.
 - [support-site/index.html](./support-site/index.html) — Public support landing page and FAQ (English canonical copy; bilingual live site deployed from `docs/ios/`).

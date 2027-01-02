@@ -21,11 +21,125 @@ private enum WidgetPalette {
         }
     }
 
+    private enum WidgetLocale {
+        case en, zhHans, zhHant, ja, ko, es, ru
+    }
+
+    private static var activeLocale: WidgetLocale {
+        let stored = UserDefaults(suiteName: WidgetStateStore.appGroupId)?
+            .string(forKey: "selectedLanguage")?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = (stored?.isEmpty == false && stored != "system")
+            ? (stored ?? "")
+            : (Locale.preferredLanguages.first ?? "en")
+        let lower = raw.lowercased()
+        if lower.hasPrefix("zh-hant") || lower.hasPrefix("zh-tw") || lower.hasPrefix("zh-hk") || lower.hasPrefix("zh-mo") {
+            return .zhHant
+        }
+        if lower.hasPrefix("zh") { return .zhHans }
+        if lower.hasPrefix("ja") { return .ja }
+        if lower.hasPrefix("ko") { return .ko }
+        if lower.hasPrefix("es") { return .es }
+        if lower.hasPrefix("ru") { return .ru }
+        return .en
+    }
+
     static func statusLabel(for statusKey: String) -> String {
-        switch statusKey {
-        case "connected": return "Connected"
-        case "connecting": return "Connecting"
+        switch (activeLocale, statusKey) {
+        case (.zhHans, "connected"): return "已连接"
+        case (.zhHans, "connecting"): return "连接中"
+        case (.zhHans, _): return "未连接"
+        case (.zhHant, "connected"): return "已連線"
+        case (.zhHant, "connecting"): return "連線中"
+        case (.zhHant, _): return "未連線"
+        case (.ja, "connected"): return "接続済み"
+        case (.ja, "connecting"): return "接続中"
+        case (.ja, _): return "未接続"
+        case (.ko, "connected"): return "연결됨"
+        case (.ko, "connecting"): return "연결 중"
+        case (.ko, _): return "연결 안 됨"
+        case (.es, "connected"): return "Conectado"
+        case (.es, "connecting"): return "Conectando"
+        case (.es, _): return "Desconectado"
+        case (.ru, "connected"): return "Подключено"
+        case (.ru, "connecting"): return "Подключение"
+        case (.ru, _): return "Отключено"
+        case (.en, "connected"): return "Connected"
+        case (.en, "connecting"): return "Connecting"
         default: return "Disconnected"
+        }
+    }
+
+    static var totalLabel: String {
+        switch activeLocale {
+        case .zhHans: return "总计"
+        case .zhHant: return "總計"
+        case .ja: return "合計"
+        case .ko: return "합계"
+        case .es: return "Total"
+        case .ru: return "Итого"
+        case .en: return "Total"
+        }
+    }
+
+    static var downloadLabel: String {
+        switch activeLocale {
+        case .zhHans: return "下载"
+        case .zhHant: return "下載"
+        case .ja: return "下り"
+        case .ko: return "다운"
+        case .es: return "Bajada"
+        case .ru: return "Вниз"
+        case .en: return "Down"
+        }
+    }
+
+    static var uploadLabel: String {
+        switch activeLocale {
+        case .zhHans: return "上传"
+        case .zhHant: return "上傳"
+        case .ja: return "上り"
+        case .ko: return "업"
+        case .es: return "Subida"
+        case .ru: return "Вверх"
+        case .en: return "Up"
+        }
+    }
+
+    static func modeLabel(for modeName: String) -> String {
+        switch modeName.lowercased() {
+        case "config", "configuration":
+            switch activeLocale {
+            case .zhHans: return "规则"
+            case .zhHant: return "規則"
+            case .ja: return "ルール"
+            case .ko: return "규칙"
+            case .es: return "Reglas"
+            case .ru: return "Правила"
+            case .en: return "Rules"
+            }
+        case "global", "proxy":
+            switch activeLocale {
+            case .zhHans: return "全局"
+            case .zhHant: return "全域"
+            case .ja: return "グローバル"
+            case .ko: return "전체"
+            case .es: return "Global"
+            case .ru: return "Глобал."
+            case .en: return "Global"
+            }
+        case "direct":
+            switch activeLocale {
+            case .zhHans: return "直连"
+            case .zhHant: return "直連"
+            case .ja: return "直接"
+            case .ko: return "직접"
+            case .es: return "Directo"
+            case .ru: return "Прямой"
+            case .en: return "Direct"
+            }
+        default:
+            return modeName
         }
     }
 }
@@ -162,7 +276,7 @@ struct VPNStatusWidgetEntryView: View {
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
             } else {
-                Text(entry.state.modeName)
+                Text(WidgetPalette.modeLabel(for: entry.state.modeName))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -199,7 +313,7 @@ struct VPNStatusWidgetEntryView: View {
                     .font(.headline)
                     .lineLimit(1)
                 HStack(spacing: 8) {
-                    Text(entry.state.modeName)
+                    Text(WidgetPalette.modeLabel(for: entry.state.modeName))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if entry.state.isConnected, let connectedDate = entry.state.connectedDate {
@@ -288,94 +402,253 @@ struct VPNLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: RelayBoxVPNActivityAttributes.self) { context in
             let tint = WidgetPalette.statusColor(for: context.state.statusKey)
-            HStack(spacing: 12) {
-                Image(systemName: context.state.isConnected ? "checkmark.shield.fill" : "shield.fill")
-                    .font(.title2)
-                    .foregroundStyle(tint)
+            let nodeLabel = context.state.nodeName.isEmpty ? "RelayBox" : context.state.nodeName
+            let modeText = WidgetPalette.modeLabel(for: context.state.modeName)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: context.state.isConnected ? "checkmark.shield.fill" : "shield.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(tint)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(WidgetPalette.statusLabel(for: context.state.statusKey))
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(tint)
-                        if context.state.warpActive {
-                            Text("WARP")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(WidgetPalette.connectingAmber)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(Capsule().fill(WidgetPalette.connectingAmber.opacity(0.2)))
-                        }
-                    }
-                    Text(context.state.nodeName)
+                    Text(nodeLabel)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(1)
+
+                    if context.state.warpActive {
+                        Text("WARP")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(WidgetPalette.connectingAmber)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(WidgetPalette.connectingAmber.opacity(0.2)))
+                            .fixedSize()
+                    }
+
+                    Spacer(minLength: 8)
+
+                    if context.state.isConnected, let connectedDate = context.state.connectedDate {
+                        Text(connectedDate, style: .timer)
+                            .font(.caption.weight(.medium).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.trailing)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .frame(maxWidth: 70, alignment: .trailing)
+                    } else {
+                        Text(WidgetPalette.statusLabel(for: context.state.statusKey))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(tint)
+                            .fixedSize()
+                    }
                 }
 
-                Spacer()
+                if context.state.isConnected {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 3) {
+                                Image(systemName: "arrow.down")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(WidgetPalette.connectedEmerald)
+                                Text(WidgetPalette.downloadLabel)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text(WidgetTrafficFormatter.formatBytes(context.state.downlinkTotal))
+                                .font(.headline.weight(.bold).monospacedDigit())
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.78)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
 
-                if context.state.isConnected, let connectedDate = context.state.connectedDate {
-                    Text(connectedDate, style: .timer)
-                        .font(.subheadline.weight(.bold).monospacedDigit())
-                        .foregroundStyle(.primary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 3) {
+                                Image(systemName: "arrow.up")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(WidgetPalette.brandIndigo)
+                                Text(WidgetPalette.uploadLabel)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text(WidgetTrafficFormatter.formatBytes(context.state.uplinkTotal))
+                                .font(.headline.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.78)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text("\(WidgetPalette.totalLabel) · \(modeText)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                            Text(WidgetTrafficFormatter.formatBytes(context.state.totalTraffic))
+                                .font(.headline.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.78)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
                 } else {
-                    Text(context.state.modeName)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Text(WidgetPalette.statusLabel(for: context.state.statusKey))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(tint)
+                        Spacer()
+                        Text(modeText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
-            .padding(14)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
             .widgetURL(URL(string: "relaybox://open"))
         } dynamicIsland: { context in
             let tint = WidgetPalette.statusColor(for: context.state.statusKey)
+            let nodeLabel = context.state.nodeName.isEmpty ? "RelayBox" : context.state.nodeName
+            let modeText = WidgetPalette.modeLabel(for: context.state.modeName)
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         Image(systemName: context.state.isConnected ? "checkmark.shield.fill" : "shield.fill")
                             .foregroundStyle(tint)
                         Text(WidgetPalette.statusLabel(for: context.state.statusKey))
-                            .font(.caption.weight(.bold))
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(tint)
+                            .lineLimit(1)
                     }
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     if context.state.isConnected, let connectedDate = context.state.connectedDate {
                         Text(connectedDate, style: .timer)
-                            .font(.caption.weight(.bold).monospacedDigit())
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.trailing)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .frame(maxWidth: 70, alignment: .trailing)
+                    } else {
+                        Text(modeText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    HStack {
-                        Text(context.state.nodeName)
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                        Spacer()
-                        if context.state.warpActive {
-                            Text("WARP")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(WidgetPalette.connectingAmber)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            Text(nodeLabel)
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                                .layoutPriority(1)
+                            if context.state.warpActive {
+                                Text("WARP")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(WidgetPalette.connectingAmber)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Capsule().fill(WidgetPalette.connectingAmber.opacity(0.2)))
+                                    .fixedSize()
+                            }
+                            Spacer(minLength: 6)
+                            Text(modeText)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .fixedSize()
                         }
-                        Text(context.state.modeName)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+
+                        if context.state.isConnected {
+                            HStack(spacing: 8) {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "arrow.down")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(WidgetPalette.connectedEmerald)
+                                    Text(WidgetTrafficFormatter.formatBytes(context.state.downlinkTotal))
+                                        .font(.subheadline.weight(.bold).monospacedDigit())
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.78)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                                HStack(spacing: 3) {
+                                    Image(systemName: "arrow.up")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(WidgetPalette.brandIndigo)
+                                    Text(WidgetTrafficFormatter.formatBytes(context.state.uplinkTotal))
+                                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.78)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                                Text("\(WidgetPalette.totalLabel) \(WidgetTrafficFormatter.formatBytes(context.state.totalTraffic))")
+                                    .font(.caption.weight(.medium).monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.78)
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                            }
+                        } else {
+                            HStack {
+                                Text(WidgetPalette.statusLabel(for: context.state.statusKey))
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(tint)
+                                Spacer()
+                            }
+                        }
                     }
                 }
             } compactLeading: {
                 Image(systemName: context.state.isConnected ? "checkmark.shield.fill" : "shield")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 12, height: 12)
                     .foregroundStyle(tint)
             } compactTrailing: {
-                if context.state.isConnected, let connectedDate = context.state.connectedDate {
-                    Text(connectedDate, style: .timer)
-                        .font(.caption2.monospacedDigit())
-                        .frame(maxWidth: 52)
+                if context.state.isConnected {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 1.5) {
+                            Image(systemName: "arrow.up.arrow.down")
+                                .font(.system(size: 7, weight: .bold))
+                                .foregroundStyle(.secondary)
+                            Text(WidgetTrafficFormatter.formatCompactBytes(context.state.totalTraffic))
+                                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                .lineLimit(1)
+                                .allowsTightening(true)
+                        }
+                        Text(WidgetTrafficFormatter.formatCompactBytes(context.state.totalTraffic))
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .lineLimit(1)
+                            .allowsTightening(true)
+                        Text(WidgetTrafficFormatter.formatUltraCompactBytes(context.state.totalTraffic))
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.55)
+                            .allowsTightening(true)
+                    }
                 } else {
-                    Text(context.state.modeName)
-                        .font(.caption2)
+                    Text(modeText)
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.55)
+                        .allowsTightening(true)
                 }
             } minimal: {
                 Image(systemName: context.state.isConnected ? "checkmark.shield.fill" : "shield")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 12, height: 12)
                     .foregroundStyle(tint)
             }
+            .contentMargins(.horizontal, 4, for: .compactLeading)
+            .contentMargins(.leading, 0, for: .compactTrailing)
             .widgetURL(URL(string: "relaybox://open"))
         }
     }

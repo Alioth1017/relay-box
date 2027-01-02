@@ -12,12 +12,25 @@ pub fn format_windows_proxy_server(host: &str, http_port: u16, socks_port: u16) 
 ///
 /// Always appends `<local>` when not already present (case-insensitive).
 pub fn format_windows_proxy_override(bypass: &[String]) -> String {
-    let mut entries: Vec<String> = bypass
-        .iter()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-        .collect();
+    let mut entries: Vec<String> = Vec::new();
+    for raw in bypass {
+        let s = raw.trim();
+        if s.is_empty() {
+            continue;
+        }
+        match s {
+            "10.0.0.0/8" => entries.push("10.*".to_string()),
+            "127.0.0.0/8" => entries.push("127.*".to_string()),
+            "169.254.0.0/16" => entries.push("169.254.*".to_string()),
+            "192.168.0.0/16" => entries.push("192.168.*".to_string()),
+            "172.16.0.0/12" => {
+                for octet in 16..=31 {
+                    entries.push(format!("172.{octet}.*"));
+                }
+            }
+            _ => entries.push(s.to_string()),
+        }
+    }
     if !entries.iter().any(|e| e.eq_ignore_ascii_case("<local>")) {
         entries.push("<local>".to_string());
     }
@@ -314,5 +327,20 @@ mod tests {
         );
 
         assert_eq!(format_windows_proxy_override(&[]), "<local>");
+    }
+
+    #[test]
+    fn expands_rfc1918_cidrs_for_wininet_proxy_override() {
+        let bypass = vec![
+            "10.0.0.0/8".to_string(),
+            "172.16.0.0/12".to_string(),
+            "192.168.0.0/16".to_string(),
+        ];
+        let formatted = format_windows_proxy_override(&bypass);
+        assert!(formatted.contains("10.*"));
+        assert!(formatted.contains("172.16.*"));
+        assert!(formatted.contains("172.31.*"));
+        assert!(formatted.contains("192.168.*"));
+        assert!(formatted.ends_with(";<local>"));
     }
 }

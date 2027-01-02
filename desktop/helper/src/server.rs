@@ -51,6 +51,7 @@ pub fn default_peer_policy(allow_dev_any_peer: bool) -> PeerPolicy {
     PeerPolicy {
         allowed_exe_prefixes,
         allowed_uids: None,
+        allow_appimage: false,
         min_windows_integrity: DEFAULT_MIN_WINDOWS_INTEGRITY,
         reject_traced: true,
         allow_dev_fallback,
@@ -235,9 +236,38 @@ async fn run_unix_server(
     let listener = UnixListener::bind(socket_path)
         .map_err(|e| format!("failed to bind unix socket {}: {e}", socket_path.display()))?;
     #[cfg(target_os = "macos")]
-    set_macos_staff_group_if_root(socket_path)?;
-    fs::set_permissions(socket_path, fs::Permissions::from_mode(0o660))
-        .map_err(|e| format!("failed to chmod 0660 {}: {e}", socket_path.display()))?;
+    {
+        set_macos_staff_group_if_root(socket_path)?;
+        fs::set_permissions(socket_path, fs::Permissions::from_mode(0o660))
+            .map_err(|e| format!("failed to chmod 0660 {}: {e}", socket_path.display()))?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(uids) = &policy.allowed_uids {
+            if uids.len() == 1 && unsafe { libc::geteuid() } == 0 {
+                use std::ffi::CString;
+                use std::os::unix::ffi::OsStrExt;
+                let c_path = CString::new(socket_path.as_os_str().as_bytes())
+                    .map_err(|_| format!("path contains NUL byte: {}", socket_path.display()))?;
+                // SAFETY: valid NUL-terminated path created above.
+                if unsafe { libc::chown(c_path.as_ptr(), uids[0], 0) } != 0 {
+                    return Err(format!(
+                        "failed to chown {}: {}",
+                        socket_path.display(),
+                        std::io::Error::last_os_error()
+                    ));
+                }
+                fs::set_permissions(socket_path, fs::Permissions::from_mode(0o600))
+                    .map_err(|e| format!("failed to chmod 0600 {}: {e}", socket_path.display()))?;
+            } else {
+                fs::set_permissions(socket_path, fs::Permissions::from_mode(0o660))
+                    .map_err(|e| format!("failed to chmod 0660 {}: {e}", socket_path.display()))?;
+            }
+        } else {
+            fs::set_permissions(socket_path, fs::Permissions::from_mode(0o660))
+                .map_err(|e| format!("failed to chmod 0660 {}: {e}", socket_path.display()))?;
+        }
+    }
 
     let result = loop {
         tokio::select! {

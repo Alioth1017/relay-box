@@ -1,5 +1,13 @@
 import Foundation
 
+public enum OnDemandMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case always = "always"
+    case cellularOnly = "cellular_only"
+    case untrustedWiFi = "untrusted_wifi"
+
+    public var id: String { rawValue }
+}
+
 public struct AppSettingsSnapshot: Equatable, Sendable {
     public var runningMode: RoutingMode
     public var autoRefreshLatency: Bool
@@ -12,7 +20,9 @@ public struct AppSettingsSnapshot: Equatable, Sendable {
     public var upstreamDNS: String
     public var enableFakeIP: Bool
     public var enableBuiltinRuleSets: Bool
+    public var ruleSetSource: RuleSetSource
     public var enableOnDemand: Bool
+    public var onDemandMode: OnDemandMode
     public var onDemandExcludedSSIDs: [String]
     public var remoteDNSType: String
     public var remoteDNSServer: String
@@ -44,6 +54,10 @@ public struct AppSettingsSnapshot: Equatable, Sendable {
     public var proxyGridMode: Bool
     public var autoPingAfterImport: Bool
     public var enableLiveActivity: Bool
+    public var autoSelectOutbound: Bool
+    public var autoCheckExitIP: Bool
+    public var coreLogLevel: String
+    public var urlTestURL: String
 
     public init(
         runningMode: RoutingMode = .config,
@@ -57,7 +71,9 @@ public struct AppSettingsSnapshot: Equatable, Sendable {
         upstreamDNS: String = AppConfig.defaultDirectDNSServer,
         enableFakeIP: Bool = true,
         enableBuiltinRuleSets: Bool = true,
+        ruleSetSource: RuleSetSource = .sagernet,
         enableOnDemand: Bool = false,
+        onDemandMode: OnDemandMode = .always,
         onDemandExcludedSSIDs: [String] = [],
         remoteDNSType: String = "https",
         remoteDNSServer: String = AppConfig.defaultRemoteDNSServer,
@@ -87,7 +103,11 @@ public struct AppSettingsSnapshot: Equatable, Sendable {
         pinnedServerIds: [UUID] = [],
         proxyGridMode: Bool = true,
         autoPingAfterImport: Bool = true,
-        enableLiveActivity: Bool = true
+        enableLiveActivity: Bool = true,
+        autoSelectOutbound: Bool = false,
+        autoCheckExitIP: Bool = true,
+        coreLogLevel: String = "info",
+        urlTestURL: String = URLTestProbePreset.gstatic.rawValue
     ) {
         self.runningMode = runningMode
         self.autoRefreshLatency = autoRefreshLatency
@@ -100,7 +120,9 @@ public struct AppSettingsSnapshot: Equatable, Sendable {
         self.upstreamDNS = upstreamDNS
         self.enableFakeIP = enableFakeIP
         self.enableBuiltinRuleSets = enableBuiltinRuleSets
+        self.ruleSetSource = ruleSetSource
         self.enableOnDemand = enableOnDemand
+        self.onDemandMode = onDemandMode
         self.onDemandExcludedSSIDs = onDemandExcludedSSIDs
         self.remoteDNSType = remoteDNSType
         self.remoteDNSServer = remoteDNSServer
@@ -131,6 +153,43 @@ public struct AppSettingsSnapshot: Equatable, Sendable {
         self.proxyGridMode = proxyGridMode
         self.autoPingAfterImport = autoPingAfterImport
         self.enableLiveActivity = enableLiveActivity
+        self.autoSelectOutbound = autoSelectOutbound
+        self.autoCheckExitIP = autoCheckExitIP
+        self.coreLogLevel = CoreLogLevel.normalize(coreLogLevel)
+        self.urlTestURL = URLTestProbePreset.normalize(urlTestURL)
+    }
+
+    public static func applyingRecommendedNetworkDefaults(to current: AppSettingsSnapshot) -> AppSettingsSnapshot {
+        let defaults = AppSettingsSnapshot()
+        var updated = current
+        updated.runningMode = defaults.runningMode
+        updated.udpForwarding = defaults.udpForwarding
+        updated.ipv6Support = defaults.ipv6Support
+        updated.localProxyPort = defaults.localProxyPort
+        updated.allowLAN = defaults.allowLAN
+        updated.upstreamDNS = defaults.upstreamDNS
+        updated.enableFakeIP = defaults.enableFakeIP
+        updated.enableBuiltinRuleSets = defaults.enableBuiltinRuleSets
+        updated.ruleSetSource = defaults.ruleSetSource
+        updated.remoteDNSType = defaults.remoteDNSType
+        updated.remoteDNSServer = defaults.remoteDNSServer
+        updated.regionPreset = defaults.regionPreset
+        updated.blockAds = defaults.blockAds
+        updated.bypassLAN = defaults.bypassLAN
+        updated.resolveDestination = defaults.resolveDestination
+        updated.globalTLSFragment = defaults.globalTLSFragment
+        updated.globalTLSRecordFragment = defaults.globalTLSRecordFragment
+        updated.globalMuxEnabled = defaults.globalMuxEnabled
+        updated.globalMuxProtocol = defaults.globalMuxProtocol
+        updated.globalMuxPadding = defaults.globalMuxPadding
+        updated.dnsStrategy = defaults.dnsStrategy
+        updated.independentDNSCache = defaults.independentDNSCache
+        updated.tunStack = defaults.tunStack
+        updated.tunMTU = defaults.tunMTU
+        updated.strictRoute = defaults.strictRoute
+        updated.coreLogLevel = defaults.coreLogLevel
+        updated.urlTestURL = defaults.urlTestURL
+        return updated
     }
 }
 
@@ -233,8 +292,15 @@ public final class ProfileRepository: @unchecked Sendable {
                 return result.hydrated
             }
             if needsMigration {
-                RBLogger.config.info("Migrated legacy server entries or inline credentials to Keychain")
-                saveServers(hydratedServers)
+                let (sanitized, allWritesSucceeded) = saveServerCredentials(hydratedServers)
+                if allWritesSucceeded {
+                    RBLogger.config.info("Migrated legacy server entries or inline credentials to Keychain")
+                    if let data = try? JSONEncoder().encode(sanitized) {
+                        AppGroupStorage.coordinateWrite(url: serversFileURL, data: data)
+                    }
+                } else {
+                    RBLogger.config.warning("Skipped legacy servers.json scrub because one or more Keychain writes failed")
+                }
             } else {
                 RBLogger.config.info("Loaded servers from local file")
             }
@@ -295,8 +361,20 @@ public final class ProfileRepository: @unchecked Sendable {
         if defaults?.object(forKey: "enable_builtin_rule_sets") != nil {
             settings.enableBuiltinRuleSets = defaults?.bool(forKey: "enable_builtin_rule_sets") ?? true
         }
+        if let rawSource = defaults?.string(forKey: "rule_set_source"),
+           let parsedSource = RuleSetSource(rawValue: rawSource) {
+            settings.ruleSetSource = parsedSource
+        }
         settings.enableOnDemand = defaults?.bool(forKey: "enable_on_demand") ?? false
         settings.onDemandExcludedSSIDs = defaults?.stringArray(forKey: "on_demand_excluded_ssids") ?? []
+        if let rawOnDemandMode = defaults?.string(forKey: "on_demand_mode"),
+           let parsedMode = OnDemandMode(rawValue: rawOnDemandMode) {
+            settings.onDemandMode = parsedMode
+        } else if !settings.onDemandExcludedSSIDs.isEmpty {
+            settings.onDemandMode = .untrustedWiFi
+        } else {
+            settings.onDemandMode = .always
+        }
         if let dnsType = defaults?.string(forKey: "remote_dns_type"), !dnsType.isEmpty {
             settings.remoteDNSType = dnsType
         }
@@ -385,6 +463,12 @@ public final class ProfileRepository: @unchecked Sendable {
         if defaults?.object(forKey: "enable_live_activity") != nil {
             settings.enableLiveActivity = defaults?.bool(forKey: "enable_live_activity") ?? true
         }
+        settings.autoSelectOutbound = defaults?.bool(forKey: "auto_select_outbound") ?? false
+        if defaults?.object(forKey: "auto_check_exit_ip") != nil {
+            settings.autoCheckExitIP = defaults?.bool(forKey: "auto_check_exit_ip") ?? true
+        }
+        settings.coreLogLevel = CoreLogLevel.normalize(defaults?.string(forKey: "core_log_level"))
+        settings.urlTestURL = URLTestProbePreset.normalize(defaults?.string(forKey: "url_test_url"))
 
         return settings
     }
@@ -403,7 +487,21 @@ public final class ProfileRepository: @unchecked Sendable {
               let sets = try? JSONDecoder().decode([CustomRuleSet].self, from: data) else {
             return []
         }
-        return sets
+        var changed = false
+        let migrated = sets.map { ruleSet -> CustomRuleSet in
+            let normalized = CustomRuleSet.normalizedURL(ruleSet.url)
+            if normalized != ruleSet.url {
+                changed = true
+                var copy = ruleSet
+                copy.url = normalized
+                return copy
+            }
+            return ruleSet
+        }
+        if changed {
+            saveCustomRuleSets(migrated)
+        }
+        return migrated
     }
 
     public func saveCustomRuleSets(_ sets: [CustomRuleSet]) {
@@ -475,11 +573,12 @@ public final class ProfileRepository: @unchecked Sendable {
         return (hydrated, hadInlineLegacySecrets)
     }
 
-    private func saveServerCredentials(_ proxies: [ProxyServer]) -> [ProxyServer] {
+    private func saveServerCredentials(_ proxies: [ProxyServer]) -> (sanitized: [ProxyServer], allWritesSucceeded: Bool) {
         let previousIDs = Set(defaults?.stringArray(forKey: Constants.storedServerCredIDsKey) ?? [])
         var trackedIDs = Set<String>()
         var sanitizedProxies: [ProxyServer] = []
         sanitizedProxies.reserveCapacity(proxies.count)
+        var allWritesSucceeded = true
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -503,15 +602,20 @@ public final class ProfileRepository: @unchecked Sendable {
                             }
                             trackedIDs.insert(server.id.uuidString)
                         } else {
+                            allWritesSucceeded = false
                             if previousIDs.contains(server.id.uuidString) {
                                 trackedIDs.insert(server.id.uuidString)
                             }
                             RBLogger.config.error("Failed to write server credentials to Keychain")
                         }
-                    } else if previousIDs.contains(server.id.uuidString) {
-                        trackedIDs.insert(server.id.uuidString)
+                    } else {
+                        allWritesSucceeded = false
+                        if previousIDs.contains(server.id.uuidString) {
+                            trackedIDs.insert(server.id.uuidString)
+                        }
                     }
                 } catch {
+                    allWritesSucceeded = false
                     if previousIDs.contains(server.id.uuidString) {
                         trackedIDs.insert(server.id.uuidString)
                     }
@@ -534,14 +638,14 @@ public final class ProfileRepository: @unchecked Sendable {
         }
 
         defaults?.set(Array(trackedIDs).sorted(), forKey: Constants.storedServerCredIDsKey)
-        return sanitizedProxies
+        return (sanitizedProxies, allWritesSucceeded)
     }
 
     // MARK: - Save
 
     public func saveServers(_ proxies: [ProxyServer]) {
         do {
-            let sanitized = saveServerCredentials(proxies)
+            let (sanitized, _) = saveServerCredentials(proxies)
             let data = try JSONEncoder().encode(sanitized)
             AppGroupStorage.coordinateWrite(url: serversFileURL, data: data)
         } catch {
@@ -579,7 +683,9 @@ public final class ProfileRepository: @unchecked Sendable {
         defaults.set(settings.upstreamDNS, forKey: "upstream_dns")
         defaults.set(settings.enableFakeIP, forKey: "enable_fake_ip")
         defaults.set(settings.enableBuiltinRuleSets, forKey: "enable_builtin_rule_sets")
+        defaults.set(settings.ruleSetSource.rawValue, forKey: "rule_set_source")
         defaults.set(settings.enableOnDemand, forKey: "enable_on_demand")
+        defaults.set(settings.onDemandMode.rawValue, forKey: "on_demand_mode")
         defaults.set(settings.onDemandExcludedSSIDs, forKey: "on_demand_excluded_ssids")
         defaults.set(settings.remoteDNSType, forKey: "remote_dns_type")
         defaults.set(settings.remoteDNSServer, forKey: "remote_dns_server")
@@ -633,6 +739,10 @@ public final class ProfileRepository: @unchecked Sendable {
         defaults.set(settings.proxyGridMode, forKey: "proxy_grid_mode")
         defaults.set(settings.autoPingAfterImport, forKey: "auto_ping_after_import")
         defaults.set(settings.enableLiveActivity, forKey: "enable_live_activity")
+        defaults.set(settings.autoSelectOutbound, forKey: "auto_select_outbound")
+        defaults.set(settings.autoCheckExitIP, forKey: "auto_check_exit_ip")
+        defaults.set(CoreLogLevel.normalize(settings.coreLogLevel), forKey: "core_log_level")
+        defaults.set(URLTestProbePreset.normalize(settings.urlTestURL), forKey: "url_test_url")
     }
 
     public func saveRules(_ rules: [Rule]) {

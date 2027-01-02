@@ -1,4 +1,5 @@
 import { applyI18n, normalizeLang, t } from "./i18n.mjs";
+import { makeQrModel } from "./qr.mjs";
 
 const tauriInvoke = window.__TAURI__?.core?.invoke;
 const tauriListen = window.__TAURI__?.event?.listen;
@@ -6,7 +7,7 @@ const IS_TAURI = typeof tauriInvoke === "function";
 
 const STORAGE_THEME_KEY = "relay-box-desktop-theme";
 const STORAGE_LANG_KEY = "relay-box-desktop-lang";
-const MAX_LOG_LINES = 500;
+const MAX_LOG_LINES = 1000;
 const POLL_INTERVAL_MS = 2500;
 
 const previewState = {
@@ -66,6 +67,7 @@ const previewState = {
     ],
     system_proxy_enabled: false,
     tun_enabled: false,
+    log_level: "info",
     helper_outdated: false,
     tun_capability: {
       capable: false,
@@ -141,6 +143,8 @@ const state = {
   viewingRegion: null,
   nodesExpanded: null,
   logsOpen: false,
+  logFilter: "all",
+  logQuery: "",
   logs: [],
   doctorByNode: new Map(),
   probeResult: null,
@@ -525,6 +529,19 @@ function previewInvoke(cmd, args) {
           "[preview] subscription synced: 4 regions available"
         ]
       };
+    case "local_set_log_level": {
+      const level = String(args.level || "info").toLowerCase();
+      previewState.local.log_level = ["warn", "info", "debug"].includes(level) ? level : "info";
+      return structuredClone(previewState.local);
+    }
+    case "local_export_diagnostics": {
+      const filename = `relaybox-desktop-diagnostics-preview-${Date.now()}.log`;
+      return {
+        path: `preview/${filename}`,
+        filename,
+        bytes: 1024
+      };
+    }
     case "open_full_console":
       return { opened: true, nodeId: args.nodeId || "local" };
     case "node_probe_cert": {
@@ -863,6 +880,11 @@ function renderLocalView() {
   if (editSubBtnHeader) {
     editSubBtnHeader.hidden = isSetup;
     editSubBtnHeader.disabled = state.busySync || state.busyLocal;
+  }
+  const mobileQrBtnHeader = $("btn-local-mobile-qr");
+  if (mobileQrBtnHeader) {
+    mobileQrBtnHeader.hidden = isSetup;
+    mobileQrBtnHeader.disabled = state.busySync || state.busyLocal;
   }
 
   // Hero card with inline live telemetry
@@ -1320,20 +1342,56 @@ function renderLocalView() {
   renderLogs();
 }
 
+function classifyLogLine(line) {
+  const s = String(line || "");
+  if (/\b(fatal|panic|error)\b|\[error\]|level=error/i.test(s)) return "error";
+  if (/\b(warn|warning)\b|\[warn\]|level=warn/i.test(s)) return "warn";
+  if (/\b(debug|trace)\b|\[debug\]|level=debug/i.test(s)) return "debug";
+  return "info";
+}
+
+function getFilteredLogs() {
+  const levelFilter = state.logFilter || "all";
+  const q = String(state.logQuery || "").trim().toLowerCase();
+  return state.logs.filter((line) => {
+    if (levelFilter !== "all" && classifyLogLine(line) !== levelFilter) return false;
+    if (q && !String(line).toLowerCase().includes(q)) return false;
+    return true;
+  });
+}
+
 function renderLogs() {
   $("btn-logs-toggle").setAttribute("aria-expanded", String(state.logsOpen));
   $("logs-actions").hidden = !state.logsOpen;
   $("logs-panel").hidden = !state.logsOpen;
-  $("logs-count-pill").textContent = tr("local.logs_lines", { count: state.logs.length });
+  const levelSelect = $("logs-level-select");
+  if (levelSelect) {
+    const level = String(state.data?.local?.log_level || "info").toLowerCase();
+    levelSelect.value = ["warn", "info", "debug"].includes(level) ? level : "info";
+  }
+
+  document.querySelectorAll("[data-log-filter]").forEach((btn) => {
+    const active = btn.getAttribute("data-log-filter") === (state.logFilter || "all");
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
+
+  const filtered = getFilteredLogs();
+  const isFiltering = (state.logFilter && state.logFilter !== "all") || String(state.logQuery || "").trim() !== "";
+  $("logs-count-pill").textContent = isFiltering
+    ? tr("local.logs_lines_filtered", { shown: filtered.length, total: state.logs.length })
+    : tr("local.logs_lines", { count: state.logs.length });
 
   const output = $("logs-output");
   const empty = $("logs-empty");
-  empty.hidden = state.logs.length > 0;
-  output.hidden = state.logs.length === 0;
+  empty.hidden = filtered.length > 0;
+  output.hidden = filtered.length === 0;
+  empty.textContent = tr(state.logs.length === 0 ? "local.logs_empty" : "local.logs_filter_empty");
   output.replaceChildren();
-  for (const line of state.logs) {
+  for (const line of filtered) {
+    const sev = classifyLogLine(line);
     const div = document.createElement("div");
-    div.className = "log-line";
+    div.className = `log-line log-line-${sev}`;
     div.textContent = line;
     output.appendChild(div);
   }
@@ -2047,11 +2105,72 @@ async function onOpenConsole(nodeId) {
 
 async function onRefreshLogs() {
   try {
-    const res = await ipcCall("local_get_logs", { lines: 200 });
+    const res = await ipcCall("local_get_logs", { lines: 500 });
     state.logs = Array.isArray(res?.lines) ? res.lines.slice(-MAX_LOG_LINES) : [];
     renderLogs();
   } catch (err) {
     showToast(tr("toast.error_prefix", { msg: extractErrorMessage(err) }), "danger");
+  }
+}
+
+async function onChangeLogLevel(level) {
+  if (!state.data?.local) return;
+  const clean = ["warn", "info", "debug"].includes(String(level).toLowerCase()) ? String(level).toLowerCase() : "info";
+  const prev = state.data.local.log_level || "info";
+  state.data.local.log_level = clean;
+  renderLogs();
+  try {
+    const updated = await ipcCall("local_set_log_level", { level: clean });
+    if (updated && typeof updated === "object" && "log_level" in updated) {
+      state.data.local = { ...state.data.local, ...updated };
+    }
+    showToast(
+      clean === "debug"
+        ? tr("toast.log_level_debug_hint")
+        : tr("toast.log_level_updated", { level: clean.toUpperCase() }),
+      clean === "debug" ? "warn" : "ok"
+    );
+  } catch (err) {
+    state.data.local.log_level = prev;
+    showToast(tr("toast.error_prefix", { msg: extractErrorMessage(err) }), "danger");
+  } finally {
+    renderLogs();
+  }
+}
+
+async function onExportDiagnostics() {
+  const btn = $("btn-logs-export");
+  if (!btn || btn.disabled) return;
+  const prevText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = tr("local.logs_exporting");
+  try {
+    if (!IS_TAURI) {
+      const content = [
+        "RelayBox Desktop Diagnostic Bundle (Preview)",
+        `log_level: ${state.data?.local?.log_level || "info"}`,
+        ...state.logs
+      ].join("\n");
+      const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      const filename = `relaybox-desktop-diagnostics-preview-${Date.now()}.log`;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast(tr("toast.logs_exported", { name: filename }), "ok");
+      return;
+    }
+    const res = await ipcCall("local_export_diagnostics", { reveal: true });
+    showToast(tr("toast.logs_exported", { name: res?.filename || "diagnostics.log" }), "ok");
+  } catch (err) {
+    showToast(tr("toast.error_prefix", { msg: extractErrorMessage(err) }), "danger");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prevText || tr("local.logs_export");
   }
 }
 
@@ -2549,6 +2668,7 @@ function bindEvents() {
 
   $("btn-local-sync")?.addEventListener("click", onSyncLocalSubscription);
   $("btn-local-edit-sub")?.addEventListener("click", openEditSubDialog);
+  $("btn-local-mobile-qr")?.addEventListener("click", onOpenLocalMobileQr);
   $("btn-local-console").addEventListener("click", () => onOpenConsole("local"));
   $("btn-copy-proxy-cmd")?.addEventListener("click", (ev) => {
     const port = state.data?.local?.lan_auto_port || 21810;
@@ -2573,12 +2693,27 @@ function bindEvents() {
       onRefreshLogs();
     }
   });
+  $("logs-level-select")?.addEventListener("change", (ev) => {
+    onChangeLogLevel(ev.currentTarget.value);
+  });
+  document.querySelectorAll("[data-log-filter]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      state.logFilter = ev.currentTarget.getAttribute("data-log-filter") || "all";
+      renderLogs();
+    });
+  });
+  $("logs-search-input")?.addEventListener("input", (ev) => {
+    state.logQuery = ev.currentTarget.value || "";
+    renderLogs();
+  });
+  $("btn-logs-export")?.addEventListener("click", onExportDiagnostics);
   $("btn-logs-copy")?.addEventListener("click", (ev) => {
-    if (!state.logs.length) {
+    const linesToCopy = getFilteredLogs();
+    if (!linesToCopy.length) {
       showToast(tr("toast.logs_empty_copy"), "warn");
       return;
     }
-    copyTextWithFeedback(ev.currentTarget, state.logs.join("\n"), "toast.logs_copied");
+    copyTextWithFeedback(ev.currentTarget, linesToCopy.join("\n"), "toast.logs_copied");
   });
   $("btn-logs-refresh").addEventListener("click", onRefreshLogs);
   $("btn-logs-clear").addEventListener("click", () => {
@@ -2599,6 +2734,7 @@ function bindEvents() {
   $("btn-remote-sync").addEventListener("click", onRemoteSync);
   $("btn-remote-doctor").addEventListener("click", onRemoteDoctor);
   $("btn-remote-import").addEventListener("click", onRemoteImport);
+  $("btn-remote-mobile-qr")?.addEventListener("click", onOpenRemoteMobileQr);
   $("btn-remote-console").addEventListener("click", () => {
     const node = getSelectedNode();
     if (node) onOpenConsole(node.id);
@@ -2653,9 +2789,18 @@ function bindEvents() {
   $("btn-close-edit-sub-dialog")?.addEventListener("click", () => $("edit-sub-dialog").close());
   $("btn-cancel-edit-sub")?.addEventListener("click", () => $("edit-sub-dialog").close());
 
+  // Mobile Sync / Pair QR Dialog
+  $("btn-close-mobile-qr-dialog")?.addEventListener("click", () => $("mobile-qr-dialog").close());
+  $("btn-done-mobile-qr")?.addEventListener("click", () => $("mobile-qr-dialog").close());
+  $("btn-copy-mobile-qr-uri")?.addEventListener("click", (ev) => {
+    const uri = $("mobile-qr-uri")?.textContent || "";
+    if (!uri) return;
+    copyTextWithFeedback(ev.currentTarget, uri, "toast.copied");
+  });
+
   // Fallback light-dismiss for engines without <dialog closedby="any">
   if (!("closedBy" in HTMLDialogElement.prototype)) {
-    for (const id of ["add-node-dialog", "confirm-remove-dialog", "edit-sub-dialog"]) {
+    for (const id of ["add-node-dialog", "confirm-remove-dialog", "edit-sub-dialog", "mobile-qr-dialog"]) {
       const dialog = $(id);
       if (!dialog) continue;
       dialog.addEventListener("click", (ev) => {
@@ -2671,6 +2816,113 @@ function bindEvents() {
       });
     }
   }
+}
+
+function encodeBase64UrlUtf8(text) {
+  const bytes = new TextEncoder().encode(String(text || ""));
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/g, "");
+}
+
+function truncateCodePoints(raw, maxChars = 60) {
+  return Array.from(String(raw || "").trim()).slice(0, maxChars).join("");
+}
+
+function showMobileQrDialog(title, description, uri) {
+  const model = makeQrModel(uri);
+  const container = $("mobile-qr-container");
+  if (!model) {
+    showToast(tr("dialog.mobile_qr_too_large"), "warn");
+    const fallback = document.createElement("p");
+    fallback.textContent = tr("dialog.mobile_qr_too_large");
+    container.replaceChildren(fallback);
+  } else {
+    const svgNs = "http://www.w3.org/2000/svg";
+    const svgEl = document.createElementNS(svgNs, "svg");
+    svgEl.setAttribute("viewBox", `0 0 ${model.dim} ${model.dim}`);
+    svgEl.setAttribute("shape-rendering", "crispEdges");
+    const bgRect = document.createElementNS(svgNs, "rect");
+    bgRect.setAttribute("width", String(model.dim));
+    bgRect.setAttribute("height", String(model.dim));
+    bgRect.setAttribute("fill", "#ffffff");
+    const pathEl = document.createElementNS(svgNs, "path");
+    pathEl.setAttribute("d", model.pathD);
+    pathEl.setAttribute("fill", "#0f172a");
+    svgEl.append(bgRect, pathEl);
+    container.replaceChildren(svgEl);
+  }
+  $("mobile-qr-title").textContent = title;
+  $("mobile-qr-desc").textContent = description;
+  $("mobile-qr-uri").textContent = uri;
+  $("mobile-qr-dialog").showModal();
+}
+
+async function onOpenLocalMobileQr() {
+  let subs = [];
+  if (IS_TAURI) {
+    try {
+      const res = await ipcCall("local_list_subscriptions");
+      subs = Array.isArray(res) ? res : (Array.isArray(res?.items) ? res.items : []);
+    } catch (err) {
+      showToast(tr("toast.error_prefix", { msg: extractErrorMessage(err) }), "danger");
+      return;
+    }
+  } else {
+    subs = previewSubscriptions;
+  }
+
+  const seenUrls = new Set();
+  const activeSubs = [];
+  for (const s of subs) {
+    if (!s || s.enabled === false || !isValidHttpUrl(s.sub_url, false)) continue;
+    const url = String(s.sub_url).trim();
+    if (seenUrls.has(url)) continue;
+    seenUrls.add(url);
+    activeSubs.push({
+      url,
+      name: truncateCodePoints(s.remark || s.tag || "", 60)
+    });
+    if (activeSubs.length >= 12) break;
+  }
+
+  if (!activeSubs.length) {
+    showToast(tr("dialog.mobile_qr_empty"), "warn");
+    return;
+  }
+
+  const uri = activeSubs.length === 1
+    ? `relaybox://import?url=${encodeURIComponent(activeSubs[0].url)}${activeSubs[0].name ? `&name=${encodeURIComponent(activeSubs[0].name)}` : ""}`
+    : `relaybox://sync?subs=${encodeBase64UrlUtf8(JSON.stringify(activeSubs))}`;
+
+  showMobileQrDialog(
+    tr("dialog.mobile_qr_title"),
+    tr("dialog.mobile_qr_sync_desc", { count: activeSubs.length }),
+    uri
+  );
+}
+
+function onOpenRemoteMobileQr() {
+  const node = getSelectedNode();
+  if (!node) return;
+  if (!isValidHttpUrl(node.url, true)) {
+    showToast(tr("dialog.mobile_qr_https_only"), "warn");
+    return;
+  }
+  const params = new URLSearchParams();
+  params.set("url", String(node.url).trim());
+  const nodeName = truncateCodePoints(node.name || "", 60);
+  if (nodeName) params.set("name", nodeName);
+  const spki = String(node.pinned_spki_sha256 || "").trim().toLowerCase();
+  if (/^[0-9a-f]{64}$/.test(spki)) params.set("spki", spki);
+  const uri = `relaybox://pair?${params.toString()}`;
+  showMobileQrDialog(
+    tr("dialog.mobile_qr_title"),
+    tr("dialog.mobile_qr_pair_desc", { name: nodeName || formatHostname(node.url) }),
+    uri
+  );
 }
 
 async function init() {
